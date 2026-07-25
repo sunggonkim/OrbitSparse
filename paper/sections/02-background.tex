@@ -1,0 +1,97 @@
+\section{Background and Motivation}
+\label{sec:background}
+
+\subsection{State-vector gate orbits}
+
+Let $\psi\in\mathbb{C}^{2^n}$ be an $n$-qubit state.  A one-target gate with
+target $t$ transforms pairs
+$\{\psi_i,\psi_{i\oplus 2^t}\}$; a two-target gate transforms groups of four.
+We call each such group a \emph{gate orbit}.  Controls restrict which orbits
+are eligible, but do not change the key invariant:
+
+\begin{equation}
+  \left(\forall x\in O,\;\psi_x=0\right)
+  \Longrightarrow U_O\psi_O=0 .
+  \label{eq:orbit-zero}
+\end{equation}
+
+Thus, an entire orbit with zero input can be omitted.  Inspecting fewer inputs
+cannot establish Eq.~\ref{eq:orbit-zero} and is not a valid pruning rule.
+Figure~\ref{fig:orbit-safety} illustrates the unsafe one-sided case.
+
+\input{figures/orbit-safety}
+
+\subsection{Block representation}
+
+\system partitions the state into logical blocks of $B=2^b$ adjacent
+amplitudes and $L=2^{n-b}$ logical block identifiers.  The default
+representation stores only the $A$ active logical identifiers, their compact
+physical slots, exact phase tags, and a radix-sorted sparse inverse.  Absence
+from that index is the zero-block sentinel and owns no payload.  If each
+amplitude occupies $s$ bytes, the persistent state cost is
+
+\begin{equation}
+  \begin{aligned}
+  M_{\mathrm{sparse}} ={}&
+    A B s + M_{\mathrm{ID}}(A) + M_{\mathrm{inv}}(A) \\
+    &+ M_{\mathrm{phase}}(A) + M_{\mathrm{frame}} + M_{\mathrm{aux}},
+  \end{aligned}
+  \label{eq:memory}
+\end{equation}
+
+where the ID, inverse, and phase terms are linear in $A$ and the bounded
+affine--phase frame is independent of $L$.  Candidate payload, candidate-ID
+sort storage, exact flags, scan workspace, and the next sparse inverse are
+transient and must be included in peak memory; zero-block suppression alone
+does not make those buffers disappear.  Generic compaction sorts candidate
+IDs, exact-marks them, performs an exclusive scan, and scatters survivors
+before publishing a validated inverse.  Initialization, sparse import,
+tracing, point lookup, and this planner-on publication path allocate no dense
+$O(L)$ logical directory.  The planner-off ablation adds an eight-byte entry
+for each of the $L$ logical blocks and may allocate a second such directory
+during publication.  Dense import/export and sparse-to-dense conversion still
+have $O(N)$ work.  Runtime index rebuild accounting includes the requested
+bytes of its radix inputs, CUB workspace, and validation word;
+allocator-rounded physical peak and setup/import scope remain open audits.
+
+\subsection{Exactness boundary}
+
+The current system never drops a nonzero amplitude intentionally.  Both
+$+0$ and $-0$ are zero; subnormal finite values, NaN, and infinity are active.
+Gate matrices must be finite and unitary.  ``Exact'' therefore describes the
+pruning semantics, while normal FP32/FP64 rounding remains.  Noise,
+mid-circuit measurement, and approximate thresholding are outside the current
+interface.
+
+\subsection{Neural zeros and accuracy-budgeted quantum zeros}
+
+A ReLU dataflow can consume a known zero activation without examining the
+downstream dot product.  Quantum execution has no analogous elementwise
+absorbing activation.  A one-target unitary combines two complex inputs and a
+two-target unitary combines four; a zero input may receive mass from another
+member, and nonzero inputs may cancel.  Thus an AI-style predictor can propose
+layout, prefetch, workspace, or backend actions, but exact omission still
+requires Eq.~\ref{eq:orbit-zero} or a stronger gate-semantic certificate.
+
+Approximate execution uses a separate contract.  For normalized reference and
+approximate states, we define
+\begin{equation}
+  F(\psi,\widehat{\psi}) =
+  \left|\langle\psi\mid\widehat{\psi}\rangle\right|^2 .
+  \label{eq:fidelity}
+\end{equation}
+If one projection removes squared norm mass $\delta_i$ and renormalizes, its
+adjacent-state fidelity is $1-\delta_i$.  Unitary invariance and the trace
+distance triangle inequality give the conservative online ledger
+\begin{equation}
+  \sqrt{1-F_{\mathrm{final}}}
+    \leq \sum_i \sqrt{\delta_i}.
+  \label{eq:error-ledger}
+\end{equation}
+An approximate policy may therefore spend at most
+$\sqrt{1-F_{\min}}$ for a registered target.  The corresponding budgets for
+$F_{\min}=0.9999,0.99,0.95,0.90$ are
+$0.01,0.10,0.2236,0.3162$.  This bound is deliberately conservative and does
+not turn a requested target into a measured result.  Small Jetson runs still
+compute Eq.~\ref{eq:fidelity} against the dense oracle after every checkpoint;
+sampling distance and observable error remain separate acceptance axes.

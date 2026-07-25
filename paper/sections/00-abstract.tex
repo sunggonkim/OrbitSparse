@@ -1,0 +1,47 @@
+\begin{abstract}
+State-vector simulation gives a transparent reference for validating quantum
+circuits, but its memory traffic and capacity grow exponentially with qubit
+count.  Structured circuits can occupy only a small part of the computational
+basis for substantial portions of execution.  Exploiting that sparsity on a
+GPU is difficult: a gate can create values in a currently empty block,
+metadata and compaction can cost more than the saved arithmetic, and the
+profitable density varies with block and target placement.
+
+We present \system, an exact-zero block-sparse state-vector simulator.  It
+omits a gate orbit only when every input block in that complete orbit is zero,
+keeps sorted active IDs and their inverse on the GPU, carries certified
+affine/phase updates in a pending coordinate frame, and widens unsupported
+gates to complete-orbit execution.  Its default planner sorts candidate IDs,
+exact-marks and scans output blocks, and transactionally scatters survivors
+into a validated sparse generation; a dense logical directory exists only in
+the planner-off ablation.
+
+The broader design places that exact engine in an authority-separated
+portfolio with squared-fidelity targets 0.9999, 0.99, 0.95, and 0.90.
+Semantics-preserving wire/gate/block transformations remain in the exact
+contract; norm pruning, top-$k$, basis adaptation, and lossy compression must
+debit a composable error ledger.  A density-aware controller compares all
+schemes with dense execution after charging prediction, conversion,
+compaction, and verification.  These approximate modes are registered design
+and evaluation checkpoints, not results in the present artifact.
+
+An earlier frozen implementation passed \CorrectnessCases{} differential
+cases and \GateTraceCount{} gate traces; its maximum relative $L_2$ error was
+$\FPTwoMaxRelLTwo$ for FP32 and $\FPFourMaxRelLTwo$ for FP64.  That legacy,
+clock-unqualified artifact also observed \PFFiftyOne$\times$ geometric-mean
+P50 speedup for a \CudaBenchmarkQubits-qubit FP32 $X$ gate at
+\DensityOne\% active-block density, followed by aggregate loss at
+\DensityTwo\% despite one winning cell among \CellsPerDensity{}.  It predates
+the current planner and epoch compiler and is therefore exploratory rather
+than a current-system headline result.  The current source now has a
+claim-eligible locked-clock campaign with 200 records and 100 sparse/dense
+pairs across five thermal epochs and five instances, but that frozen campaign
+used the planner-off policy and therefore does not validate the planner-on
+architecture above.  The hybrid family
+reaches 1.469$\times$ median speedup with crossed-bootstrap 95\% CI
+$[1.350,1.555]$, below the registered 1.5$\times$ acceptance gate.
+Reversible, QFT, and adverse families reach only 0.387$\times$,
+0.344$\times$, and 0.162$\times$, respectively.  The result therefore
+validates the evidence pipeline but rejects a broad current-system speedup
+claim.
+\end{abstract}

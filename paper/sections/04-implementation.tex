@@ -1,0 +1,61 @@
+\section{Implementation}
+\label{sec:implementation}
+
+\system is an independent C++20/CUDA system with CPU dense and block-sparse,
+custom dense CUDA, compact block-sparse CUDA, and CPU/CUDA \code{auto}
+backends.  Their common API covers initialization/import, one- and two-target
+gate application, sampling, finalization, amplitude access, export, and
+statistics.  The IR stores row-major complex matrices, positive or negative
+controls, and FP32/FP64 precision.
+
+The planner-on CUDA state keeps sorted active IDs, a validated inverse, phase
+tags, and payload on device; only the ablation owns a dense directory.
+Separate kernels implement internal gates, active external-orbit
+construction, frame-aware gate application, exact-zero classification, and
+compaction.  Result JSONL binds circuit digest and seed to platform/software
+versions, build fingerprint, timing scope, gate traces, memory and transfer
+bytes, numerical error, and terminal status.
+
+An all-external signed monomial appends a 64-byte action without touching
+payload.  The default 1,024-action program can optionally compile eligible
+truth tables into a 1,256-byte affine/quadratic-phase descriptor.  At an
+incompatible gate, cap, representation transition, or \code{Finalize}, one
+kernel updates each active ID and phase tag while payload remains stationary.
+Statistics separately charge finalized actions, metadata bytes, boundary
+latency, host capacity, and temporary device buffers.
+
+Frame-aware kernels carry block-local phase tags through local gates.  Mixed
+or external kernels apply relative signed-unit rotations on load and emit one
+anchor tag per candidate.  A warp ballot reduces \code{IsNonzero} over each
+block and issues at most one global count atomic, treating signed zero as
+zero and subnormal, \code{NaN}, and infinity as active.  If all local blocks
+survive, direct publication avoids a redundant compaction copy; otherwise
+payload, ID, and tag move transactionally together.  The active-ID external
+path retains deterministic sort/gather publication.
+
+\code{--zero-estimator-shadow} enables an allocation-free eight-feature
+online logistic model.  It predicts before a generic gate and learns only
+from the subsequent exact candidate/survivor count.  Traces distinguish its
+candidate-scoped label from global block density and record validity,
+maturity, observation count, authority, and host time.  Authority is always
+\code{cost\_only}; execution never reads the prediction.  Import resets the
+model, so fresh-backend microbenchmarks measure only cold-start overhead and
+cannot establish learning quality.
+
+The harness discards a separate warm-up backend, imports the identical
+pre-state into a fresh measured backend, times gate work plus explicit
+\code{Finalize}, and optionally times canonical export.  Final-state digests
+pair dense and sparse records.  CUDA buffers use stream-ordered allocation
+when available; requested logical peak bytes are reported separately from
+memory-pool residency.
+
+All targets compile with warnings as errors.  Release CTest, CPU ASan/UBSan,
+and CUDA memcheck, initcheck, racecheck, and synccheck cover controls,
+internal/external targets, signed zero, subnormal/non-finite values,
+one-/two-target matrices, failure paths, conversion, sampling, export, and
+idempotent finalization.  Compiler tests include phase/permutation
+composition, unnamed monomials, rejection of controlled-S and Fredkin, cap
+boundaries, and both precisions.  A deterministic 527-action sequence crosses
+a 13-action cap 40 times against the dense oracle.  cuQuantum was unavailable
+in the tested environment, so current performance uses custom dense CUDA
+rather than cuStateVec.

@@ -1,0 +1,447 @@
+\section{Evaluation}
+
+
+
+
+\subsection{Evaluation Setup}
+%\vspace{-.1cm}
+
+We evaluate \ScaleQsim on a leadership-scale HPC system ranked within the top 20 on the TOP 500 supercomputers list.
+The target HPC system consists of 3,072 CPU nodes and 1,792 GPU-accelerated nodes. 
+For the evaluation, only the GPU nodes are used. 
+Each GPU node has 256GB of DDR4 DRAM as main memory and a single AMD EPYC 7764 (Milan) CPU, along with four NVIDIA A100 (Ampere) GPUs connected via PCIe 4.0. 
+Each GPU features 80GB of HBM2e memory with 2,039 GB/s bandwidth. 
+The four GPUs are interconnected through third-generation NVLink, each providing 25GB/s per direction.
+
+\changjong{We evaluate \ScaleQsim primarily using the Quantum Fourier Transform (qft) circuit, which is known for its dense entanglement and high gate complexity. In addition to qft, we evaluate six other representative quantum circuits. 
+Note that although the Variational Quantum Eigensolver (vqe) circuit is typically a dynamic algorithm with iterative parameter updates~\cite{grimsley2019trotterized}, its circuit is treated as static in our evaluation. The rotational gate parameters are generated once with a fixed random seed and remain unchanged throughout the simulation to measure the simulator's performance on deep and complex workloads. The total of seven circuit types used is summarized in Table~\ref{circuit_info}.} We compare \ScaleQsim with the original \textit{Qsim}~\cite{qsim} (only supports single GPU natively), \textit{cusvaer}~\cite{bayraktar2023cuquantum} (IBM Qiskit~\cite{cross2018ibm} using the cuStateVec backend, which is a distributed multi-node/GPU simulator from NVIDIA's cuQuantum), \textit{HyQuas}~\cite{zhang2021hyquas}, and \textit{Atlas}~\cite{xu2024atlas}.
+
+
+
+\begin{table}[t]
+\centering
+\caption{\changjong{Our benchmark circuits and their size (number of gates).}}
+%\vspace{-.3cm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|l|l|c|c|c|c|c|c|c|c|c|c|c|}
+\hline
+\multirow{2}{*}{\textbf{Circuit}} & \multirow{2}{*}{\textbf{Description}} & \multirow{2}{*}{\textbf{Complexity}} & \multicolumn{11}{c|}{\textbf{Number of qubits}} \\
+\cline{4-14}
+& & & 32 & 33 & 34 & 35 & 36 & 37 & 38 & 39 & 40 & 41 & 42 \\
+\hline
+qft     & Quantum Fourier Transform         & High      & 522 & 551 & 580 & 609 & 638 & 667 & 696 & 725 & 754 & 783 & 812 \\
+qv      & Quantum Volume                    & Medium    & 384 & 396 & 408 & 420 & 432 & 444 & 456 & 468 & 480 & 492 & 504 \\
+vqc     & Variational Quantum Classifier    & High      & 1044 & 1068 & 1092 & 1116 & 1140 & 1164 & 1188 & 1212 & 1236 & 1260 & 1284 \\
+qsvm    & Quantum Support Vector Machine    & Medium    & 63 & 65 & 67 & 69 & 71 & 73 & 75 & 77 & 79 & 81 & 83 \\
+random  & Random Parameters                 & Medium    & 480 & 490 & 510 & 520 & 540 & 550 & 570 & 580 & 600 & 610 & 630 \\
+ghz     & Ghz State                         & Low       & 32 & 33 & 34 & 35 & 36 & 37 & 38 & 39 & 40 & 41 & 42 \\
+vqe     & Variational Quantum Eigensolver                         & High       & 3800 & 3920 & 4040 & 4160 & 4280 & 4400 & 4520 & 4640 & 4760 & 4880 & 5000 \\
+\hline
+\end{tabular}%
+}
+\label{circuit_info}
+%\vspace{-.5cm}
+\end{table}
+
+
+
+
+\subsection{Performance in Single-Node with SOTA}~\label{singlenodeperf}
+
+%\vspace{-.3cm}
+
+
+Figure~\ref{multigpu_perf} shows the performance comparison of \textit{Qsim} (1 GPU), \ScaleQsim (1, 4 GPUs), \textit{cusvaer} (1, 4 GPUs), \textit{\textit{HyQuas}} (1, 4 GPUs), and \textit{\textit{Atlas}} (1, 4 GPUs) using qft circuit.
+The X-axis represents the number of qubits, while the Y-axis shows the simulation time in seconds (log-scale).
+
+
+\noindent\textbf{Comparison with \textit{Qsim} and \textit{cusvaer}.}  
+As shown in Figure~\ref{multigpu_perf}, \ScaleQsim consistently outperforms SOTA simulators across all qubit ranges.
+At 28 and 30 qubits, \ScaleQsim (4 GPUs) finished in 0.13s and 0.22s, respectively. 
+This resulted in speedups of 8.12$\times$ and 11.50$\times$ over \textit{Qsim} (1.08s, 2.57s), and 33.69$\times$ and 20.09$\times$ over \textit{cusvaer} (4.38s, 4.42s). 
+At 33 qubits, \ScaleQsim takes 5.89 seconds on 1 GPU, achieving 3.45$\times$ and 3.03$\times$ speedup over \textit{Qsim} (20.34s) and \textit{cusvaer} (17.84s). 
+On 4 GPUs, \ScaleQsim reduces the time to 4.01 seconds, achieving a 3.35$\times$ speedup over \textit{cusvaer} (13.44s). 
+At 35 qubits, only \ScaleQsim and \textit{cusvaer} complete execution on 4 GPUs due to memory limitations.  
+\ScaleQsim finishes in 15.61 seconds, achieving a 2.21$\times$ speedup over \textit{cusvaer} (34.61s).
+%\ScaleQsim takes in 0.26 and 0.66 seconds on 1 GPU, achieving 4.17$\times$ and 3.89$\times$ speedup over \textit{Qsim} (1.08 and 2.57s), and 12.39$\times$ and 6.79$\times$ over \textit{cusvaer} (3.22 and 4.48s).  
+
+
+
+These results show the structural efficiency of \ScaleQsim.
+This efficiency is enabled by adaptive kernel parameter tuning, which adjusts thread count and block size based on the number of \texttt{Target Indices} and available GPU memory.
+In contrast, \textit{Qsim} uses fixed kernel parameters regardless of problem size or memory availability, leading to suboptimal performance in both small and large circuits.  
+Similarly, \textit{cusvaer}, despite being built on the cuStateVec backend, suffers from significant overhead because cuStateVec is inherently designed for single-GPU simulation and has an independent memory model. 
+If a gate requires inter-GPU or inter-node communication, memory coordination and synchronization are triggered per every gate operation.
+Thus, as the number of qubits and circuit complexity increase, it incurs more frequent synchronization, ultimately degrading performance.
+However, \ScaleQsim mitigates these issues by using a fixed memory layout that is distributed across all GPUs and precomputing \texttt{Target Indices} before the simulation. 
+This supports global remote memory access without repeated synchronization. 
+While this fixed memory layout can incur additional communication, as required communication between fixed memory layout is precomputed, this allows reduced communication overhead with optimized interconnect protocol (i.e., MPI and CUDA P2P), which improves both performance and scalability. 
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=13.3cm]{figures/MultiGPU_qsim.png}
+    %\vspace{-.1cm}
+    \captionsetup{skip=2pt}
+    \caption{Scale-in: Multi-GPU support enables simulation of a higher number of qubits (log-scale).}
+    \label{multigpu_perf}
+    %\vspace{-.5cm}
+\end{figure}
+
+\noindent\textbf{Comparison with \textit{HyQuas} and \textit{Atlas}.} 
+At 30 qubits on 4 GPUs, \ScaleQsim achieves 1.32$\times$ and 1.73$\times$ speedup over \textit{HyQuas} and \textit{Atlas}, respectively.
+However, as the number of qubits increases, both SOTA simulators fail to scale: \textit{HyQuas} cannot simulate beyond 32 qubits on 1 GPU or 30 qubits on 4 GPUs, while \textit{Atlas} fails to execute above 30 qubits in all configurations.
+In contrast, \ScaleQsim successfully completes simulation up to 32 qubits on 1 GPU in 2.57 seconds and on 4 GPUs in 0.99 seconds, which demonstrates both its successful execution at larger scales and its superior scalability. The limitation of \textit{HyQuas} and \textit{Atlas} is caused not by insufficient memory, but by the underlying design of each simulator. A100 GPU (80 GB) is equipped with sufficient memory for up to 33-qubit simulations (e.g., 16–64 GB for 31–33 qubits in single precision, 8 bytes per complex amplitude). Thus, the non-executable of \textit{\textit{HyQuas}} beyond 30 (4 GPUs), 32 qubits (1 GPU), and \textit{Atlas} beyond 30 qubits (1, 4 GPUs) is not caused by memory limitations, but by structural inflexibility in statically defined kernel structures and fixed simulation plans. 
+
+
+Specifically, \textit{HyQuas} divides the circuit into sub-circuits, each composed of a partitioned group of gates, and simulates them using precompiled kernels with a fixed number of local qubits (e.g., 28) and statically allocated memory layouts. However, as the number of total qubits increases, some sub-circuits require more local qubits than the kernel can handle, and the corresponding sub-circuit exceeds the available memory on a single GPU. When a sub-circuit accesses more qubits than the kernel is designed to process, execution fails due to internal overflow in offset tables or shared memory allocation. 
+
+
+Similarly, \textit{Atlas} adopts a strict gate-to-qubit mapping scheme and constructs a fixed simulation plan based on a predefined GPU configuration. 
+To overcome fixed plan limitation, we also attempted to generate a simulation plan on a single A100 (80~GB) using the identical setup, but \textit{Atlas} failed to produce a valid simulation plan and timed out. 
+This is further supported by our evalution results that only the specific qubit-GPU combinations described in the paper~\cite{xu2024atlas} executed successfully in our evaluation setup, while other combinations failed to generate a simulation plan, even when using the identical computing setup. 
+These findings reveal the inflexibility of static simulation plans, which fail to accommodate varying circuit sizes or hardware configurations. 
+As the number of qubits increases, the mismatch between the required state vector size and available GPU memory, combined with the lack of dynamic scheduling, leads to memory conflicts and simulation failure. 
+
+In contrast, \ScaleQsim supports dynamic and scalable execution by computing affected \texttt{Target Indices} at runtime and adaptively configuring kernel parameters, including CUDA thread-block structures. Based on the requested number of qubits, \ScaleQsim dynamically calculates the required memory size and evenly distributes the state vector, prior to the simulation execution.
+This dynamic state vector management allows \ScaleQsim to evenly distribute gate execution without skewness. 
+
+
+
+
+\subsection{Multi-Node Scalability}
+%\vspace{-.1cm}
+
+
+\begin{figure*}[t]
+  \centering
+  % Legend 이미지 (첫 번째 행)
+  \begin{subfigure}[b]{9.5cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/legend.png}
+  \end{subfigure}
+%\vspace{-.3cm}
+  
+  % 서브플롯 4개
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/qft_weak.png}
+    \caption{qft.}
+    \label{qft_weak}
+  \end{subfigure}
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/vqc_weak.png}
+    \caption{vqc.}
+    \label{vqc_weak}
+  \end{subfigure}
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/qsvm_weak.png}
+    \caption{qsvm.}
+    \label{qsvm_weak}
+  \end{subfigure}
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/ghz_weak.png}
+    \caption{ghz.}
+    \label{ghz_weak}
+  \end{subfigure}
+%\vspace{-.3cm}
+
+  \caption{Weak scalability of \ScaleQsim and SOTA across diverse circuits and GPU scales (log-scale).}
+  \label{compared_cusvaer_2}
+    %\vspace{-0.6cm}
+\end{figure*}
+
+
+
+
+\noindent\textbf{Weak scalability with various circuits.} Figure~\ref{compared_cusvaer_2} compares the weak scalability of \ScaleQsim with SOTA simulators (\textit{cusvaer}, \textit{HyQuas}, \textit{Atlas}) across four circuit types: qft, vqc, qsvm, and ghz.
+qft and vqc are high-complexity circuits, characterized by strong inter-qubit interactions and large gate counts, while qsvm and ghz represent lower-complexity circuits with simpler execution flows.
+We varied both the number of qubits and GPUs simultaneously (e.g., from 28 qubits on 1 GPU to 36 qubits on 256 GPUs) to evaluate how each simulator maintains performance under increasing problem size and resource scale. The comparison focuses on how the scalability trend varies depending on circuit characteristics. 
+
+As shown in the figure, for high-complexity circuits, in qft, \ScaleQsim takes 0.26s at 28 qubits and 1.41s at 36 qubits. At 36 qubits, \ScaleQsim achieves 15.63$\times$ and 6.62$\times$ speedup over \textit{cusvaer} (22.05s) and \textit{HyQuas} (9.34s), respectively. However, \textit{Atlas} achieves the lowest simulation time of 1.10s at 36 qubits, slightly outperforming \ScaleQsim in this specific case. In vqc, \ScaleQsim maintains stable simulation time, from 0.16s (28 qubits) to 1.18s (36 qubits). At 36 qubits, it achieves 18.30$\times$, 11.00$\times$, and 2.40$\times$ speedup over \textit{cusvaer} (21.67s), \textit{HyQuas} (12.95s), and \textit{Atlas} (2.88s), respectively.
+For low-complexity circuits, in qsvm, \ScaleQsim takes 0.05s at 28 qubits and 0.99s at 36 qubits, achieving up to 19.00$\times$, 9.70$\times$, and 1.30$\times$ speedup over \textit{cusvaer} (18.83s), \textit{HyQuas} (9.63s), and \textit{Atlas} (1.26s), respectively.
+In ghz, \ScaleQsim completes the 36-qubit simulation in 1.08s, achieving 16.60$\times$ and 10.20$\times$ speedup over \textit{cusvaer} (17.94s) and \textit{HyQuas} (11.04s), while \textit{Atlas} achieves the lowest simulation time (0.82s) in this specific case. \textit{Atlas} achieves the best performance in specific configurations that utilize a precompiled simulation plan. However, since \textit{Atlas} has to first produce the plan before the execution in a realistic scenario, its total runtime would increase due to the newly included plan generation time.
+%This is because it failed to produce a valid simulation plan, even using an identical evaluation setup.
+%Since \textit{Atlas} has to first produce the plan before the execution in a realistic scenario, its total runtime would increase due to the newly included plan generation time.
+
+
+
+These results show how circuit characteristics influence simulator scalability. Specifically, in qft, strong inter-qubit interactions arise due to controlled-phase gates, where each qubit interacts with all lower qubits~\cite{rached2025characterizing, jin2023quantum}. This structure favors \textit{Atlas}, which statically defines execution paths within local qubit partitions to minimize communication overhead.
+Although \textit{Atlas} was slightly faster, the performance gap with \ScaleQsim remained small (1.10s vs. 1.41s at 36 qubits), demonstrating that static and even distribution of memory layout across GPUs does not incur too much overhead due to replicated mapping between local and global and efficient protocol usage. 
+In contrast, vqc contains many gate operations but exhibits low inter-qubit interactions, as most gates are single-qubit or local entangling gates confined to adjacent qubits~\cite{kandala2017hardware, zuniga2024variational}. This structure favors \ScaleQsim, which executes operations independently based on affected \texttt{Target Indices}, enabling many gate operations to process within each GPU and reducing synchronization and cross-node communication.
+In addition, qsvm and ghz are relatively lower-complexity as simple entanglement structures. qsvm include many gates, but most are local operations with weak inter-qubit interactions, while ghz contain shallow entanglement that spans all qubits, but a low number of gates. These characteristics allow \ScaleQsim to maintain scalability by minimizing cross-node communication and ensuring efficient task execution across GPUs.
+However, \textit{cusvaer} and \textit{HyQuas} show consistent performance degradation regardless of circuit characteristics. \textit{cusvaer} suffers from overhead caused by memory pooling and centralized gate scheduling, while \textit{HyQuas} causes overhead from global-local swap operations that trigger frequent cross-node shuffling as the number of nodes increases.
+
+
+
+\begin{figure*}[t]
+  \centering
+  % Legend 이미지 (첫 번째 행)
+  \begin{subfigure}[b]{9.5cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/legend.png}
+  \end{subfigure}
+%\vspace{-0.3cm}
+
+  % 서브플롯 4개
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/16gpus.png}
+    \caption{16 GPUs.}
+    \label{16gpus}
+  \end{subfigure}
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/32gpus.png}
+    \caption{32 GPUs.}
+    \label{32gpus}
+  \end{subfigure}
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/64gpus.png}
+    \caption{64 GPUs.}
+    \label{64gpus}
+  \end{subfigure}
+  \begin{subfigure}[b]{3.35cm}
+    \centering
+    \includegraphics[width=\textwidth]{figures/256gpus.png}
+    \caption{256 GPUs.}
+    \label{128gpus}
+  \end{subfigure}
+  %\vspace{-.3cm}
+  \caption{Strong scalability comparison of \ScaleQsim and SOTA on qft circuits with the number of GPUs.}
+  \label{compared_cusvaer_1}
+
+    %\vspace{-0.6cm}
+\end{figure*}
+
+
+
+
+
+\noindent\textbf{Strong scalability with multiple GPUs.} Figure~\ref{compared_cusvaer_1} compares the strong scalability of \ScaleQsim, \textit{cusvaer}, \textit{HyQuas}, and \textit{\textit{Atlas}} with an increasing number of qubits across varying numbers of GPUs from 16 to 128 GPUs. As shown in the figure, \ScaleQsim consistently outperforms \textit{cusvaer} across all configurations.
+\changjong{At 16 GPUs, \ScaleQsim takes 18.58 seconds at 36 qubits, compared to 36.62 seconds by \textit{cusvaer}, showing a 1.97$\times$ speedup.}
+At 32 and 64 GPUs, the simulation time at 38 qubits is 37.43 and 14.16 seconds for \ScaleQsim, and 62.14 and 27.61 seconds for \textit{cusvaer}, resulting in 1.70$\times$ and 1.95$\times$ speedups, respectively.
+With 256 GPUs, \ScaleQsim completes the 40-qubit simulation in 33.01 seconds, while \textit{cusvaer} takes 68.46 seconds, achieving a 2.10$\times$ speedup.
+These results demonstrate that \ScaleQsim provides lower simulation time and better scalability across a wide range of configurations, particularly as the number of qubits increases.
+
+
+In contrast, \textit{\textit{HyQuas}} and \textit{\textit{Atlas}} exhibit severe limitations in strong scalability due to their static kernel configurations and memory layouts. \textit{HyQuas} fails to execute beyond 36-qubit simulation in most configurations and only completes a 36-qubit simulation on 256 GPUs with a simulation time of 9.34 seconds. In contrast, \ScaleQsim performs the same simulation in 1.41 seconds, achieving a 6.6$\times$ speedup. 
+Notably, all 38- and 40-qubit simulations fail on \textit{HyQuas}, regardless of the number of GPUs. 
+These failures stem from its use of precompiled CUDA kernels with fixed local qubit (e.g., 28 qubits), which are statically embedded in both kernel design and scheduling logic, restricting scalability to larger or irregular circuits. \textit{Atlas} also demonstrates limited scalability. Executable configurations are limited to 32-qubit on 16 GPUs (0.63s), 34-qubit on 64 GPUs (0.89s), and 36-qubit on 256 GPUs (1.09s). 
+%All other configurations of qubits and GPUs fail to execute due to strict gate-to-qubit mapping and static scheduling constraints.
+All other configurations of qubits and GPUs fail to execute due to the architectural constraints discussed in Section~\ref{singlenodeperf}.
+
+
+Despite its current inability to execute, we believe the divide and conquer approach of \textit{Atlas} will face scalability issues similar to those of \textit{HyQuas}, even if executed correctly at a higher number of qubits.
+As the circuit size grows, we anticipate it will become difficult to generate efficient sub-circuits, leading to three problems. 1) The divided sub-circuits will become imbalanced, causing workload skewness. 2) As the number of sub-circuits grows, distributed execution will increase communication and synchronization overhead. 3) Individual sub-circuits will be too large to fit into a GPU memory. This will cause simulation failures at a lower qubit count compared to \ScaleQsim, even when using an identical number of GPUs.
+Thus, these results highlight that \ScaleQsim is the only simulator in the evaluation that supports scalable and high-performance execution up to 40-qubit simulation with 256 GPUs, while maintaining performance advantages over all baselines.
+
+%We also attempted to generate a simulation plan with up to 33 local qubits on a single A100 (80 GB) using the identical computing setup, but \textit{Atlas} failed to produce a valid simulation plan.
+%This is further supported by our finding that only the specific qubit-GPU combinations described in the paper~\cite{xu2024atlas} executed successfully in our evaluation setup, while other combinations failed to generate a simulation plan, even when using the identical computing setup.
+
+
+
+\subsection{Performance and Scalability in Diverse Circuit Comparison with SOTA (\textit{cusvaer})}
+%\vspace{-.1cm}
+
+
+
+\changjong{
+Figure~\ref{compared_cusvaer_various} compares the simulation performance of \ScaleQsim and \textit{cusvaer} across six representative quantum circuits: qv, vqc, qsvm, random, ghz, and vqe.}
+Note that \textit{HyQuas} and \textit{Atlas} are excluded from this comparison, as both simulators fail to execute circuits with 38 qubits or more in most configurations due to their architectural constraints.
+All experiments were conducted on the identical 128 GPUs (32 nodes). As shown in the figure, for the 38–40 qubit range, \ScaleQsim consistently outperformed \textit{cusvaer} across all circuits.
+At 40 qubits, \ScaleQsim and \textit{cusvaer} take 29.92 and 65.39 seconds for qv circuit, achieving a 2.19$\times$ speedup.
+For vqc and qsvm, they take 21.55 and 22.37 seconds, while \textit{cusvaer} takes 34.97 and 37.69 seconds, resulting in 1.62$\times$ and 1.69$\times$ speedups, respectively.
+Random circuit takes 5.66 and 19.02 seconds, yielding a 3.36$\times$ speedup, and ghz circuit takes 12.52 and 23.24 seconds, achieving a 1.86$\times$ speedup. \changjong{For vqe, \ScaleQsim takes 80.57 seconds, while \textit{cusvaer} takes 98.29 seconds, resulting in a 1.21$\times$ speedup.}
+Although performance varies across circuit types, \ScaleQsim demonstrated consistent performance improvements up to 6.15$\times$ over \textit{cusvaer}.
+
+
+
+\begin{figure*}[t]
+  \centering
+  % 첫 줄: 3개
+  \subfloat[qv.]{\includegraphics[width=4.35cm]{figures/qv.png}\label{qv}} \hspace{0.3cm}
+  \subfloat[vqc.]{\includegraphics[width=4.35cm]{figures/vqc.png}\label{vqc}} \hspace{0.3cm}
+  \subfloat[qsvm.]{\includegraphics[width=4.35cm]{figures/qsvm.png}\label{qsvm}}
+  
+  % 두 번째 줄: 2개
+  \subfloat[random.]{\includegraphics[width=4.35cm]{figures/random.png}\label{random}} \hspace{0.3cm}
+  \subfloat[ghz.]{\includegraphics[width=4.35cm]{figures/ghz.png}\label{ghz}}
+  \subfloat[\changjong{vqe.}]{\includegraphics[width=4.35cm]{figures/vqe.png}\label{vqe}}
+  %\vspace{-.3cm}
+
+  \caption{Performance comparison between \ScaleQsim and \textit{cusvaer} across diverse circuits using 128 GPUs.}
+  \label{compared_cusvaer_various}
+  %\vspace{-.5cm}
+\end{figure*}
+
+
+
+\changjong{
+Notably, \ScaleQsim showed significant performance improvements over \textit{cusvaer} for ghz and random. This is because ghz has low depth and a simple linear structure based on CNOT gates, resulting in low computational complexity and minimal memory access.
+In random circuits, although gate-to-qubit mappings are randomized, many operations remain localized to a small subset of qubits, reducing the need for inter-communication. This locality aligns well with \texttt{Target Index}-based execution scheme, enabling efficient parallelization with minimal data movement.
+In contrast, qv, vqc, qsvm, and vqe have deeper structures and broader qubit interactions, often involving multiple controlled gates. These characteristics increase both computational load and inter-communication. However, \ScaleQsim maintains consistent performance by precomputing \texttt{Target Indices} to access only necessary amplitudes and applying adaptive kernel tuning to maximize thread-level parallelism in regions with heavier workloads.
+
+Additionally, \ScaleQsim shows reduced speedup on vqe circuits compared to less gate-intensive circuits. This is because, although the circuit primarily consists of communication-efficient local gates (e.g., single-qubit or adjacent entangling operations), its performance is limited by the heavy computational load from its thousands of gate operations. Despite this, \ScaleQsim still outperforms \textit{cusvaer} on vqe circuit. \ScaleQsim effectively exploits circuit locality through its \texttt{Target Index}-based execution, enabling local operations to run independently within each GPU partition and reducing coordination and cross-node communication. In contrast, \textit{cusvaer} incurs overhead from memory pooling and centralized gate scheduling, which limits its ability to leverage communication-efficient circuits and causes lower performance.
+}
+
+
+\subsection{Extreme Scale-out: Multiple-Nodes}
+%\vspace{-.1cm}
+
+
+
+
+
+Figure~\ref{multinode_perf} shows the simulation time performance of \ScaleQsim as the number of qubits increases from 32 to 42 using qft circuits, evaluated across 8 to 512 GPUs. \ScaleQsim scales from 2 nodes (8 GPUs) up to 32 nodes (128 GPUs) for up to 40 qubits and further extends to 256 and 512 GPUs for 41 and 42 qubits, respectively, demonstrating its ability to support large-scale simulations beyond 40 qubits. As shown in Figure~\ref{multinode_a}, \ScaleQsim scales efficiently as the number of GPUs increases, both in terms of the number of supported qubits and simulation time. It supports up to 36 qubits with 8 GPUs and up to 40 qubits with 128 GPUs. This scale-out execution overcomes single-node memory limitations and enables full state simulations at larger scales.
+In terms of simulation time scalability, \ScaleQsim achieves lower simulation times as the number of GPUs increases. 
+
+
+    
+\begin{figure}[t]
+    \centering
+    \subfloat[32--40 Qubits.]{\includegraphics[width=9.5cm]{figures/multinode_perf.png}\label{multinode_a}}%
+    \subfloat[41--42 Qubits.]{\includegraphics[width=3.05cm]{figures/multinode_perf_b.png}\label{multinode_b}}%
+    %\vspace{-.3cm}
+
+    \caption{Scale-out: Multi-node support enables simulation of a higher number of qubits.}
+    
+    \label{multinode_perf}
+    %\vspace{-.5cm}
+\end{figure}
+
+
+
+For the 36-qubit simulation, a 16-fold increase in GPUs (from 8 to 128) reduces the simulation time from 32.42 to 4.28 seconds, achieving a 7.57$\times$ speedup. 
+The scalability is less than the linear ideal due to the initial GPU memory allocation and coordination overhead becoming a bottleneck. However, the scalability increases as the number of qubits increases. At 39 qubits, \ScaleQsim achieves a 1.80$\times$ speedup, reducing simulation time from 52.54s (64 GPUs) to 29.22s (128 GPUs). This shows that \ScaleQsim can effectively utilize an increased number of GPUs to reduce simulation time. 
+
+Additionally, as shown in Figure~\ref{multinode_b}, \ScaleQsim achieves scalability beyond 40 qubits by leveraging additional GPUs. When doubling the resources from 256 to 512 GPUs and the problem size from a 41 qubit (16 TB) to a 42 qubit (32 TB), the simulation time for \ScaleQsim increased by only 28\% (from 81.25s to 104.31s).
+This efficiency is due to two key designs. First, a \textit{Two-phase Partitioning} strategy evenly distributes the full state vector across all GPUs and maintains a constant 64 GB workload per GPU for both evaluations.
+Second, by precomputing and broadcasting all necessary metadata using \textit{Statespace Structure}, \ScaleQsim eliminates the need for computation path exploration or global synchronization. 
+However, the increase in simulation time is caused by unavoidable communication overheads, such as MPI broadcast latency that grows with the number of nodes and inter-node communication from larger gates that span multiple nodes.
+
+
+
+\subsection{Time Analysis}
+%\vspace{-.1cm}
+Since \ScaleQsim does not partition the circuit for independent local execution within a single GPU, communication between nodes and GPUs can be frequent.
+Thus, it is critical to minimize the communication overhead from the globally distributed full state vector.
+To analyze the execution time of each subcomponent in \ScaleQsim, Figure~\ref{time_analysis} presents the simulation time breakdown for simulating a 38-qubit qft circuit across 32, 64, and 128 GPUs.~\changjong{We present the time breakdown by grouping the major components of the simulation into three distinct categories: Initialization (\textit{State Partitioning}, \textit{cudaMalloc}), Execution Planning (\textit{Task Aggregation}, \textit{Calculate Target Indices}), and Computation (\textit{Kernel Execution}, \textit{Intra-Communication}, \textit{Inter-Communication}).
+}
+\changjong{
+
+\noindent\textbf{Initialization. }\textit{State Partitioning} time decreases as the number of GPUs increases, taking 0.34 seconds with 32 GPUs, 0.21 seconds (38.2\%) with 64 GPUs, and 0.17 seconds (50.0\%) with 128 GPUs. This reduction occurs because the task is parallelized, and a larger number of GPUs reduces the portion of the state vector handled by each GPU. In contrast, \textit{cudaMalloc} time increases from 0.76 seconds with 32 GPUs to 1.38 seconds (81.6\%) with 64 GPUs and 1.79 seconds (135.5\%) with 128 GPUs due to the additional overhead of managing memory allocation across more GPUs. Both component times account for only a small portion of the total simulation time. Additionally, this initialization process differs from \textit{Atlas}~\cite{xu2024atlas}, which relies on an offline process to generate a fixed simulation plan before execution. As the number of qubits and circuit complexity increase, this offline process grows significantly in duration, eventually taking longer than the execution time itself. In contrast, \ScaleQsim employs a lightweight initialization phase that simply partitions the full state vector based on the number of qubits and available GPUs, avoiding any time-consuming offline process before proceeding directly to the execution phase.
+
+
+\noindent\textbf{Execution Planning. }\textit{Task Aggregation} time increases as the number of GPUs increases, taking 0.24, 0.48, and 0.88 seconds with 32, 64, and 128 GPUs, respectively. Similarly, \textit{Calculate Target Indices} time increases from 0.43 to 0.61 and 0.94 seconds with 32, 64, and 128 GPUs, respectively. This reflects the increased cost of calculating each \texttt{Target Index} to its physical location (i.e., a specific node and GPU) as the state vector is partitioned across more GPUs. However, the increases in planning time are not a significant bottleneck due to lightweight bitmask operations with minimal overhead, and the combined overhead from both components remains a small fraction of the total simulation time.
+
+}
+
+\noindent\textbf{Computation. }\textit{Kernel Execution} occupies the largest portion of the total simulation time.
+With 32 GPUs, it takes 39.13 seconds out of 44.67 seconds, accounting for approximately 87.58\% of the total time.
+As the number of GPUs increases, \textit{Kernel Execution} time decreases to 10.77 seconds (60.06\%) with 64 GPUs and 6.43 seconds (41.39\%) with 128 GPUs.
+This shows that \ScaleQsim achieves high parallelism by distributing tasks across multiple nodes and GPUs, which enables faster execution through efficient task partitioning and concurrent processing. In contrast, communication overhead gradually increases as the number of nodes and GPUs increases. \textit{Inter-Communication} measures the execution time for three combined operations: broadcasting the metadata (\textit{Statespace Structure}), performing a subsequent MPI coordination, and accessing remote memory during gate operations that span multiple nodes. As the time required for all three operations increases with the number of nodes, the total \textit{Inter-communication} increases from 2.59 seconds (5.79\%) with 32 GPUs to 2.84 seconds (15.83\%) with 64 GPUs and 3.25 seconds (20.92\%) with 128 GPUs, as more nodes require data transfer and MPI coordination.
+On the other hand, \textit{Intra-Communication} measures communication between GPUs within the same node, a process that utilizes CUDA peer-to-peer (P2P).
+As the number of qubits increases by utilizing more GPUs, the size of the vector that represents each possible qubit state increases. Thus, the state vector is distributed across multiple devices within a node, leading to more frequent CUDA P2P access. This results in an increase in \textit{Intra-Communication} time from 1.32 seconds (2.95\%) with 32 GPUs to 1.94 seconds (10.80\%) with 64 GPUs and 2.26 seconds (14.55\%) with 128 GPUs.
+
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.7\linewidth]{figures/time_result.png}
+    \caption{Time analysis using 38 qubits.}
+    \label{time_analysis}
+    %\vspace{-0.35cm}
+\end{figure}
+
+
+
+
+\changjong{\subsection{Fidelity Analysis}
+
+
+\begin{table}[t]
+\centering
+\caption{\changjong{Fidelity between \textit{Qsim} (single-GPU) and \ScaleQsim (16 GPUs) across various quantum circuits. (Measured fidelity: 28--32 qubit range, comparison with \textit{Qsim}, Predicted fidelity: 33--36 qubit range, estimated from observed trends)}}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|c|c|c|c|c||c|c|c|c|}
+\hline
+\multirow{2}{*}{\textbf{Circuit}} & \multicolumn{5}{c||}{\textbf{Measured Fidelity (\textit{Qsim} Vs. \ScaleQsim)}} & \multicolumn{4}{c|}{\textbf{Predicted Fidelity}} \\
+\cline{2-10}
+& \textbf{28} & \textbf{29} & \textbf{30} & \textbf{31} & \textbf{32} & \textbf{33} & \textbf{34} & \textbf{35} & \textbf{36} \\
+\hline
+qft     & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 \\
+qv      & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ \\
+vqc     & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ \\
+qsvm    & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 \\
+random  & $1 - 10^{-8}$ & 1.00000000 & 1.00000000 & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ \\
+ghz     & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 & 1.00000000 \\
+vqe     & $1 - 10^{-8}$ & $1 - 4 \times 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 10^{-8}$ & $1 - 1.2 \times 10^{-7}$ & $1 - 10^{-8}$ & $1 - 3.6 \times 10^{-7}$ & $1 - 10^{-8}$ \\
+\hline
+\end{tabular}%
+}
+\label{tab:fidelity_results}
+\end{table}
+
+\ScaleQsim adopts an architecture that evenly distributes the full state vector across multiple nodes and GPUs, overcoming the scalability limits of circuit partitioning. This design achieves high scalability but also introduces frequent communication and complex parallel execution, requiring verification of numerical accuracy. Table~\ref{tab:fidelity_results} evaluates how closely the final state vector generated by \ScaleQsim (16 GPUs) matches that of the baseline simulator \textit{Qsim} (single GPU). The table is divided into two parts: the 28--32 qubit range shows the measured fidelity, a direct comparison between the two simulators, while the 33--36 qubit range shows the predicted fidelity, used to assess scalability when \textit{Qsim} execution is infeasible. The predicted fidelity is derived from the 32-qubit \textit{Qsim} result using two models: (1) a mathematical model following the observed trend for structured circuits (e.g., qft, ghz), and (2) a probability-fixed model for variational circuits (e.g., qv, vqc, qsvm, random, vqe), assuming that $p = |\text{amplitude}|^2$ remains constant beyond 32 qubits.
+
+\noindent\textbf{Measured Fidelity.} As shown in the table, \ScaleQsim demonstrates high consistency in the measured fidelity range of 28--32 qubits. For qft and ghz, the fidelity reaches a perfect 1.0, while complex variational circuits maintain values above $1 - 10^{-8}$. These results show that \ScaleQsim's distributed architecture preserves the precision of a single-GPU setup, with the negligible numerical difference resulting in a mismatch $(1 - \text{Fidelity})$ on the order of $10^{-8}$. 
+
+A slight fidelity drop is observed only once, at 29 qubits in vqe, where the fidelity is measured at $1 - 4 \times 10^{-8}$. This minor and localized deviation can be attributed to the extreme structural complexity of vqe, which amplifies small floating-point errors. However, the deviation remains at the $10^{-8}$ level and does not compromise overall accuracy.
+
+\noindent\textbf{Predicted Fidelity.} For the 33--36 qubit range, where \textit{Qsim} cannot run due to memory limitations, we assess the numerical stability of \ScaleQsim by comparing its measured results with a predicted baseline. The baseline is defined using two models according to circuit characteristics. First, for qft and ghz, the model follows the theoretical trends observed in the 28--32 qubit range, where qft amplitudes decrease by a factor of $1/\sqrt{2}$ with each additional qubit, and ghz amplitudes remain constant at the theoretical value of $1/\sqrt{2}$. Second, for complex variational circuits without a clear pattern, a probability-fixed model assumes that the measured probability $p = |\text{amplitude}|^2$ remains unchanged at 32 qubits for larger circuits. This conservative assumption provides a reasonable reference under the expectation that \textit{Qsim} behavior remains stable. As depicted, \ScaleQsim achieves high fidelity above \( 1 - 10^{-8} \) for most circuits in the predicted range without unexpected deviations from the baseline. 
+In contrast, vqe circuit shows a slightly higher sensitivity to error accumulation at larger scales, with its fidelity decreasing to \( 1 - 1.2 \times 10^{-7} \) and \( 1 - 3.6 \times 10^{-7} \) at 33 and 35 qubits, respectively. However, the deviation remains at the \( 10^{-7} \) level and does not compromise overall accuracy.
+
+In summary, these results demonstrate that the scalability of \ScaleQsim maintains high numerical precision, and the simulator ensures stable and consistent behavior at larger scales.
+
+
+
+
+
+
+
+
+}
+
+
+
+
+\changjong{
+\subsection{Performance Variability and Stability}
+%\vspace{-0.1cm}
+\changjong{Figure~\ref{fig:consistency_com} shows heatmaps of simulation time measurements for \ScaleQsim and \textit{cusvaer} under two conditions. In Figure~\ref{fig:consistency_com_a}, qft circuit is executed 10 times for 32 to 36 qubits on 16 GPUs. In Figure~\ref{fig:consistency_com_b}, qft circuit is executed 10 times for 36 qubits with the number of GPUs varied from 8 to 128. Each cell represents the simulation time of a single execution, with darker colors indicating longer simulation times. The stability of the color distribution reflects the consistency of the simulation time for each simulator.}
+
+\noindent\textbf{Impact of \# Qubits.} As shown in Figure~\ref{fig:consistency_com_a}, \ScaleQsim exhibits highly stable simulation times across all qubit ranges. For example, at 36 qubits, the 10 runs have an average simulation time of 19.91 seconds, with the minimum and maximum simulation times being 19.77 and 20.79 seconds, respectively. Similarly, the differences between the minimum and maximum for 32 to 35 qubits are 0.035, 0.023, 0.024, and 2.01 seconds, respectively. In contrast, \textit{cusvaer} demonstrates greater simulation time variability across repeated executions. At 36 qubits, its simulation times span from 23.24 to 27.28 seconds, with average simulation times of 25.63 seconds. Similar variations are observed for lower numbers of qubits, with differences of 2.78, 2.40, 5.10, and 3.02 seconds, respectively.
+
+This consistency in \ScaleQsim is attributed to its two-phase partitioning, which evenly divides the full state vector across GPUs for independent processing. Additionally, precomputed \texttt{Target Indices} enable localized execution and minimal communication. In contrast, \textit{cusvaer}'s dynamic memory pooling causes irregular memory access and higher synchronization and communication overhead, reducing performance consistency. 
+
+\begin{figure}[t]
+    \centering
+
+    \subfloat[Number of Qubits.]{%
+        \includegraphics[width=0.47\linewidth]{figures/hitmap_scaleQsim.png}%
+        \label{fig:consistency_com_a}%
+    }\hfill
+    \subfloat[Number of GPUs.]{%
+        \includegraphics[width=0.47\linewidth]{figures/hitmap_gpus.png}%
+        \label{fig:consistency_com_b}%
+    }%
+
+    \caption{\changjong{Performance variability of \ScaleQsim and \textit{cusvaer}.}}
+    \label{fig:consistency_com}
+    %\vspace{-0.35cm}
+\end{figure}
+
+\noindent\textbf{Impact of \# GPUs.}  
+Additionally, \ScaleQsim maintains stable simulation times as the number of GPUs increases. For example, with 128 GPUs, the 10 runs have an average simulation time of 3.92 seconds, with the minimum and maximum times being 3.12 and 5.12 seconds, respectively. Similarly, the difference between the minimum and maximum times for 8, 16, 32, and 64 GPUs is 0.96, 2.04, 1.96, and 1.36 seconds, respectively. In contrast, \textit{cusvaer} exhibits high variability as the number of GPUs grows. At 128 GPUs, simulation times range from 9.85 to 22.94 seconds, with an average of 15.65 seconds. The variability is also notable at smaller GPU setups, with differences of 5.99, 10.33, 2.66, and 6.06 seconds for 8, 16, 32, and 64 GPUs, respectively. This indicates that \ScaleQsim consistently maintains stable performance across GPU configurations, whereas \textit{cusvaer} becomes increasingly unstable at large scales.
+
+}
+
+
+
+
+
+

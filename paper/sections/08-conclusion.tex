@@ -1,0 +1,24 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+\system turns computational-basis sparsity into an explicit systems contract:
+omit only structurally certified complete-zero gate orbits, keep the sparse
+index on the GPU, classify output exactly, commit transactionally, and leave
+sparse mode only through a semantics-preserving policy.  Its mechanisms form
+a proof-gated hierarchy, not an estimator vote: the current tiny zero-density
+model is cost-only shadow telemetry, and a planned actual-value witness may
+prove nonzero but must fall back on uncertainty.  The Jetson prototype passes
+differential tests over the frozen scope; one clock-unqualified run observed a
+narrow low-density P50 advantage.  A later qualified planner-off campaign
+misses the registered performance gate and cannot validate the target
+planner-on architecture.  Density-joined support tracing, estimator
+error/regret, strong dense baselines, and a new planner-on campaign therefore
+remain evidence requirements rather than implied results.
+
+The next contract family asks a distinct question: how much additional
+compute and memory can be removed at achieved squared fidelity 0.9999, 0.99,
+0.95, and 0.90?  It combines exact layout/scheduling transformations with
+budgeted norm pruning, top-$k$, basis adaptation, compression, and dense
+fallback.  The resulting claim will be a measured density--fidelity Pareto
+frontier with all planning and conversion costs, not an unqualified
+``accuracy'' percentage or a projected speedup.

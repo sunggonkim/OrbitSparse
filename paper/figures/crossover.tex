@@ -1,0 +1,39 @@
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=\columnwidth,
+      height=4.6cm,
+      xmode=log,
+      log basis x=2,
+      ymode=log,
+      xmin=1.4,xmax=110,
+      ymin=0.09,ymax=2.2,
+      xtick={1.5625,6.25,25,100},
+      xticklabels={1.56,6.25,25,100},
+      ytick={0.1,0.25,0.5,1,2},
+      yticklabels={0.1,0.25,0.5,1,2},
+      xlabel={Active-block density (\%)},
+      ylabel={Sparse-over-dense speedup},
+      legend style={font=\footnotesize,at={(0.98,0.98)},anchor=north east},
+      grid=major,
+      tick label style={font=\footnotesize},
+      label style={font=\footnotesize}]
+      \addplot[black,densely dotted,domain=1.5625:100,samples=2] {1};
+      \addlegendentry{break-even}
+      \addplot[black,mark=*,thick] coordinates {\CrossoverPFFiftyCoordinates};
+      \addlegendentry{P50 GMean}
+      \addplot[black,mark=square*,densely dashed,thick]
+        coordinates {\CrossoverPFNinetyNineCoordinates};
+      \addlegendentry{empirical P99 GMean}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Sparse-over-custom-dense CUDA host-wall speedup for a 22-qubit FP32
+  $X$ gate on Jetson AGX Thor, aggregated over \CellsPerDensity{}
+  block-size/target cells at
+  each density.  The log--log axes show P50 and empirical P99 geometric means
+  from \MeasuredIterations{} timed observations per cell; values above the dotted line favor
+  sparse CUDA.  The P50 benefit appears only at the lowest measured density;
+  the P99 curve is exploratory, not a cross-seed tail-confidence claim.}
+  \label{fig:crossover}
+\end{figure}

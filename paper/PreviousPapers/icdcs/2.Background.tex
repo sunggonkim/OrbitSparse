@@ -1,0 +1,117 @@
+\section{Background}
+\subsection{Full State Vector Simulation}\label{2.1}
+%Full state vector simulation is essential for verifying quantum algorithms, as it provides exact results without approximation. Despite this precision, it introduces performance bottlenecks due to the exponential growth of data and irregular memory access patterns inherent in gate operations. Quantum gates access amplitudes in non-contiguous patterns, and performance depends heavily on the memory layout~\cite{xu2024atlas, park2022snuqs, jaques2022leveraging, chundury2024diaq}. 
+Full state vector simulation is essential for verifying quantum algorithms, as it provides exact results. However, it suffers from performance bottlenecks due to exponential data growth and irregular, non-contiguous memory accesses in gate operations, making performance highly dependent on memory layout~\cite{xu2024atlas, jaques2022leveraging, chundury2024diaq}. For example, a single-qubit gate on the $k$-th qubit accesses amplitude pairs $(\alpha_{j}, \alpha_{j+2^{k}})$ separated by a stride of $2^{k}$. Multi-qubit entangling gates generate even more scattered access patterns. These patterns are also non-uniform, as many widely used NISQ-era algorithms (e.g., qft, vqc, vqe) concentrate operations on specific qubits (e.g., control qubits or frequent 1-qubit gates), causing intensive updates to certain memory regions while leaving others idle.
+
+Figure~\ref{back_fsv} shows the skewed subset access pattern observed in simulations. It profiles the access pattern of a 36-qubit qft circuit partitioned into 16 (e.g., 32~GB) and 64 (e.g., 8~GB) subsets. As depicted, the skew appears in both cases. For the 16 subsets, subset ID~1 accounts for about one-third of all accesses, and the top four subsets cover nearly half, while many subsets contribute only a small fraction. In the 64 subsets, the same hot region is split across finer-grained subsets (e.g., subset~1-12). Each subsets receive fewer accesses, but the aggregate hotspot remains dominant while most subsets remain cold.
+
+While this skewed access pattern is inherent to quantum algorithms, it resembles locality challenges in data-intensive workloads (e.g., graph processing or sparse matrix computations). Some GPU-centric simulators~\cite{xu2024atlas, zhang2021hyquas} mitigate this effect using pre-compiled kernels and static execution plans to reduce communication overhead, but these strategies are constrained by GPU VRAM capacity. When offloading is required, access skew causes I/O bottlenecks due to repeated high-latency fetches and pipeline stalls. Thus, dynamic data management, latency-hiding pipelines, and locality-aware caching are required to exploit inherent access patterns.%\AURORA is designed accordingly, enabling scalable full state vector simulation on tiered-memory HPC architectures.
+
+%However, these strategies are limited by aggregate GPU VRAM capacity. Once the state vector exceeds this capacity and offloading becomes necessary, access skew creates an I/O bottleneck. Frequently accessed hot subsets trigger repeated high-latency fetches across memory tiers, increasing transfer overhead and causing pipeline stalls. To address this, dynamic data management, latency-hiding pipelines, and locality-aware caching are required to exploit access patterns. \AURORA is designed to meet these challenges, enabling scalable full state vector simulation across tiered-memory HPC architectures.
+
+
+\begin{comment}
+\changjong{SV is also skewed pattern, So, I should be modify focuse on skewed pattern. current written contents very general FSV...}
+Full state vector (FSV) simulation represents an $n$-qubit quantum state as a complex vector of size $2^n$, where each element corresponds to the probability amplitude of a basis state. It provides exact results without approximation and is widely used for algorithm validation, hardware verification, and performance benchmarking~\cite{}. The performance of FSV simulation depends on storing the full state vector in GPU high-bandwidth memory (HBM), since gate operations involve irregular access patterns across large regions of the state. A single-qubit gate applied to the $k$ qubit requires access to amplitude pairs $(\alpha_j, \alpha_{j+2^k})$, while multi-qubit entangling gates induce even more complex and non-contiguous access patterns. If the state vector resides partially outside HBM, frequent data movement causes stalls in the GPU pipeline, significantly reducing performance.
+
+However, the GPU memory required for storing the full state vector grows exponentially with the number of qubits. The memory complexity is $\mathcal{O}(2^n)$, where each amplitude typically requires several bytes of storage (e.g., 16 bytes for double precision). A 40-qubit state requires about 17 TB, while a 48-qubit state exceeds 4.5 PB, approaching the total DRAM capacity of leadership-scale supercomputers. Thus, maintaining the full state vector in GPU memory becomes infeasible as the number of qubits increases.
+\end{comment}
+
+
+\begin{figure}[!t]
+    \centering
+    \hspace*{0.09\linewidth}
+    % --- (1) Legend at the top ---
+    \includegraphics[width=0.85\linewidth]{Figures/legend_patt.png}
+
+    % --- (2) Subfigures side-by-side ---
+    \subfloat[16 Subsets.]{
+        \includegraphics[width=0.48\linewidth]{Figures/16_patt.png}
+        \label{16_subset}
+    }
+    \subfloat[64 Subsets.]{
+        \includegraphics[width=0.48\linewidth]{Figures/64_patt.png}
+        \label{64_subset}
+    }
+\vspace{-.2cm}
+
+    % --- (3) Caption ---
+    \caption{Skewed subset access pattern in 36-qubit qft circuits.}
+    \vspace{-.2cm}
+    \label{back_fsv}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/back_1.png}
+    \caption{Execution bottleneck.}
+    \label{back_1}
+\end{subfigure}
+\begin{subfigure}{0.49\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/back_2.png}
+    \caption{Task distribution.}
+    \label{back_2}
+\end{subfigure}
+\vspace{-.2cm}
+
+\caption{Performance limits of memory tiers.}
+\label{back2}
+\vspace{-.2cm}
+\end{figure}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.92\linewidth]{Figures/overview.pdf}
+    \caption{An overview of our proposed \AURORA.}
+    \vspace{-.7cm}
+    \label{Design_overall_design}
+\end{figure*}
+
+
+%To address this, large-scale FSV simulations should distribute the state vector across a heterogeneous memory hierarchy consisting of GPU HBM (TB/s bandwidth), CPU DRAM (hundreds of GB/s), and NVMe storage (GB/s). This is because, as the size of the full state vector grows, it can no longer fit in GPU memory, and frequent transfers between tiers with lower bandwidth and higher latency become unavoidable. These transfers occur at significantly lower bandwidths and higher latencies compared to GPU HBM, causing performance to shift from being compute-bound to I/O-bound as GPUs frequently idle while waiting for data from lower memory tiers. This requires a simulation framework that can efficiently overlap data transfers and computation to mitigate I/O bottlenecks. In particular, asynchronous prefetching, multi-tier caching, and adaptive scheduling are essential to hide latency, improve data reuse, and fully utilize the available compute resources.
+
+%\changjong{few redundant.. need change and consider figure.}
+%\changjong{Need to rewrite focus on figure.~\ref{back2}}
+
+\subsection{Hardware Constraints and Performance Limits}
+
+The scalability of full state vector simulation is bounded by memory capacity. Since memory usage grows exponentially,  high-performance memory tiers are quickly exhausted. A typical HPC GPU node with four NVIDIA A100 (80 GB) GPUs provides 320 GB, which supports a 35-qubit simulation (256 GB) but is insufficient for 36 qubits (512 GB). Scaling to 40 qubits (8.0 TB) requires offloading state vectors to DRAM and NVMe SSDs, causing notable performance degradation.
+
+\noindent\textbf{Bandwidth Gap and Execution Time.} Hierarchical offloading exposes the bandwidth differences across memory tiers. Figure~\ref{back_1} shows the measured throughput of each memory tier using a 1GB micro-benchmark and the measured execution time for various qubit scales. GPU VRAM provides more than 2TB/s of bandwidth (A100 80GB), while PCIe Gen4 and the Lustre parallel file system offer approximately 64GB/s and 25GB/s, respectively. When the state vector exceeds GPU memory capacity (e.g., 40 qubits), execution becomes I/O-bound. This bandwidth disparity causes the GPU to spend most of its cycles waiting for required data rather than computation, increasing total runtime by more than 73.3$\times$ compared to an in-memory configuration.
+%execution becomes storage-bound, increasing total runtime by more than 73.3$\times$ compared to an in-memory configuration.
+
+\noindent\textbf{Data Locality and Task Distribution.}
+Performance degradation is driven by data locality and memory transfer cost. Figure~\ref{back_2} shows task distribution as a function of VRAM residency ratio for a 320~GB micro-benchmark on a single node with 4 GPUs. With full VRAM (100\%), all tasks run on GPUs, while at 50\% the system relies on lower tiers. At a 5\% residency ratio, only 10\% of tasks use VRAM-resident data, and 70\% fetch data from storage, becoming I/O-bound. This shifts the bottleneck from computation to data movement and leaves the GPU idle. These results show that memory capacity alone does not ensure performance. Our focus is to mitigate transfer latency that causes pipeline stalls. This motivates the design of \AURORA, which integrates asynchronous execution with dynamic cache management to maximize data locality and compute–I/O overlap.
+
+%\noindent\textbf{Data Locality and Task Distribution.} Performance degradation is driven by data locality and memory transfer cost. Figure~\ref{back_2} shows task distribution as the VRAM residency ratio for a 320~GB micro-benchmark on a single node with 4 GPUs. With full VRAM (100\%), all tasks run on GPUs. When the residency ratio drops to 50\%, the system relies on lower tiers. At a 5\% residency ratio, only 10\% of tasks use VRAM-resident data, while 70\% fetch data from storage and become I/O-bound. This shifts the bottleneck from computation to data movement and leaves the GPU idle. These results show that increasing memory capacity alone does not improve performance. Our focus is to mitigate transfer latency that causes pipeline stalls. This motivates the design of \AURORA, which integrates an asynchronous execution pipeline with dynamic cache management to maximize data locality and compute–I/O overlap under tiered-memory architectures.
+
+
+
+\begin{comment}
+ 
+\skim{This first sentence is too AI. remove or rewrite cannot understand the purpose}While HPC systems provide the massive computational resources required for large-scale quantum simulation, they introduce a fundamental architectural mismatch: the disparity between compute throughput and memory capacity. Modern GPUs offer high memory bandwidth measured in terabytes per second, yet their capacity is limited to tens of gigabytes. To simulate state vectors exceeding this limit (e.g., 40+ qubits), systems must utilize a heterogeneous memory hierarchy that extends from GPU to DRAM and NVMe SSDs \skim{need more direct exmaple. based on our evaluation, 4 A100 -> how much qubit? what about 256 gpu?}. This hierarchical reliance, however, is constrained by a severe bandwidth gap. While the GPU supports massive parallel computation, the interconnects between tiers (e.g., PCIe Gen4, NVLink) and storage devices offer bandwidths that are orders of magnitude lower. This architectural constraint makes the skewed access pattern discussed in Section~\ref{2.1} particularly detrimental. If frequently accessed hot subsets reside in lower-tier memory (e.g., storage) due to naive placement, the simulation becomes I/O-bound, causing the GPU pipelines to stall while waiting for high-latency data transfers.
+
+\skim{This section just sounds like another introduction related work part. not the background. Need data based story or at least better organization and distingtion of previous studies}
+To avoid these limitations, prior studies~\cite{qsim, bayraktar2023cuquantum, park2022snuqs, xu2024atlas, zhang2021hyquas, zhang2025bmqsim, wu2019full, li2021sv} have focused on reducing GPU memory pressure within a single node or extending memory capacity across nodes. Single-GPU simulators assume that the full state vector fits in GPU memory. While this improves locality, it cannot scale once memory is exhausted. Multi-GPU simulators distribute the state vector or circuit across multiple nodes using MPI or CUDA communication. This increases total memory capacity and accelerates computation but introduces synchronization and communication overheads, which become severe during multi-qubit gate operations spanning devices.
+
+Thus, existing approaches remain constrained by three main bottlenecks: limited GPU memory capacity, communication overhead, and I/O stall time. It requires a unified framework that overlaps data movement and computation across the entire memory hierarchy. In particular, asynchronous I/O, multi-tier caching, and adaptive scheduling are essential for scalable simulation.
+
+   
+\end{comment}
+
+
+\begin{comment}
+
+Due to the exponential growth of memory requirements with the number of qubits ($O(2^n)$), quantum circuit simulation quickly reaches the physical memory limits of a single node~\cite{}. Thus, large-scale quantum simulators have increasingly turned to HPC systems to overcome this scalability barrier. Modern HPC systems integrate thousands of GPU cores that support massive computational throughput, but this architectural advancement also introduces new challenges. Although GPUs are equipped with high-bandwidth memory (HBM) to accelerate computation, the available capacity is typically limited to only a few tens of gigabytes, which is insufficient to store the full state vector as the number of qubits grows.
+
+This architectural characteristic introduces significant challenges for software design. To fully exploit the computational potential of GPUs while sustaining large-scale simulation, systems should distribute the full state vector across a heterogeneous memory hierarchy consisting of GPU HBM, CPU DRAM, and NVMe storage. As the full state vector grows, it can no longer fit in GPU memory, and frequent transfers between tiers with lower bandwidth and higher latency become unavoidable. These transfers cause performance to shift from being compute-bound to I/O-bound, as GPUs frequently stall while waiting for data from lower memory tiers.
+
+To avoid these limitations, prior studies have focused on alleviating GPU memory constraints within a single node or extending memory capacity across nodes. Single GPU simulators assume that the full state vector resides in GPU memory, which improves data locality but fails to scale once the memory limit is reached. Multiple GPU simulators, on the other hand, divide the full circuit into subcircuits across multiple nodes using MPI or CUDA communication protocols, extending memory capacity and accelerating computation. However, these methods introduce new bottlenecks related to data synchronization and communication overhead, which become particularly severe during multi-qubit gate operations spanning multiple nodes or GPUs.
+
+Thus, existing approaches remain limited by one of three fundamental factors: GPU memory capacity, communication overhead, or I/O stall time. Achieving scalable simulation requires a framework that can efficiently overlap data transfers and computation across all memory layers. In particular, asynchronous prefetching, multi-tier caching, and adaptive scheduling are essential to hide latency, improve data reuse, and fully utilize available resources.    
+\end{comment}
+

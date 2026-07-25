@@ -1,0 +1,511 @@
+
+
+
+
+
+\section{Evaluation}
+
+\begin{comment}
+ \begin{table}[t]
+\centering
+\caption{Memory requirement and minimal node count for \AURORA (38--42 qubits).}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{|c|c|c|c|c|}
+\hline
+\textbf{Qubits} &
+\textbf{Size} &
+\textbf{Per-node Total Capacity (4 GPUs / 1 CPU)} &
+\textbf{Storage} &
+\textbf{Execution Scale} \\
+\hline
+
+38 & 2~TB &
+\multirow{5}{*}{%
+\begin{tabular}{c}
+Applied safe cap(~\ref{3.4}): 256~GB / 204.8~GB \\
+(Original: 320~GB / 256~GB)
+\end{tabular}
+} &
+\multirow{5}{*}{%
+\begin{tabular}{c}
+20~TB \\
+(PFS)
+\end{tabular}
+} &
+\multirow{4}{*}{%
+\begin{tabular}{c}
+Executable on \\[1pt]
+1 Node
+\end{tabular}
+} \\ \cline{1-2}
+
+39 & 4~TB & & & \\ \cline{1-2}
+40 & 8~TB & & & \\ \cline{1-2}
+41 & 16~TB & & & \\ \cline{1-2} \cline{5-5}
+
+42 & 32~TB & & & Requires 32 nodes \\ 
+\hline
+
+\end{tabular}%
+}
+\label{aurora_memory_38_42}
+\end{table}
+   
+\end{comment}
+
+
+
+\subsection{Evaluation Setup}
+\noindent\textbf{Hardware Specification.} We evaluate \AURORA on Perlmutter, which is ranked within the top 20 of the TOP500 list. The system consists of 3,072 CPU nodes and 1,792 GPU nodes, and our experiments use only the GPU nodes. Each GPU node is equipped with an AMD EPYC 7764 processor, 256~GB of DDR4 DRAM, and four NVIDIA A100 GPUs connected via PCIe 4.0. Each A100 GPU provides 80~GB of HBM2e memory, and the GPUs within a node are interconnected through NVLink. Storage is provided by the system's Lustre parallel file system, with a quota of 20~TB. %We evaluate \AURORA on a leadership-scale HPC system ranked within the top 20 of the TOP500 list. The system includes 3,072 CPU nodes and 1,792 GPU-accelerated nodes, and our experiments utilize only the GPU nodes. Each GPU node is equipped with a single AMD EPYC 7764 processor and 256 GB of DDR4 DRAM, along with four NVIDIA A100 GPUs connected via PCIe 4.0. Each A100 provides 80 GB of HBM2e memory with 2,039 GB/s bandwidth, and the four GPUs within a node are interconnected through third-generation NVLink, offering 25 GB/s per direction. For storage, we utilize the system’s Lustre parallel file system, which has a capacity of 20~TB. %Table~\ref{aurora_memory_38_42} summarizes the memory requirements and shows that \AURORA can support up to 41 qubits on a single node, requiring a distributed configuration for higher qubit counts. 
+
+
+
+
+\begin{table}[t]
+\centering
+%\footnotesize
+\scriptsize
+\caption{Our benchmark circuits and their size (\# of gates).}
+\vspace{-0.2cm}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{|l|l|c|c|c|c|c|c|c|}
+\hline
+\multirow{2}{*}{\textbf{Circuit}} & 
+\multirow{2}{*}{\textbf{Complexity}} & 
+\multicolumn{7}{c|}{\textbf{Number of qubits}} \\
+\cline{3-9}
+& & 36 & 37 & 38 & 39 & 40 & 41 & 42 \\
+\hline
+qft     & High      & 638 & 667 & 696 & 725 & 754 & 783 & 812 \\
+qv      & Medium    & 432 & 444 & 456 & 468 & 480 & 492 & 504 \\
+vqc     & High      & 1140 & 1164 & 1188 & 1212 & 1236 & 1260 & 1284 \\
+qsvm    & Medium    & 71 & 73 & 75 & 77 & 79 & 81 & 83 \\
+random  & Medium    & 540 & 550 & 570 & 580 & 600 & 610 & 630 \\
+ghz     & Low       & 36 & 37 & 38 & 39 & 40 & 41 & 42 \\
+vqe     & High      & 4280 & 4400 & 4520 & 4640 & 4760 & 4880 & 5000 \\
+\hline
+\end{tabular}%
+}
+\label{circuit_info}
+\vspace{-.2cm}
+\end{table}
+
+
+\noindent\textbf{Benchmark.} We evaluate \AURORA using the Quantum Fourier Transform (qft) circuit, which is characterized by dense entanglement and high gate complexity. In addition to qft, six other representative circuits are included in our benchmark suite. The seven circuit types used in our evaluation are summarized in Table~\ref{circuit_info}. %All benchmarks are executed in single precision and scale up to 42 qubits, which requires approximately 32~TB of memory for the full state vector.
+
+\begin{comment}
+A 42-qubit full state vector in single precision requires approximately 32~TB memory ($2^{42} \times 8$ bytes), which requires at least 32 nodes in our system to satisfy the capacity constraints.
+Using 32 nodes, the combined raw capacity of VRAM (10~TB) and DRAM (8~TB) provides 18~TB of available memory.
+\AURORA applies a safety capacity ratio ($\alpha=0.8$) to both VRAM and DRAM to maintain space for runtime buffers and system overhead as defined in Algorithm~\ref{alg:init}.
+With this constraint, the available memory across 32 nodes is reduced to 14.4~TB (i.e., $32 \times 320 \text{GB} \times 0.8$ for VRAM and $32 \times 256 \text{GB} \times 0.8$ for DRAM),
+leaving a remaining requirement of 17.6~TB to hold the full state vector. The Lustre parallel file system, with 20~TB of capacity, can accommodate the remaining 17.6~TB. Thus, \AURORA supports 42-qubit simulation on 32 nodes, while GPU-centric simulators are non-executable due to memory capacity.    
+\end{comment}
+
+
+\noindent\textbf{Baselines.}
+We compare \AURORA against state-of-the-art GPU-centric simulators: \textit{cusvaer}~\cite{bayraktar2023cuquantum} (IBM Qiskit~\cite{cross2018ibm} using cuStateVec), \textit{ScaleQsim}~\cite{10.1145/3771577}, \textit{HyQuas}~\cite{zhang2021hyquas}, and \textit{Atlas}~\cite{xu2024atlas}. While \textit{Atlas} and \textit{cusvaer} support optional DRAM offloading, we compare against their GPU-centric modes. Since DRAM offloading incurs PCIe overhead, the GPU-centric mode reflects peak performance. As \AURORA outperforms these baselines in their fastest GPU-centric modes (Section~\ref{4.2},~\ref{4.3}), comparison with slower offloading modes is unnecessary. In addition, these simulators lack storage integration. Even with DRAM offloading, they cannot scale to 43 qubits under an identical configuration. Scaling to 43 qubits requires storage beyond DRAM capacity, which \AURORA supports.
+
+\noindent\textbf{Exclusion of Storage-extended Simulators.}
+Although we intended to compare \AURORA with storage-extended simulators, \textit{BMQSim}~\cite{zhang2025bmqsim}, and \textit{SnuQS}~\cite{park2022snuqs}, they are excluded from direct comparison because their source codes are not publicly available. Their reported performance and scalability also differ from GPU-centric simulators. \textit{BMQSim} supports only up to 33 qubits (e.g., theoretically up to 42 qubits, but validated only to this scale), and \textit{SnuQS}, while supporting 42 qubits, shows execution times from minutes to hours (e.g., 41.4 minutes for 39 qubits and 16.72 hours for 42 qubits), whereas \AURORA achieves execution speeds comparable to GPU-centric simulators while retaining storage-extended scalability. Given this disparity, we instead validate the storage efficiency of \AURORA through compression analysis in Section~\ref{compress}.
+
+
+\noindent\textbf{Feasibility.}\label{feasibility} A 43-qubit simulation requires approximately 64~TB of memory, requiring at least 128~nodes (512~GPUs) in \AURORA. With 128~nodes, the combined GPU VRAM and DRAM capacity is insufficient to store the full state vector after applying the safety cap in Algorithm~\ref{alg:init} (e.g., 32~TB of VRAM and 25.6~TB of DRAM). The remaining 6.4~TB is placed on the Lustre parallel file system, which provides sufficient capacity for offloaded data. Thus, \AURORA supports 43-qubit simulation on 128~nodes, while GPU-centric simulators remain non-executable.
+
+
+%A 43-qubit simulation requires approximately 64~TB of memory, which necessitates at least 128~nodes (512~GPUs) in our system to satisfy capacity constraints. Using 128~nodes, the combined GPU VRAM and DRAM capacity provides insufficient space to store the full state vector after applying the safety cap defined in Algorithm~\ref{alg:init} (e.g., total 32~TB of VRAM and 25.6~TB of DRAM). The remaining portion (6.4~TB) of the state vector is placed on the Lustre parallel file system, which provides enough capacity to hold the offloaded data. Thus, \AURORA supports 43-qubit simulation on at least 128~nodes, whereas GPU-centric simulators remain non-executable due to memory limits.
+%Instead, we analyze the impact of compression within the \AURORA in Section~\ref{compress}.
+
+
+% BMQslim - 유일하게 Staorage but closed-code. 
+% ScaleQsim - VRAM 최적화 -> Memory Overcoming 못함. 
+% Introduction. - Optimal Path acesss  (critical) / Overcoming Memory. 
+
+% ScaleQsim and AURORA-Q also design simliar. 
+
+% Weak - ScaleQsim과 같아야함. 애초에 Scheme이 
+
+% To the best knowledge, We support storage, and overcoming, and simalir cusvaer CPU offload but, we support to storage. 
+% Cache - CDF Hit -> 
+
+
+%first work 
+
+\subsection{Performance with SOTA}\label{4.2}
+
+\begin{figure}[t]
+\centering
+
+% ---- Legend ----
+\begin{minipage}{0.75\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/legend_node.png}
+\end{minipage}
+
+
+% ---- Row 1 ----
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/1node.png}
+    \caption{1 Nodes (4 GPUs).}
+    \label{overallperf_a}
+\end{subfigure}
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/2node.png}
+    \caption{2 Nodes (8 GPUs).}
+    \label{overallperf_b}
+\end{subfigure}
+
+
+% ---- Row 2 ----
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/4node.png}
+    \caption{4 Nodes (16 GPUs).}
+    \label{overallperf_c}
+\end{subfigure}
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/8node.png}
+    \caption{8 Nodes (32 GPUs).}
+    \label{overallperf_d}
+\end{subfigure}
+\vspace{-.1cm}
+\caption{Performance comparison between \AURORA, \textit{ScaleQsim} and \textit{cusvaer} across \# of nodes on qft circuits (log-scale).}
+\label{fig:overallperf}
+\vspace{-.2cm}
+
+\end{figure}
+
+
+
+\begin{figure*}[t]
+\centering
+
+% -------- Row 1: a, b, c --------
+\begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/qv.png}
+    \caption{qv.}
+    \label{various_circuit_a}
+\end{subfigure}
+\begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/vqc.png}
+    \caption{vqc.}
+    \label{various_circuit_b}
+\end{subfigure}
+\begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/qsvm.png}
+    \caption{qsvm.}
+    \label{various_circuit_c}
+\end{subfigure}
+
+
+% -------- Row 2: d, e, f --------
+\begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/random.png}
+    \caption{random.}
+    \label{various_circuit_d}
+\end{subfigure}
+\begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/ghz.png}
+    \caption{ghz.}
+    \label{various_circuit_e}
+\end{subfigure}
+\begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/vqe}
+    \caption{vqe.}
+    \label{various_circuit_f}
+\end{subfigure}
+\vspace{-.1cm}
+\caption{Performance comparison for \AURORA, \textit{ScaleQsim}, and \textit{cusvaer} across diverse circuits using 128 GPUs (32 Nodes).}
+\vspace{-.7cm}
+\label{various_circuit}
+\end{figure*}
+
+
+
+
+%\noindent\textbf{\# of Nodes.} Figure~\ref{fig:overallperf} compares the performance of \AURORA and the GPU-centric simulators (\textit{ScaleQsim} and \textit{cusvaer}) across node scales on qft circuits. \AURORA shows scalable performance as the number of nodes increases while operating with tiered memory. At 35 qubits (1 Node), \AURORA completes in 18.29s, close to \textit{ScaleQsim} (15.83s) and 1.22$\times$ faster than \textit{cusvaer} (22.24s). This marks the execution boundary for GPU-centric simulators on a single node; beyond 35 qubits, only \AURORA continues to run, completing 36 qubits in 36.07s and scaling to 41 qubits without increasing node count. This behavior remains consistent at larger scales. At 38 qubits (8 Nodes), \AURORA takes 20.19s, close to \textit{ScaleQsim} (17.16s) and faster than \textit{cusvaer} (41.61s). Both simulators fail beyond 38 qubits due to memory limits, whereas \AURORA completes 40 qubits in 116.10s. Thus, \AURORA is the only simulator capable of executing 41-qubit simulations across all node configurations.
+
+\noindent\textbf{\# of Nodes.} Figure~\ref{fig:overallperf} compares the performance of \AURORA and GPU-centric simulators (\textit{ScaleQsim} and \textit{cusvaer}) across node scales on qft. \AURORA shows scalable performance as node count increases. At 35 qubits (1 node), \AURORA completes in 18.29s, close to \textit{ScaleQsim} (15.83s) and 1.22$\times$ faster than \textit{cusvaer} (22.24s). This marks the execution boundary for GPU-centric simulators on a single node, while \AURORA continues beyond this limit, completing 36 qubits in 36.07s and scaling to 41 qubits without increasing node count. This behavior persists at larger scales. At 38 qubits (8 nodes), \AURORA takes 20.19s, close to \textit{ScaleQsim} (17.16s) and faster than \textit{cusvaer} (41.61s). Both GPU-centric simulators fail beyond 38 qubits due to memory limits, whereas \AURORA completes 40 qubits in 116.10s. Thus, \AURORA is the only simulator that executes 41-qubit simulations across all node configurations.
+
+These results highlight the efficiency of \AURORA's decoupled design. \textit{ScaleQsim} achieves high throughput through static partitioning but fails once the state vector exceeds GPU capacity. \AURORA achieves competitive performance by adapting \textit{ScaleQsim}'s bitwise indexing mechanism, while hiding residency management overhead through its asynchronous execution pipeline. \textit{cusvaer} faces scalability limits due to frequent global synchronization for cross-node gates in its distributed memory model. In contrast, \AURORA eliminates this bottleneck by decoupling global logical ownership from local physical residency via \textit{Ownership Map}. Although coordination occurs per task, the overhead is masked by host–device overlapping, allowing nodes to resolve and execute tasks independently.
+
+%These results highlight the efficiency of \AURORA. \textit{ScaleQsim} achieves high throughput through static partitioning but fails once the state vector exceeds GPU capacity. \AURORA achieves competitive performance by adapting \textit{ScaleQsim}'s bitwise indexing mechanism, with minor overhead from dynamic stream scheduling and subset generation. \textit{cusvaer} faces scalability limits due to frequent global synchronization for cross-node gates in its distributed memory model. In contrast, \AURORA reduces this overhead using a once broadcast of \textit{Ownership Map}, enabling nodes to resolve data locations without global synchronization, thereby outperforming \textit{cusvaer} and ensuring scalability beyond GPU memory limits. %This design allows \AURORA to distribute \texttt{target subsets} across memory tiers and mitigate I/O latency through an asynchronous pipeline that overlaps computation with data transfers and cache operations, enabling scalable execution beyond GPU memory.
+
+%These results highlight the efficiency of \AURORA. \textit{ScaleQsim} maximizes in-memory throughput with static partitioning but fails once the state vector exceeds GPU capacity. While \AURORA achieves similar performance by leveraging the bitwise indexing mechanism from \textit{ScaleQsim}, it incurs slight overhead from dynamic stream scheduling and subset generation. \textit{cusvaer} also exhibits scalability limits due to synchronization overhead in its distributed memory model, particularly the high latency from frequent global synchronization for cross-node gates. In contrast, \AURORA reduces this overhead through \textit{Ownership Map}, broadcast once before execution, allowing nodes to determine data locations in advance and avoid global synchronization, thereby outperforming \textit{cusvaer} even when memory is sufficient. At larger scales, \AURORA distributes \texttt{target subsets} across GPU VRAM, DRAM, and storage. Although lower tiers introduce I/O latency, \AURORA mitigates this cost through an asynchronous pipeline that overlaps computation with data transfers and cache operations, enabling scalable execution beyond GPU memory while maintaining competitive performance with GPU-centric simulators.
+
+%These results highlight the efficiency of \AURORA. \textit{ScaleQsim} maximizes in-memory throughput with static partitioning but fails once the state vector exceeds GPU capacity. While \AURORA reaches similar performance by leveraging the bitwise indexing mechanism from \textit{ScaleQsim}, it introduces slight overhead from dynamic stream scheduling and subset generation. \textit{cusvaer} also shows scalability limits due to synchronization overhead in its distributed memory model, specifically, high latency from frequent global state synchronization for cross-node gates. In contrast, \AURORA reduces this overhead through \textit{Ownership Map}, broadcast once before execution, enabling nodes to determine data locations in advance and avoid global synchronization, allowing \AURORA to outperform \textit{cusvaer} even when memory is sufficient. At larger scales, \AURORA distributes \texttt{target subsets} across GPU VRAM, DRAM, and storage. Although lower tiers add I/O latency, \AURORA mitigates it via an asynchronous pipeline that overlaps computation with data transfers and cache operations, enabling scalable execution beyond GPU memory while maintaining competitive performance within the range of GPU-centric simulators.
+
+
+
+\noindent\textbf{Various Circuits.} Figure~\ref{various_circuit} compares simulation performance of \AURORA and GPU-centric simulators (\textit{ScaleQsim} and \textit{cusvaer}) across six circuits on 128 GPUs (32 nodes). As depicted, \textit{ScaleQsim} and \textit{cusvaer} fail beyond 40 qubits due to GPU memory limits, while \AURORA scales to 42 qubits for all circuits using its tiered-memory design. At 38–40 qubits, where all simulators operate, \AURORA shows performance comparable to \textit{ScaleQsim} and outperforms \textit{cusvaer}. For example, for the 40-qubit random circuit, \AURORA completes in 13.21s, compared to 5.66s for \textit{ScaleQsim}. The higher latency relative to \textit{ScaleQsim} incurs overhead from dynamic subset generation, host-to-device fetching, and stream scheduling. However, \AURORA mitigates this cost through computation overlap. Thus, \AURORA achieves a 1.43$\times$ speedup over \textit{cusvaer} (19.02s) due to minimized global coordination.
+
+Notably, \AURORA demonstrates robust scalability beyond GPU-centric simulators. At 41-42 qubits, \AURORA is the only simulator that completes all circuit types. By dynamically orchestrating \texttt{target subsets} across GPU VRAM, DRAM, and storage, \AURORA overcomes the memory wall that restricts SOTA simulators and enables simulations at unattainable scales.
+
+
+%Figure~\ref{various_circuit} compares the simulation performance of \AURORA and the GPU-centric simulators (\textit{ScaleQsim} and \textit{cusvaer}) across six representative circuits: qv, vqc, qsvm, random, ghz, and vqe. All experiments were conducted on the identical 128 GPUs (32 nodes). As shown in the figure, \textit{ScaleQsim} and \textit{cusvaer} fail beyond 40 qubits due to GPU memory limits, while \AURORA successfully scales to 42 qubits for all circuit types through its unified tiered-memory design. At 38-40 qubits, where all simulators operate, \AURORA demonstrates performance competitive to \textit{ScaleQsim} and generally superior to \textit{cusvaer} by fully utilizing the aggregate GPU resources. For example, at 40-qubit vqe, \AURORA takes 105.95s, while \textit{ScaleQsim} and \textit{cusvaer} take 80.19s and 98.29s. While \AURORA shares efficient bitwise operations with \textit{ScaleQsim}, it incurs overhead due to dynamic subset generation, initial host-to-device fetching, and stream context switching. However, \AURORA minimizes the performance gap by overlapping computation. For the 40-qubit random, \AURORA completes in 13.21s, compared to 5.66s for \textit{ScaleQsim} and 19.02s for \textit{cusvaer}, showing competitive behavior to \textit{ScaleQsim} and superior performance to \textit{cusvaer} under distributed memory overheads.
+
+
+
+
+
+
+
+
+\subsection{Scalability with SOTA}\label{4.3}
+
+\begin{comment}
+%Figure~\ref{weak} compares weak scalability of \AURORA with SOTA simulators (\textit{ScaleQsim}, \textit{cusvaer}, \textit{HyQuas}, \textit{Atlas}) using qft circuit. We varied the number of qubits and GPUs simultaneously (e.g., from 28 qubits on 1 GPU to 36 qubits on 256 GPUs) to evaluate how each simulator maintains performance as problem size and resource scale increase. As shown in the figure, \AURORA takes 0.47s at 28 qubits and 7.58s at 36 qubits. At 36 qubits, \AURORA achieves 2.91$\times$ and 1.23$\times$ speedup over \textit{cusvaer} (22.06s) and \textit{HyQuas} (9.34s), respectively. However, \textit{ScaleQsim} and \textit{Atlas} achieve lower simulation times of 1.41s and 1.10s at 36 qubits. Although \AURORA shows higher latency than GPU-centric simulators in this range, it demonstrates scalability trends parallel to \textit{ScaleQsim} and \textit{Atlas}.
+
+    
+\end{comment}
+\noindent\textbf{Weak Scalability.} Figure~\ref{weak} compares the weak scalability of \AURORA with SOTA simulators (\textit{ScaleQsim}, \textit{cusvaer}, \textit{HyQuas}, \textit{Atlas}) using a qft circuit. We varied the number of qubits and GPUs simultaneously (e.g., from 28 qubits on 1 GPU to 36 qubits on 256 GPUs) to evaluate scalability as problem size and resources increase. As depicted, \AURORA takes 0.47s at 28 qubits and 7.58s at 36 qubits. At 36 qubits, \AURORA achieves 2.91$\times$ and 1.23$\times$ speedup over \textit{cusvaer} and \textit{HyQuas}, respectively. Although \textit{ScaleQsim} and \textit{Atlas} show faster simulation time at this scale, \AURORA demonstrates scalability trends competitive to these GPU-centric simulators.
+
+These results highlight the architectural efficiency of \AURORA. \textit{ScaleQsim} achieves high throughput through static partitioning but fails once the state vector exceeds GPU capacity. \AURORA achieves competitive performance by adapting \textit{ScaleQsim}'s bitwise indexing mechanism, while hiding the overhead of dynamic stream scheduling and subset generation through the asynchronous pipeline. \textit{cusvaer} faces scalability limits due to frequent global synchronization for cross-node gates in its distributed memory model. In contrast, \AURORA uses \textit{Ownership Map} only for node-level mapping and resolves precise residency locally at each node. Its asynchronous pipeline masks local metadata lookups and tiered-memory transfers, keeping coordination cost negligible as node count and problem size increase.
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{Figures/weak-scale.png}
+    \vspace{-.2cm}
+    \caption{Weak scalability of \AURORA and SOTA with GPU scales on qft circuits (log-scale).}
+    \label{weak}
+    \vspace{-.2cm}
+\end{figure}
+
+
+\begin{figure}[t]
+\centering
+
+% -------- Legend --------
+\begin{minipage}{0.95\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/legend_strong.png}
+\end{minipage}
+
+\begin{comment}
+% -------- Row 1 --------
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/16gpus.png}
+    \caption{16 GPUs (4 Nodes).}
+    \label{fig:strong_16}
+\end{subfigure}
+\hfill
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/32gpus.png}
+    \caption{32 GPUs (8 Nodes).}
+    \label{fig:strong_32}
+\end{subfigure}
+    
+\end{comment}
+
+
+% -------- Row 2 --------
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/256gpus.png}
+    \caption{64 Nodes (256 GPUs).}
+    \label{fig:strong_256}
+\end{subfigure}
+\begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/512gpus.png}
+    \caption{128 Nodes (512 GPUs).}
+    \label{fig:strong_512}
+\end{subfigure}
+    \vspace{-.1cm}
+
+\caption{Strong scalability comparison across different \# of GPUs (log-scale).}
+\label{strong_scalability}
+    \vspace{-.2cm}
+
+\end{figure}
+
+
+\noindent\textbf{Strong Scalability.}
+Figure~\ref{strong_scalability} compares the strong scalability of \AURORA with SOTA simulators as the number of GPUs increases from 256 to 512. As depicted, \AURORA outperforms \textit{cusvaer} while maintaining scalability. At 256 GPUs, \AURORA takes 10.21s at 38 qubits, achieving a 2.70$\times$ speedup over \textit{cusvaer} (27.53s). At 512 GPUs, simulation time at 42 qubits is 96.42s for \AURORA and 112.82s for \textit{cusvaer}, resulting in a 1.17$\times$ speedup. In high-resource scales, where the state vector is fully distributed across GPUs, \AURORA shows a performance trade-off compared to GPU-centric simulators. For example, at 256 GPUs (40 qubits), \AURORA takes 42.48s, slower than \textit{ScaleQsim} (33.02s). This difference arises because \AURORA's unified tiered memory architecture maintains consistent CPU-side subset generation and per-subset management regardless of VRAM capacity, incurring stream scheduling overhead even when the state vector could theoretically fit in GPU VRAM.  However, this design enables \AURORA to complete 42-qubit on 256 GPUs and extend to 43 qubits on 512 GPUs, a scale where \textit{HyQuas} and \textit{Atlas} fail beyond 36 qubits. Notably, although we attempted to generate static execution plans for \textit{Atlas} in these configurations, it failed to produce a valid execution plan or timed out, revealing the inflexibility of static planning. Furthermore, \textit{ScaleQsim} and \textit{cusvaer} cannot run due to memory limits. Thus, \AURORA supports stable execution at these scales, with the 43-qubit limit determined by the available 20TB PFS capacity (as described in Section~\ref{feasibility}).
+
+\begin{comment}
+\noindent\textbf{Strong Scalability.} Figure~\ref{strong_scalability} compares the strong scalability of \AURORA with SOTA simulators (\textit{ScaleQsim}, \textit{cusvaer}, \textit{HyQuas}, \textit{Atlas}) as the number of GPUs increases from 256 to 512 (high-resources). As shown in the figure, \AURORA consistently outperforms \textit{cusvaer} while maintaining robust scalability. At 256 GPUs, \AURORA takes 10.21s at 38 qubits, achieving a 2.70$\times$ speedup over \textit{cusvaer} (27.53s). At 512 GPUs, simulation time at 42 qubits is 96.42s for \AURORA and 112.82s for \textit{cusvaer}, resulting in a 1.17$\times$ speedup.
+
+In high-resource scales, where the state vector is fully distributed across GPUs, \AURORA shows a performance trade-off compared to GPU-centric simulators. For example, at 256 GPUs (40 qubits), \AURORA takes 42.48s, which is slower than \textit{ScaleQsim} (33.02s). This difference arises because GPU-centric simulators access data directly on GPUs, while \AURORA still performs initial CPU-side subset generation and per-subset fetches. Although these initial \texttt{target subsets} contain mostly zeros and impose minimal transfer cost, stream-based execution introduces context-switch overhead that remains active even when all data fits in GPU VRAM. However, these characteristics enable \AURORA to complete the 42-qubit simulation on 256 GPUs and further extend to 43 qubits on 512 GPUs, a scale where simulators using precompiled kernels or static execution plans (e.g., \textit{HyQuas}, limited to 36 qubits; \textit{Atlas}, only 36 qubits) fail, and where \textit{ScaleQsim} and \textit{cusvaer} cannot run due to insufficient memory even with full aggregate GPU capacity. \AURORA supports stable execution at these scales, with the 43-qubit limit determined solely by the available 20TB PFS capacity, indicating that larger workloads are feasible with additional storage.    
+\end{comment}
+
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{Figures/timebreakdown.png}
+    \vspace{-.2cm}
+    \caption{Time analysis of \AURORA.}
+    \label{timebreakdown}
+    \vspace{-.2cm}
+
+\end{figure}
+
+
+
+\subsection{Time Analysis}\label{timeanalysis}
+Since \AURORA relies on a tiered memory hierarchy where the state vector is distributed between GPU VRAM, DRAM, and storage, minimizing I/O latency is crucial. Thus, it is necessary to analyze how scaling affects both data movement and computation costs. Figure~\ref{timebreakdown} shows the simulation time breakdown for a 40-qubit simulation across 1 to 4 nodes. %We group the major components into three categories: Initialization \& Planning (\textit{Intra-partitioning}, \textit{Subset Generation}, \textit{Calculate Target Indices}), Data Movement (\textit{Storage I/O}, \textit{PCIe Transfer}), and Computation \& Overhead (\textit{GPU Kernels}, \textit{Communication}, \textit{Pipeline Stall}).
+
+\noindent\textbf{Initialization and Planning. }\textit{Inter-partitioning} incurs minimal overhead, increasing from 0.05s (1 Node) to 0.08s (4 Nodes). \textit{Subset Generation} time also decreases with scaling: 3.48s (1 Node), 2.42s (2 Nodes), and 1.93s (4 Nodes), as the distributed state vector reduces the number of \texttt{target subsets} generated per node. In contrast, \textit{Target index Calc} time increases from 0.43s to 0.61s and 0.94s because mapping target indices to distributed locations becomes more complex. However, these costs remain negligible, accounting for less than 1.7\% of the total simulation time. 
+
+\noindent\textbf{Data Movement. }Data movement dominates runtime in 1 Node, but decreases substantially with scaling. \textit{Storage to DRAM} read time decreases from 32.66s to 18.74s, and \textit{DRAM to Storage} flush time drops from 62.45s to 32.22s. \textit{VRAM to DRAM} eviction also decreases from 82.34s to 34.88s, indicating that distributing the state vector reduces memory pressure and lowers eviction and flushing frequency. As each node stores a smaller portion of the full state vector, transfers involve smaller data volumes, reducing overall I/O load. \textit{DRAM to VRAM} transfer time similarly decreases from 35.84s to 21.27s as each node handles less data.
+
+\noindent\textbf{Computation and Communication. }\textit{GPU Kernels} decreases from 47.20s to 31.62s, indicating that \AURORA maintains execution efficiency as the workload per GPU decreases. \textit{Intra-comm} decreases from 10.50s to 4.22s because reduced local data volume lowers synchronization cost. In contrast, \textit{Inter-comm} increases from 0.00s (1 Node) to 6.89s (4 Nodes) as distributed coordination becomes necessary due to \textit{Ownership Map} broadcasts across nodes. However, while absolute communication time increases with scale, this overhead is masked by the asynchronous pipeline. As coordination is processed on the host CPU and overlaps with GPU execution, it does not block computation. Thus, \textit{Inter-comm} cost (+6.89s) is outweighed by the reduction in \textit{Pipeline Stall} (-43.59s), which decreases from 59.96s to 16.37s. These results show that \AURORA achieves scalability by hiding latency and reducing I/O-related stalls.
+
+\begin{figure}[t]
+\centering
+
+\begin{subfigure}{0.52\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/compression_1.png}
+    \caption{Compression overhead.}
+    \label{compress_1}
+\end{subfigure}
+\begin{subfigure}{0.42\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/compress_2.png}
+    \caption{Time breakdown (w/ compression).}
+    \label{compress_2}
+\end{subfigure}
+
+\caption{Compression overhead in \AURORA.}
+\label{fig:aurora_compression}
+    \vspace{-.2cm}
+
+\end{figure}
+
+
+
+\begin{comment}
+
+\noindent\textbf{Impact of Compression.} State vector compression is a strategy often adopted to overcome memory capacity limits. To evaluate its efficacy, we implemented a Zstandard (zstd) loss-less compression module and compared the simulation time against the standard \AURORA (without compression) on 4 Nodes (16 GPUs), as shown in Figure~\ref{compress_1}. Contrary to the expectation that compression reduces storage traffic and accelerates simulation, \AURORA (w/o compression) consistently performs better. Enabling compression increases the total time by 1.08$\times$-1.13$\times$ (e.g., 354.62s vs. 311.51s at 41 qubits). The breakdown in Figure~\ref{compress_2} shows that CPU-side compression and decompression (81.71s at 41 qubits) outweigh the savings from reduced storage I/O. This overhead is most visible in the fetch path, where decompression (25.82s) adds a serialization step before CPU $\to$ GPU transfer, causing GPU idle time. Since \AURORA's asynchronous pipeline already hides the latency of uncompressed I/O, the added CPU work becomes a bottleneck that the pipeline cannot mask.
+
+While uncompressed execution provides the best performance, compression becomes necessary when capacity limits are reached. In such cases, our design prioritizes scalability rather than raw compression throughput. Although GPU-resident compression (\textit{BMQSim}~\cite{zhang2025bmqsim}) offers faster processing, it couples auxiliary work with gate execution on the GPU. At scale, this introduces resource contention because compression kernels consume compute cycles and bandwidth required for quantum gates. Thus, if needed for compression, \AURORA performs compression on the host to ensure GPU resources remain exclusively dedicated to gate operations, avoiding interference and preserving simulation throughput stability.
+    
+\end{comment}
+
+
+\subsection{Sensitivity Analysis}\label{compress}
+\noindent\textbf{Impact of Compression.} State vector compression is a strategy to overcome memory capacity limits. To evaluate its efficacy, we implement a Zstandard (zstd) lossless compression module and compare simulation time against \AURORA (w/o compression) on 4 nodes (16 GPUs), as shown in Figure~\ref{compress_1}. Contrary to expectations, \AURORA (w/o compression) performs better. Enabling compression increases total simulation time by 1.08$\times$–1.13$\times$. The breakdown in Figure~\ref{compress_2} shows that CPU-side compression and decompression outweigh reduced storage I/O. This overhead is most visible in the fetch path, where decompression adds a serialization step before CPU$\to$GPU transfer and increases GPU idle time. Since \AURORA’s asynchronous pipeline hides uncompressed I/O latency, the added CPU work becomes a bottleneck.
+
+While uncompressed execution shows the best performance, compression becomes necessary when capacity limits are reached. In such cases, our design prioritizes scalability rather than raw compression throughput. Although GPU-side compression (\textit{BMQSim}~\cite{zhang2025bmqsim}) offers faster processing, it couples auxiliary work with gate execution on the GPU, causing resource contention at scale. Thus, if compression is required, \AURORA performs it on the host to keep GPU resources dedicated to gate operations and maintain throughput stability.
+
+
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{Figures/normalized_subsetsize.png}
+    \vspace{-.2cm}
+    \caption{Impact of granularity in \AURORA.}
+    \vspace{-.2cm}
+    \label{subsetsize}
+\end{figure}
+
+
+\noindent\textbf{Impact of Granularity.}\label{subsetsizesec} Figure~\ref{subsetsize} presents a sensitivity analysis of granularity for qubit counts from 36 to 41 on a single node. We vary \texttt{target subset} count from 16 to 10K to evaluate the impact of data transfer granularity on execution efficiency. As depicted, \AURORA consistently achieves the best performance when the per-subset size falls within the 1-4~GB range, regardless of qubit count. For example, at 41 qubits (16~TB), the best simulation time of 436.26s is achieved with 8,192 subsets ($\approx$2~GB), providing a 2.50$\times$ speedup over the coarse-grained 1,024 subsets ($\approx$16~GB, 1092.15s) and competitive performance to 4,096 subsets ($\approx$4~GB, 471.08s). Similarly, at 36 qubits (512~GB), the 2~GB configuration (256 subsets) delivers a 5.52$\times$ speedup over the 32~GB case (16 subsets, 199.14s). This confirms that the 1-4~GB range provides the most efficient for our asynchronous pipeline. However, performance degrades outside this range. \texttt{Target subsets} larger than 4~GB induce pipeline stalls as transfer latency exceeds computation time, while those smaller than 1~GB incur higher metadata lookup overhead and inefficient PCIe transfer.
+
+
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{Figures/cuda_stream.png}
+        \vspace{-.2cm}
+    \caption{Impact of CUDA streams of \AURORA.}
+    \label{cudastream}
+    \vspace{-.2cm}
+
+\end{figure}
+
+
+
+\noindent\textbf{Impact of Stream.}\label{cudastream_sec}
+Figure~\ref{cudastream} shows the impact of CUDA stream counts on simulation performance. Other parameters, such as \texttt{target subset} size (e.g., 2~GB) and number of GPUs (e.g., 1 Node–4 GPUs), are fixed to isolate the stream effect. While a single stream executes sequentially, increasing the stream count to 4 yields the best performance, achieving 1.19$\times$--1.57$\times$ speedups across all circuits. This confirms that \AURORA’s asynchronous pipeline hides I/O and cache management latencies by overlapping them with computation. However, when the stream count increases to 8, performance degrades compared to 4 streams and, for some circuits (e.g., qft, vqc, qsvm), even falls below the 1-stream baseline. For example, qft requires 450.24~s at 8 streams, worse than the baseline. This occurs because context-switch overhead and GPU contention outweigh pipeline benefits. Thus, excessive streams increase scheduling cost and fragment memory access, confirming that the design in Section~\ref{3.4}, which limits the stream count (e.g., capped at 4 or determined by memory capacity), is necessary for stable performance.
+\begin{comment}
+  \noindent\textbf{Impact of Stream.} Figure~\ref{cudastream} shows the impact of CUDA stream counts on simulation performance. Other parameters, such as \texttt{target subset} size (i.e., 2GB), number of GPUs (i.e., 1 Node-4 GPUs), are fixed to isolate the stream effect. While a single stream executes sequentially, increasing the stream count to 4 yields the best performance in most cases, achieving significant speedups across all circuits (i.e., 1.19$\times$--1.57$\times$ over the baseline). This confirms that \AURORA's asynchronous pipeline effectively hides I/O and cache management latencies by overlapping them with computation. However, when the stream count increases to 8, performance becomes slower than the 4-stream configuration, and for some circuits (e.g., qft, vqc, qsvm), even slower than the 1-stream baseline. For example, qft requires 450.24s at 8 streams, which is worse than the baseline. This occurs because context-switch overhead and GPU resource contention outweigh pipeline benefits. Thus, excessive streams also cause fragmented memory access and higher scheduling cost, confirming that \AURORA’s adaptive resource management (Section~\ref{3.4}), which limits the usable stream count (e.g., capped at 4 or determined by memory capacity), is required for stable performance.  
+\end{comment}
+
+
+\noindent\textbf{Impact of Cache Efficiency.}
+Figure~\ref{cache} shows the impact of scalability on performance stability and cache efficiency. We evaluated a 40-qubit simulation from 1 to 8 nodes (4–32 GPUs) to examine how additional cache capacity mitigates I/O latency. As shown in Figure~\ref{cache_1}, increasing the node count shifts the latency distribution left and reaches a CDF of 1.0, as larger cache capacity reduces pipeline stalls and allows execution to proceed without waiting for fetch operations. The long tail at small scales (e.g., 1 node) arises from tasks requiring multiple \texttt{target subsets}, where execution completes only after non-resident subsets are fetched from storage. This behavior aligns with Figure~\ref{cache_2}, where reductions in P99 latency mirror the CDF trend. Even the single-node case achieves a 56.1\% hit rate due to \AURORA’s two-level hierarchy and \textit{Locality Table}, which utilizes LFU and score-based policies to exploit execution locality for frequently accessed subsets. Scaling to 8 nodes increases the hit rate to 79.3\% as expanded cache capacity, and \textit{Locality Table}-driven local data reuse reduces P99 latency from $\sim$80s to $\sim$1.5s. %The aggregated bandwidth and larger distributed memory significantly increase residency, minimizing storage accesses that caused stalls and shifting execution from I/O-bound to memory-bound.
+
+\noindent\textbf{Fidelity.} To demonstrate the fidelity of \AURORA, we evaluated simulation fidelity on 4 nodes (16 GPUs) using \textit{Qsim} as the baseline. The comparison includes results up to 32 qubits, the maximum scale supported by \textit{Qsim}, as shown in Table~\ref{fidelity_measured}. Results show that \AURORA maintains consistent fidelity across the evaluated range. For qft, ghz, and qsvm, fidelity reaches 1.0, while random and vqe show small deviations above $1 - 10^{-6}$. These deviations reflect minor numerical drift rather than tiered-memory execution. The absence of increasing error trends with qubit count indicates that the verified fidelity up to 32 qubits is preserved beyond this scale.
+
+\begin{comment}
+\noindent\textbf{Impact of Cache Efficiency.} Figure~\ref{cache} shows the impact of scalability on performance stability and cache efficiency. We evaluated the simulation of a 40-qubit circuit across configurations ranging from 1 to 8 nodes (4-32 GPUs) to demonstrate how to mitigate I/O latency. As shown in Figure~\ref{cache_1}, increasing the node count from 1 to 8 shifts the latency distribution to the left, reaching a CDF of 1.0. This shift occurs because a larger cache capacity reduces pipeline stalls, allowing execution to continue without waiting for data fetch. The long tail observed at smaller scales (e.g., 1 node) arises from the composite task, which requires multiple \texttt{target subsets}. Some \texttt{target subsets} may already reside in the GPU cache, but the task completes only after the remaining non-resident \texttt{target subsets} are fetched from storage, extending execution time.
+
+This behavior aligns with Figure~\ref{cache_2}, where the reduction in 99th percentile (P99) latency reflects the CDF characteristics. Even the single node baseline achieves a hit rate of 56.1\% because \AURORA's two-level cache management employs an LFU policy and a Score-based policy that accounts for both access frequency and recency to retain hot \texttt{target subsets} in the memory hierarchy effectively. Scaling to 8 nodes increases the hit rate to 79.3\%. Although this increase appears moderate, its effect on P99 latency is substantial, reducing it from $\sim$80s to $\sim$1.5s. This is because the aggregated I/O bandwidth and extended memory capacity across distributed nodes enable parallel fetching and higher residency. This eliminates the high-latency storage access that caused pipeline stalls in the single-node, effectively shifting the workload from I/O-bound to memory-bound.    
+\end{comment}
+
+
+
+
+
+\begin{figure}[t]
+\centering
+
+\begin{subfigure}{0.51\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/cache_1.png}
+    \caption{CDF of per-task execution time.}
+    \label{cache_1}
+\end{subfigure}
+\begin{subfigure}{0.45\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{Figures/cache_2.png}
+    \caption{Latency and cache hit rate.}
+    \label{cache_2}
+\end{subfigure}
+
+\caption{Impact of scalability on performance stability and cache efficiency in \AURORA.}
+\label{cache}
+\end{figure}
+
+
+%To demonstrate the fidelity of \AURORA, we evaluated simulation fidelity on 4 nodes (16 GPUs) using \textit{Qsim} as the ground-truth baseline. The comparison includes results up to 32 qubits, the maximum scale supported by \textit{Qsim} due to single-GPU constraints, as shown in Table~\ref{fidelity_measured}. Results show that \AURORA maintains consistent fidelity across the evaluated range. For qft, ghz, and qsvm, fidelity reaches 1.0, indicating no deviation. In contrast, random and vqe show small deviations above $1 - 10^{-6}$. These differences reflect minor numerical drift inherent to distributed computation rather than the effects of tiered-memory execution. The absence of increasing error trends with qubit count indicates that the verified fidelity up to 32 qubits is preserved beyond this scale.
+
+
+
+%To demonstrate the high fidelity of \AURORA, we evaluated the simulation fidelity on 4 nodes (16 GPUs), using the original \textit{Qsim} as the ground truth baseline. The comparison includes results up to 32 qubits, which is the maximum scale supported by the original \textit{Qsim} due to single-GPU constraints, as shown in Table~\ref{fidelity_measured}. The results show that \AURORA maintains consistent fidelity across the measured range. Specifically, for circuits such as qft, ghz, and qsvm, the fidelity reaches 1.0, indicating no deviation. In contrast, random and vqe show small deviations, maintaining above $1 - 10^{-6}$. These differences reflect minor numerical drift inherent to distributed computation for circuits with higher structural complexity, rather than effects from tiered-memory operations. The absence of any increasing error trend as qubit counts rise, combined with consistent simulation logic, ensures that the high fidelity verified up to 32 qubits is maintained for simulations beyond this limit.
+
+
+\begin{table}[t]
+\scriptsize
+\centering
+\caption{Measured fidelity (28-32 qubits) between \textit{Qsim} and \AURORA across various circuits.}
+    \vspace{-.2cm}
+
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\hline
+\textbf{Circuit} &
+\textbf{28 Qubit} & \textbf{29 Qubit} & \textbf{30 Qubit} &
+\textbf{31 Qubit} & \textbf{32 Qubit} \\
+\hline
+qft    & 1.00000000   & 1.00000000   & 1.00000000   & 1.00000000   & 1.00000000 \\
+qv     & $1-10^{-9}$  & 1.00000000   & $1-10^{-10}$ & $1-10^{-8}$  & 1.00000000 \\
+vqc    & $1-10^{-8}$  & $1-10^{-9}$  & 1.00000000   & $1-10^{-9}$  & $1-10^{-9}$ \\
+qsvm   & 1.00000000   & 1.00000000   & 1.00000000   & 1.00000000   & 1.00000000 \\
+random & $1-10^{-7}$  & $1-10^{-6}$  & $1-10^{-7}$  & $1-10^{-6}$  & $1-10^{-6}$ \\
+ghz    & 1.00000000   & 1.00000000   & 1.00000000   & 1.00000000   & 1.00000000 \\
+vqe    & $1-10^{-7}$  & $1-10^{-7}$  & $1-10^{-6}$  & $1-10^{-9}$  & $1-10^{-6}$ \\
+\hline
+\end{tabular}}
+\label{fidelity_measured}
+\end{table}
+
+
+
+

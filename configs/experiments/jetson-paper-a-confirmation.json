@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "experiment": "jetson-paper-a-confirmation",
+  "confirmation_only": true,
+  "platform_profile": "configs/platforms/jetson-thor.json",
+  "campaign_seed": 20260725,
+  "precision": "fp32",
+  "numerical_contract": "accumulated-v1",
+  "block_bits": 10,
+  "instance_seeds": [41, 97, 193, 389, 769],
+  "layout_seeds": [17],
+  "system_replicates": [0],
+  "thermal_blocks": [0, 1, 2, 3, 4],
+  "thermal": {
+    "tegrastats_interval_ms": 200,
+    "pre_task_settle_samples": 2,
+    "post_task_settle_samples": 2
+  },
+  "timer_external_trace_replay": {
+    "trace_orbit_activity": true,
+    "trace_nonzero_amplitudes": true
+  },
+  "families": [
+    {"id": "reversible", "builtin": "affine-reversible", "qubits": 18, "depth": 256, "active_qubits": 0, "epochs": 0},
+    {"id": "hybrid", "builtin": "monomial-local-mixing-hybrid", "qubits": 18, "depth": 64, "active_qubits": 6, "epochs": 4},
+    {"id": "qft", "builtin": "qft", "qubits": 18, "depth": 0, "active_qubits": 0, "epochs": 0},
+    {"id": "adverse", "builtin": "random", "qubits": 18, "depth": 80, "active_qubits": 0, "epochs": 0}
+  ],
+  "variants": [
+    {"id": "dense", "backend": "dense_cuda", "certified_support": false, "deferred_monomial_epoch": false, "affine_phase_compiler": false, "block_phase_frame": false, "active_id_orbit_planner": false},
+    {"id": "certificate", "backend": "block_sparse_cuda", "certified_support": true, "deferred_monomial_epoch": true, "affine_phase_compiler": true, "block_phase_frame": true, "active_id_orbit_planner": true}
+  ]
+}

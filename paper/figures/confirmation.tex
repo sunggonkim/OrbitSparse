@@ -1,0 +1,46 @@
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=\columnwidth,
+      height=4.7cm,
+      xmin=0,
+      xmax=1.65,
+      ymin=-0.55,
+      ymax=3.55,
+      xtick={0,0.5,1,1.5},
+      ytick={0,1,2,3},
+      yticklabels={Adverse,QFT,Reversible,Hybrid},
+      xlabel={Dense-over-certificate speedup},
+      grid=major,
+      tick label style={font=\footnotesize},
+      label style={font=\footnotesize}]
+      \addplot[black,densely dotted,domain=-0.5:3.5,samples=2]
+        ({1},{x});
+      \draw[black,thick]
+        (axis cs:\ConfirmationAdverseSpeedupCiLow,0) --
+        (axis cs:\ConfirmationAdverseSpeedupCiHigh,0);
+      \draw[black,thick]
+        (axis cs:\ConfirmationQftSpeedupCiLow,1) --
+        (axis cs:\ConfirmationQftSpeedupCiHigh,1);
+      \draw[black,thick]
+        (axis cs:\ConfirmationReversibleSpeedupCiLow,2) --
+        (axis cs:\ConfirmationReversibleSpeedupCiHigh,2);
+      \draw[black,thick]
+        (axis cs:\ConfirmationHybridSpeedupCiLow,3) --
+        (axis cs:\ConfirmationHybridSpeedupCiHigh,3);
+      \addplot[only marks,black,mark=*,mark size=2.2pt]
+        coordinates {
+          (\ConfirmationAdverseSpeedup,0)
+          (\ConfirmationQftSpeedup,1)
+          (\ConfirmationReversibleSpeedup,2)
+          (\ConfirmationHybridSpeedup,3)
+        };
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Current-source locked-clock q18/FP32/b10 confirmation.
+  Points are paired medians; bars are 95\% intervals from a crossed
+  nonparametric bootstrap over five circuit instances and five thermal
+  epochs.  Values above one favor the certificate path.}
+  \label{fig:confirmation}
+\end{figure}

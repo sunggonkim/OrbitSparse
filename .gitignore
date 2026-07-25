@@ -1,0 +1,14 @@
+/build/
+/build-*/
+/.cache/
+/data/raw/**
+/data/processed/**
+!/data/raw/.gitkeep
+!/data/processed/.gitkeep
+*.log
+*.out
+*.err
+__pycache__/
+*.pyc
+.venv/
+.env

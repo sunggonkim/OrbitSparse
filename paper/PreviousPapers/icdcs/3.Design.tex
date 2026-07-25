@@ -1,0 +1,312 @@
+\section{Design of \AURORA}
+
+\noindent\textbf{Overview of \AURORA's Design.} %\skim{Remove this first sentence}\AURORA is designed to simulate a full state vector by overcoming the memory bottleneck on leadership-scale HPC systems.
+Figure~\ref{Design_overall_design} summarizes the key techniques. First, we introduce \textit{Tiered Memory State Layout} (\ref{3.1}) to partition the full state vector across the memory hierarchy, overcoming GPU VRAM limits. Second, \textit{Async Execution Pipeline} (\ref{3.2}) overlaps computation with data movement to hide I/O latency. Third, \textit{Two-level Cache Hierarchy} (\ref{3.3}) optimizes data residency to minimize storage access. Finally, \textit{Adaptive Resource Control} (\ref{3.4}) dynamically adjusts tasks for optimal resource utilization.
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[height=6.5cm]{Figures/3.1-design.pdf}
+    \vspace{-.1cm}
+    \caption{Architecture and procedure of \AURORA.}
+    \label{overall_design}
+    \vspace{-.2cm}
+\end{figure}
+
+\subsection{Tiered Memory State Layout}\label{3.1}
+\noindent\textbf{Logical State Partitioning.} \AURORA initiates the layout configuration by calculating the total size of the full state vector. As shown in \textit{Logical State Partitioning} of Figure~\ref{overall_design}, a 36-qubit state vector requires a 512~GB logical footprint. To manage this space, \AURORA partitions it into $M$ logical units (e.g., 256 subsets). Each unit is assigned a unique subset ID, ranging from $0$ to $M-1$, which represents a specific amplitude range. This granularity (e.g., 2~GB) is selected to balance metadata overhead and I/O efficiency in Section~\ref{subsetsizesec}. \AURORA then distributes these subset IDs across nodes through logical ownership. Unlike GPU-centric simulators~\cite{10.1145/3771577, bayraktar2023cuquantum, xu2024atlas} that partition within physical GPU VRAM or DRAM capacity, \AURORA assigns each node a fixed logical subset ID range (e.g., $M/4$). For example, with 512~GB of amplitudes and $M = 256$, Node 0 receives subset IDs $[0, 63]$ (128~GB). If this assigned range exceeds the node's total memory capacity (e.g., GPU VRAM and DRAM), \AURORA maps the overflow subsets to storage to be managed during runtime. At this stage, only the logical mapping is configured. The physical data corresponding to each subset ID is not yet generated.
+
+\noindent\textbf{Generating Target Subset.} After the full state vector is logically partitioned across nodes by subset IDs, \AURORA uses static analysis for \texttt{target subset} generation. \texttt{Target subset} is a data segment that contains a specific range of amplitudes used for quantum gate operations within a task. Since the circuit structure is fixed, this analysis is performed at the task level (e.g., fused-gate unit group) to precompute access patterns, enabling sequential generation of required subsets at runtime. Specifically, \AURORA adopts the bitwise indexing mechanism from \textit{ScaleQsim}~\cite{10.1145/3771577} to identify the memory offsets that the task updates. To achieve efficient index generation, \AURORA derives memory offsets by varying only the bit positions of the affected qubits. This bitwise indexing allows the system to identify update regions with $O(K)$ complexity (e.g., where $K$ is the number of affected qubits) without scanning the full state vector. For example, as shown in \textit{Target Subset Generator} of Figure~\ref{overall_design}, \AURORA calculates the offset as $2^{34} + 2^{35}$ for the $|11\rangle$ state on qubits $q_{34}$ and $q_{35}$ (i.e., Task T49).
+
+Once all target indices for a task are obtained, \AURORA performs a lookup against \textit{Subset ID List} and generates \texttt{target subset} only if it has not been instantiated in a previous task. In GPU-centric simulators~\cite{10.1145/3771577, bayraktar2023cuquantum}, the full state vector is distributed statically in GPU VRAM, whereas \texttt{target subset} in \AURORA is instantiated on-demand per task across memory tiers, including storage. Thus, the subset ID serves as a lookup key to trigger physical generation and the necessary cache or I/O operations.
+
+
+
+\noindent\textbf{Decoupled Residency Management.} As the full state vector is distributed across multiple nodes, \AURORA decouples global logical ownership from local physical residency when managing \texttt{target subsets}. To achieve this, \AURORA utilizes \textit{Ownership Map} for the logical assignment of each \texttt{target subset} ID to a node ID. By managing only target indices, \texttt{target subset} IDs, and node IDs per task (i.e., fused-gate unit group) while excluding physical location information, \textit{Ownership Map} provides a consistent global view of subset ownership without tracking residency transitions. Once the owner node is determined, the actual data location is managed independently at the node level.
+Each node determines the precise physical tier (i.e., GPU VRAM, DRAM, or Storage) where the data is resident using its local cache controller.
+This decoupled approach enables each node to independently manage frequent residency transitions for its assigned subset IDs, eliminating the need for global synchronization when subsets move between tiers. Thus, \AURORA enables handling full state vectors that exceed GPU VRAM and DRAM capacity by leveraging storage alongside fast but limited memory.
+
+
+
+
+
+
+
+
+
+%After the full state vector is logically partitioned across nodes, \AURORA performs \texttt{target subset} generation via static analysis. Since the circuit structure is fixed, the access patterns for each task (i.e., a fused-gate unit) can be precomputed. \AURORA adopts the bitwise indexing mechanism from \textit{ScaleQsim}~\cite{10.1145/3771577} to identify the memory offsets that the task must update. By varying the bit positions of the affected qubits, \AURORA directly derives the required memory offsets (e.g., $2^{34} + 2^{35}$ for state $|11\rangle$ on $q_{34}, q_{35}$ in T49), enabling efficient index generation with $O(K)$ complexity (e.g., where $K$ is the number of affected qubits) without scanning the full state vector. Once all target indices for a task are obtained, \AURORA determines the corresponding \texttt{target subsets}. In GPU-centric simulators, the full state vector is distributed statically in GPU VRAM, whereas \texttt{target subset} in \AURORA may dynamically move across memory tiers, including storage. Thus, the subset ID serves as a lookup key to resolve dynamic residency and trigger the necessary cache or I/O operations. To avoid duplicate subset entries, \AURORA maintains \textit{Subset ID List} that records IDs already collected for the task and skips repeated entries.
+
+
+
+%\noindent\textbf{Decoupled Residency Management.} As the full state vector is distributed across multiple nodes, \AURORA decouples global logical ownership from local physical residency when managing \texttt{target subsets} in a distributed state vector. To achieve this, \AURORA utilizes \textit{Ownership Map} for the logical assignment of each \texttt{target subset} ID to a node ID. By maintaining only node-level mapping per task, \textit{Ownership Map} abstracts physical location to eliminate global coordination overhead during data movement. Once the owner node is identified, the actual data location is managed independently at the node level; each node resolves the precise physical tier (i.e., GPU VRAM, DRAM, or Storage) where the data is resident using its local cache controller. This decoupled approach ensures that frequent residency transitions remain transparent across all nodes, isolating dynamic residency management within the local node to prevent expensive global updates. Thus, \AURORA enables handling full state vectors that exceed GPU VRAM and DRAM capacity by leveraging storage alongside fast but limited memory.
+
+
+
+
+
+%This process allows \AURORA to maintain the full state vector using fast but limited memory capacity, together with slower but larger storage, enabling efficient execution of large-scale quantum circuits even when the full state vector exceeds the capacity of GPU VRAM or DRAM.
+
+\begin{comment}
+\noindent\textbf{Residency Management.} 
+As the full state vector is distributed across multiple memory tiers, \AURORA must resolve where each required \texttt{target subset} currently resides before executing a task. To achieve this, \AURORA utilizes \textit{Ownership Map} to manage the location of all target subsets. 
+This map defines the mapping for each \texttt{target subset} ID to its owner node ID, delegating the tracking of physical residency to the owner node. This design decouples logical ownership from physical location, allowing \AURORA to identify the owner via the map and then resolve the precise tier (i.e., GPU VRAM, DRAM, or Storage) locally. 
+After \texttt{target subsets} are generated, they are placed in different memory tiers depending on their access frequency during simulation. To manage this hierarchy, each node maintains \textit{DRAM Cache Pool} that stores a limited number of \texttt{target subsets} (i.e., 64 subsets on Node~0) at the beginning of execution. This process allows \AURORA to maintain the full state vector using fast but limited GPU/DRAM capacity, together with slower but larger storage, enabling efficient execution of large-scale quantum circuits even when the full state vector exceeds the capacity of GPU VRAM or DRAM.
+
+    
+\end{comment}
+
+
+
+%\noindent\textbf{Tiered-Memory State Layout.} As shown in the figure, \AURORA utilizes \textit{Ownership Map} to manage the location of all \texttt{target subsets}. This map is a crucial metadata structure that defines the mapping for each \texttt{target subset} ID to its owner Node ID and current physical subset location (e.g., Storage). Based on this information, \AURORA identifies the current location of each \texttt{target subset} during execution and accesses it directly from the corresponding memory tier (e.g., GPU, DRAM, or storage). After \texttt{target subsets} are generated, they are placed in different memory tiers depending on their access frequency during simulation. To manage this hierarchy, each node maintains \textit{DRAM Cache Pool} that stores a limited number of \texttt{target subsets} (i.e., 64 subsets on Node~0) at the beginning of execution. This process allows \AURORA to maintain the full state vector using fast but limited GPU/DRAM capacity, together with slower but larger storage, enabling efficient execution of large-scale quantum circuits even when the full state vector exceeds the capacity of GPU or DRAM.
+
+\subsection{Asynchronous Execution Pipeline}\label{3.2}
+
+To overcome the latency overhead of memory tiers, \AURORA employs an asynchronous execution pipeline. 
+%This process begins with a coordination phase to synchronize data locations across nodes.
+
+
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{Figures/3.2-design.pdf}
+        \vspace{-.1cm}
+    \caption{Asynchronous execution pipeline of \AURORA.}
+    \label{Design_async}
+    \vspace{-.2cm}
+\end{figure}
+
+
+\noindent\textbf{Per-Task Coordination.}
+As shown at the top of Figure~\ref{Design_async}, the set of affected target indices varies for each quantum gate, requiring a unique combination of \texttt{target subsets} for every task. To handle this dynamic dependency, \AURORA performs per-task coordination. For a requested task (e.g., $q_{35}, q_{17}$), node~0 identifies required \texttt{target subset} IDs (e.g., \texttt{S3}, \texttt{S17}) and generates \textit{Ownership Map}. This map logically maps subset IDs to owner nodes, abstracting physical residency. Precise locations (e.g., GPU VRAM, DRAM, or Storage) are resolved locally via each node's cache controller, avoiding global synchronization during tiered memory transitions. Node~0 then broadcasts this map to all nodes. Upon receipt, each nodes reference the map to determine responsibility based on its assigned ID ranges. Although broadcast once per task, this CPU-side process overlaps with GPU execution of preceding tasks, keeping coordination overhead hidden and negligible (Section~\ref{timeanalysis}). \textit{Ownership Map} size depends on \texttt{target subsets} per task rather than total state vector size (e.g., cumulative total of 0.63 seconds and 103.85 KB for 36 qubits, and 2.53 seconds and 1,142 KB for 40 qubits).
+
+%\noindent\textbf{Per-Task Coordination.} As shown at the top of Figure~\ref{Design_async}, the set of affected target indices varies for each quantum gate, requiring a unique combination of \texttt{target subsets} for every task. To handle this dynamic dependency, \AURORA performs per-task coordination. For a requested task (e.g., on $q_{35}$, $q_{17}$), node~0 identifies the required \texttt{target subset} IDs (e.g., \texttt{S2}, \texttt{S17}) and generates \textit{Ownership Map}. This map maintains a logical mapping between subset IDs and their owner nodes, abstracting physical residency details. Precise locations (e.g., GPU VRAM, DRAM, or Storage) are resolved locally at each owner node using its cache controller, avoiding global synchronization during tiered-memory transitions. Node~0 then broadcasts this map to all nodes. Upon receiving the broadcast, each node references the map to determine if it is the responsible owner based on its assigned ID range. Although a broadcast occurs once for every task, it is processed on the host CPU and overlapped with GPU execution of preceding tasks, ensuring that the coordination overhead remains hidden and negligible. The size of \textit{Ownership Map} depends on the number of \texttt{target subsets} per task, rather than the total state vector size (e.g., cumulative total of 0.63 seconds and 103.85 KB for 36 qubits, and 2.53 seconds and 1,142 KB for 40 qubits).
+
+
+\noindent\textbf{Overlapped Execution.} Once coordination concludes, each node begins gate execution on \texttt{target subsets} within its assigned ID range. For example, with $N=4$ nodes and $M=256$ \texttt{target subsets} 
+(Section~\ref{3.1}), node~0 is responsible for IDs [0, 63] and node~3 for
+[192, 255]. As shown at the bottom of Figure~\ref{Design_async}, the asynchronous pipeline is illustrated using node~0. Node~0 first identifies task-required \texttt{target subsets} within its subrange. By referencing the cache lists of local GPUs and DRAM to determine the current location, the node selects the appropriate preparation path: 1) directly accessing \texttt{target subsets} already present in GPU cache via cache lookup and using them for computation, 2) retrieving \texttt{target subsets}  (i.e., \texttt{S43}, \texttt{S8})  from storage to DRAM and transferring them to GPUs for computation, or 3) generating new \texttt{target subsets} (i.e., \texttt{S3}, \texttt{S7}) for first-time access and placing them into \textit{DRAM Cache Pool}.
+
+After fetching, each GPU utilizes multiple CUDA streams (e.g., S0, S1) to process \texttt{target subsets}. A key \AURORA design feature is the integration of data management with computation. As depicted in the legend, each stream includes cache management (i.e., \textit{Eviction Check}, \textit{Eviction}) alongside data movement and computation. This design decouples I/O-bound and cache management from compute-bound execution. For example, while Stream~S1 on GPU~3 waits for a high-latency fetch of \texttt{S43}, GPU can execute computation on Stream~S0 (i.e., \texttt{S63}) and perform an eviction check (i.e., \texttt{S22} on Stream~S0). To prevent I/O contention from multiple concurrent fetches, \AURORA serializes high-latency storage accesses through sequential queuing, ensuring efficient utilization of the storage bandwidth of the underlying storage system.
+
+
+
+\noindent\textbf{Cross-Resource Gate Execution.} Our execution strategy applies consistently across both inter- and intra-node cases when a task spans multiple resources.
+Specifically, when a task spans multiple nodes, \AURORA eliminates runtime location discovery overhead by utilizing the received \textit{Ownership Map}. While this map statically identifies the owner node, the data's actual physical location may change dynamically due to concurrent operations (e.g., cache eviction). Therefore, upon receiving a request, the owner node performs a local lookup in its cache lists to resolve the precise memory tier in real-time. This mechanism isolates dynamic data tracking within the owner node, ensuring that \textit{Ownership Map} remains valid for request routing without requiring global updates during gate execution. Based on this routing, each node updates only its assigned \texttt{target subsets}, ensuring exclusive access and preventing conflicts.
+
+When the task spans multiple GPUs within a single node, \AURORA utilizes CUDA Peer-to-Peer access. To ensure correctness, \AURORA assigns exclusive update responsibility to each GPU, treating remote data accessed via CUDA P2P as read-only operands and restricting writes to local memory. This strategy is feasible because applying a quantum gate is equivalent to a matrix–vector multiplication, where each output element is computed as a linear combination of input elements and does not depend on other simultaneous updates. Thus, this process inherently avoids race conditions by preventing write conflicts, eliminating the need for synchronization within the gate kernel.
+
+\begin{comment}
+
+\noindent\textbf{Overlapped GPU Execution Pipeline.} Once the coordination is done, each node begins gate execution by focusing only on \texttt{target subsets} within its assigned subset ID range. For example, using $N=4$ nodes and total \texttt{target subsets} (e.g., $M=256$) defined in Section~\ref{3.1}, node~0 is responsible for [0, 63] and node~3 for [192, 255]. Figure~\ref{Design_async} illustrates the asynchronous pipeline using node~0 as an example for its [0, 63] range. Node~0 first identifies \texttt{target subsets} required for a task that fall within its subrange. By referencing the cache lists of local GPUs and DRAM to determine the current location, the node selects the appropriate preparation path: 1) directly accessing \texttt{target subsets} already present in GPU cache via cache lookup and using them for computation, 2) retrieving \texttt{target subsets} from storage (e.g., \texttt{S43}, \texttt{S8}, \texttt{S19}) to DRAM and transferring them to GPUs for computation, or 3) generating new \texttt{target subsets} (e.g., \texttt{S2}, \texttt{S7}, \texttt{S54}) for first-time access and placing them into \textit{DRAM Cache Pool}. 
+
+After fetching, each GPU uses multiple CUDA streams (e.g., S0, S1, SN) to process \texttt{target subsets}. Our key design feature of \AURORA is that the pipeline integrates data management stages with computation. As shown in the legend, each stream includes cache management (i.e., Eviction Check, Eviction) alongside data movement (DRAM to VRAM) and computation. This design decouples I/O-bound and cache management operations from compute-bound execution. For example, while Stream~S1 on GPU~3 waits for a high-latency fetch of \texttt{S43} from storage, GPU can execute computation on Stream~S0 (e.g., \texttt{S63}) and perform an eviction check on another \texttt{target subset} (e.g., \texttt{S22} on Stream~S0). To prevent I/O contention from multiple concurrent fetches, \AURORA serializes high-latency storage accesses through sequential queuing, ensuring efficient utilization of the storage bandwidth of the underlying storage system.    
+\end{comment}
+
+
+
+%\noindent\textbf{Cross-Resource Gate Execution.} Our execution strategy applies consistently across both inter-node and intra-node when the task spans multiple resources.
+%Specifically, when a task spans multiple nodes, \AURORA eliminates runtime location discovery overhead by leveraging the pre-distributed \textit{Ownership Map}. Since the map explicitly identifies the owner Node ID for each \texttt{target subset}, nodes can immediately direct data requests to the correct owner without broadcasting. Even if the subset moves between memory tiers (e.g., storage to DRAM) due to dynamic caching, the owner node resolves the physical location by referencing the cache lists maintained at each memory tier, ensuring data access without additional handshake or lookup protocols. For example, if a 2-qubit gate targets \texttt{target subsets} on both Node~0 and Node~N, each node independently identifies the remote owner and processes only the subsets within its assigned subrange.
+
+%When the task spans multiple GPUs within a single node, \AURORA leverages CUDA Peer-to-Peer (P2P) memory access to enable direct reads across GPUs. Since CUDA P2P access does not enforce execution ordering, \AURORA ensures correctness by maintaining a globally defined task order and assigning exclusive update responsibility to each GPU. For example, if a task needs \texttt{target subset} being processed by GPU 0 and another by GPU 3, CUDA P2P allows one GPU to read from the other's memory without host involvement. This is achievable because applying a quantum gate is equivalent to a matrix-vector multiplication. Each element of the resulting state vector is calculated from a linear combination of the input elements and does not depend on other output amplitudes being calculated simultaneously. Thus, this process avoids race conditions or overlapping writes during a single gate application, thereby eliminating the need for synchronization within the gate.
+
+
+%\subsection{Two-level Cache Management}\label{3.3}
+%To optimize the asynchronous pipeline described in Section~\ref{3.2}, \AURORA implements a tiered-memory cache management system composed of unified memory. Figure~\ref{Design_cache} shows the data movement during execution. The primary objective is to minimize high-latency I/O from storage by enforcing cache policies that intelligently decide what and when to fetch, place, and evict \texttt{target subsets}. To achieve this, \AURORA manages all \texttt{target subsets} across memory tiers and coordinates data movement through dedicated cache controllers during gate execution. This design differentiates cache policies to align with tier characteristics: GPU tier utilizes LFU policy to minimize latency, whereas DRAM tier employs score-based policy to maximize hit rates given its larger capacity.
+%\changjong{Componentnet defined-GPU, host cache section. Only then will the procedure section be understood.}
+\begin{comment}
+\AURORA consists of a Two-Level Cache Layer and a Storage Offloading Layer. The Two-Level Cache Layer is composed of 
+1) GPU-resident cache, which provides immediate access to active \texttt{Target Subsets}, and 
+2) the Host-side DRAM Cache Pool, which stores recently used \texttt{Target Subsets} and acts as the intermediate tier.
+3) The storage holds the least-used subsets through asynchronous offloading.
+    
+\end{comment}
+
+\begin{comment}
+\noindent\textbf{GPU-resident Cache.} \AURORA configures each GPU to store a small number of frequently accessed \texttt{target subsets}. GPU-resident cache serves as the highest-bandwidth memory region, providing immediate access to \texttt{target subsets} required for gate execution. \AURORA assigns a dedicated \textit{LFU Cache Controller} to each GPU. This controller maintains a cache list recording the subset IDs currently resident in GPU VRAM, along with their corresponding \textit{Frequency Counters}. The counter is updated whenever \texttt{target subset} is accessed during execution, allowing the controller to track the reuse frequency of each subset.
+
+To ensure consistency between GPU VRAM and DRAM, GPU-resident cache performs \textit{State Sync} before any eviction. This synchronization guarantees that any \texttt{target subsets} being evicted have completed all pending GPU operations and reflect the most recent data state, without blocking other active CUDA streams.
+    
+\end{comment}
+
+\subsection{Two-level Cache Hierarchy}\label{3.3}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.90\linewidth]{Figures/3.3-design.pdf}
+    \vspace{-.1cm}
+    \caption{Two-level cache management of \AURORA.}
+    \label{Design_cache}
+    \vspace{-.2cm}
+\end{figure}
+
+To maximize asynchronous pipeline efficiency and reduce I/O latency, \AURORA uses a two-level cache: GPU VRAM with LFU for frequent access and DRAM with a score-based policy for improved hit rates.
+%To maximize the efficiency of the asynchronous pipeline, \AURORA implements a two-level cache hierarchy to reduce I/O latency. Figure~\ref{Design_cache} shows that GPU VRAM tier uses an LFU policy to capture high-frequency locality, while DRAM tier applies a score-based policy to improve hit rates.
+%To maximize the efficiency of the asynchronous pipeline, \AURORA implements a two-level cache management hierarchy to reduce high-latency storage I/O. Figure~\ref{Design_cache} shows GPU VRAM tier uses an LFU policy to capture high-frequency locality, while DRAM tier applies a score-based policy to improve hit rates with its larger capacity.
+
+%To optimize the asynchronous pipeline described in Section~\ref{3.2}, \AURORA implements a tiered-memory cache management system composed of unified memory. Figure~\ref{Design_cache} shows the data movement during execution. The primary objective is to minimize high-latency I/O from storage by enforcing cache policies that orchestrate what and when to fetch, place, and evict \texttt{target subsets}. To achieve this, \AURORA manages all \texttt{target subsets} across memory tiers and coordinates data movement through dedicated cache controllers during gate execution. This design differentiates cache policies to align with tier characteristics: GPU VRAM tier utilizes LFU policy to exploit high-frequency locality, whereas DRAM tier employs score-based policy to maximize hit rates given its larger capacity.
+
+\noindent\textbf{GPU-resident Cache.} \AURORA configures each GPU to store a small number of frequently accessed \texttt{target subsets} to exploit inherent access skew (as described in Section~\ref{2.1}). This cache serves as the highest-bandwidth memory region, providing immediate access to \texttt{target subsets} required for the gate kernel. As shown in Figure~\ref{Design_cache}, \AURORA assigns a dedicated \textit{LFU Cache Controller} to each GPU. When \textit{Fetch Executor} in \textit{DRAM Cache Pool} transfers required subsets (e.g., \texttt{S10}) to GPU (\ding{182}), this controller immediately updates \textit{Frequency Counter} in the cache list to prioritize high-reuse data (\ding{183}), allowing the controller to track the reuse frequency. Additionally, the controller periodically reduces access counters via an aging mechanism to prevent cache pollution and adapt to changes in data locality.
+
+To ensure consistency between GPU VRAM and DRAM without global synchronization, GPU-resident cache enforces a fine-grained, stream-level \textit{State Sync} on \texttt{target subset} selected for eviction. If the cache becomes full, the controller checks the counters to ensure that \texttt{target subset} being evicted has completed all pending gate kernels on its assigned stream and reflects the most recent data state. This fine-grained synchronization allows other streams to continue execution without global blocking. After the synchronized state is confirmed, any frequency ties (e.g., multiple \texttt{target subsets} with the identical minimum access count) are resolved by selecting the oldest candidate. The controller then evicts the least-frequently used \texttt{target subset} to \textit{DRAM Cache Pool} using a device-to-host transfer (i.e., \texttt{S30}, \texttt{S40}) (\ding{184}).
+
+
+\noindent\textbf{Host-side DRAM Cache.} As shown in Figure~\ref{Design_cache}, each node maintains \textit{DRAM Cache Pool} that serves as an intermediate tier between GPU VRAM and storage. DRAM cache provides a larger capacity than GPU, allowing it to hold more \texttt{target subsets}, but its capacity remains limited, so only a subset of all \texttt{target subsets} can stay resident. \textit{DRAM Cache Pool} is managed by a dedicated \textit{Score-based Cache Controller}. It maintains a cache list that tracks all \texttt{target subsets} stored in DRAM, along with metadata (e.g., access count, last-used time, a consistency state to prevent duplicate \texttt{target subset} placement across memory tiers). The controller also maintains \textit{Locality Table} that records the recent GPU ID for each \texttt{target subset} to exploit execution locality within the node. When a task requests \texttt{target subset}, the controller checks the cache list. If the subset is resident, the controller references \textit{Locality Table}, identifies the previously assigned GPU, and transfers the data directly via \textit{Fetch Executor} (\ding{182}). If \texttt{target subset} is not resident, \textit{DRAM Cache Pool} loads it from storage and forwards it to GPU, ensuring that GPU receives the required data for execution.
+
+To manage DRAM-level cache efficiency, \textit{Score-based Cache Controller} applies a hybrid scoring mechanism to select a DRAM-level eviction victim. For each resident \texttt{target subset}, the controller computes a reuse score based on access recency and frequency, $reuse\_score = \frac{access\_count}{\Delta t + \epsilon}$, where $\Delta t$ is the time since the last access and $\epsilon$ is a small constant for numerical stability (\ding{185}). 
+Before eviction, the controller verifies the consistency state to prevent \texttt{target subset} from being redundantly placed across memory tiers when it is relocated to storage. Then, the victim \texttt{target subset} is forwarded to \textit{Eviction double buffer}, which asynchronously offloads it to storage (\ding{186}). The double-buffering mechanism overlaps the eviction and storage I/O with computation to avoid execution stalls.
+
+
+
+\begin{comment}
+
+
+\noindent\textbf{Host-side DRAM Cache.} As shown in the figure, each node in \AURORA maintains a Host-side \textit{DRAM Cache Pool} that serves as the intermediate tier between GPU and storage. 
+DRAM cache offers significantly larger capacity than GPU, allowing it to hold more \texttt{target subsets}, but its capacity is still limited, so only a portion of the total \texttt{target subsets} can remain resident. \textit{DRAM Cache Pool} is managed by a dedicated \textit{Score-based Cache Controller}. 
+\textit{Score-based Cache Controller} maintains a cache list that tracks all \texttt{target subsets} currently stored in DRAM, along with metadata (e.g., access count, last-used time, and consistent state). When a task requests \texttt{target subset}, \textit{DRAM Cache Pool} checks its cache list. If the subset \skim{exists?} is resident, it is transferred directly to the corresponding GPU without involving storage. If the subset is not resident, \textit{DRAM Cache Pool} loads it from storage and forwards it to GPU, ensuring that GPU receives the required \texttt{target subset} for execution.
+
+To manage DRAM capacity, \textit{Score-based Cache Controller} applies a hybrid scoring mechanism to select a DRAM-level eviction victim. For each resident \texttt{target subset}, the controller computes a reuse score based on recency and frequency of access,
+$\text{reuse\_score}=\frac{\text{access\_count}}{\Delta t+\epsilon}$, where $\Delta t$ is the time since the last access. 
+\texttt{Target subset} with the lowest score is selected as DRAM-level victim. Before eviction, \textit{Score-based Cache Controller} ensures that \texttt{target subset} is evicted in its most recent and consistent state. The victim \texttt{target subset} is then forwarded to \textit{Eviction double buffer} for asynchronous offloading. The double-buffering mechanism allows one buffer to accept new eviction data while the other flushes to storage, overlapping I/O and preventing the controller from stalling.
+
+\skim{I think this is too long, why not integrate this with ding to before textbfs??}
+\noindent\textbf{Procedure.} As shown in the \skim{figure? what figure? give figure name} figure, when a task begins execution, \textit{DRAM Cache Pool} identifies the required \texttt{target subset} entries (e.g., S10 and S20) and transfers them to the assigned GPUs through \textit{Fetch Executor} (\ding{182}). After the transfer, \textit{LFU Cache Controller} updates \textit{Frequency Counter} for each \texttt{target subset} in GPU’s local cache list (\ding{183}). If GPU cache becomes full after loading the new \texttt{target subsets}, \textit{LFU Cache Controller} checks \textit{Frequency Counter} and performs \textit{State Sync} before eviction. 
+This is because \AURORA must ensure that all GPU operations on the victim \texttt{target subset} have completed and that the data reflects its final consistent state. After the synchronized state is confirmed, \textit{LFU Cache Controller} selects the least-frequently used \texttt{target subset} (e.g., S30 or S40) and evicts it to \textit{DRAM Cache Pool} using a memcpy-based device-to-host transfer (\ding{184}). This keeps GPU VRAM reserved for the most recently accessed \texttt{target subsets}.
+As evicted \texttt{target subsets} accumulate in DRAM, \textit{DRAM Cache Pool} may reach capacity. In these cases, \textit{Score-based Cache Controller} identifies a DRAM-level victim by applying its hybrid scoring procedure. It computes the $\text{reuse\_score}$ (based on access count and $\Delta t$) for each resident \texttt{target subset}, and the one with the lowest score (e.g., S30) is selected as DRAM-level victim (\ding{185}). \textit{Victim Selector} then forwards the chosen subset to \textit{Eviction double buffer} for asynchronous offload. Finally, \textit{Eviction double buffer} asynchronously offloads the selected \texttt{target subset} to storage (\ding{186}). This asynchronous I/O prevents DRAM-level eviction from blocking GPU execution, allowing \AURORA to maintain a continuous tiered-memory pipeline throughout simulation.
+
+    
+\end{comment}
+
+%During execution, fixed parameters for the memory hierarchy and kernel configuration can lead to inefficiencies if they do not align with the task characteristics. A static cache size may trigger unnecessary I/O or OOM failures when memory does not align with the number of active \texttt{target subsets}, and a fixed block count can underutilize threads for small tasks or increase memory pressure for large ones. To address these issues, \AURORA adapts cache allocation, GPU assignment, and kernel parameters based on the task and hardware state. 
+%As shown in Algorithm~\ref{alg:init} and \ref{alg:exec}, it profiles hardware to set safe bounds for caches and streams and adjusts execution parameters to balance parallelism and memory safety.
+
+\subsection{Adaptive Resource Control}\label{3.4}
+During execution, fixed parameters for the memory hierarchy and kernel configuration can cause inefficiencies when they do not match task characteristics. A static cache size may trigger unnecessary I/O or OOM failures, and a fixed block count can underutilize threads for small tasks or increase memory pressure for large ones. To address these, \AURORA adjusts cache allocation, GPU assignment, and kernel parameters based on the task and hardware state.
+
+
+\noindent\textbf{Memory Hierarchy Provisioning.} Algorithm~\ref{alg:init} shows the adaptive parameter calculation for \AURORA's hierarchical architecture, determining GPU cache size (\textsc{max\_cache\_gpu}), CPU cache size (\textsc{max\_cache\_dram}), \texttt{target subset} size ($S$), and the number of streams per GPU (\textsc{max\_stream}). Input parameters include the number of qubits ($Q$), GPUs ($G$), \texttt{target subsets} ($M$), and safety capacity ratios (set to 0.8 for both GPU VRAM and DRAM). \AURORA first derives the total state size ($T$) from $Q$ \textbf{(Line~4)}, and computes the subset size $S = T/M$ \textbf{(Line~5)} (e.g., for $Q=36$, $T$ is 512~GB. If $M=256$, then $S$ is 2~GB). \AURORA profiles the available GPU VRAM \textbf{(Line~6)} and calculates \textsc{max\_cache\_gpu}. Assuming an 80~GB GPU, \textsc{max\_cache\_gpu} is set to 32 (calculated as $0.8 \times 80\text{GB} / 2\text{GB}$) \textbf{(Line~7)}. This safety margin ensures the cache does not consume space required for compute kernels.
+
+Similarly, \textsc{max\_stream} is tuned to the minimum of (GPU VRAM / $S$) and an empirical threshold to minimize overhead (e.g., set to~4 as demonstrated in Section~\ref{cudastream_sec}) \textbf{(Line~8)}. For an 80~GB GPU, this results in $\min(40, 4)$, capping \textsc{max\_stream} at 4. Once set, \AURORA allocates per-stream buffers and creates CUDA streams \textbf{(Lines~9-10)}. Finally, \AURORA sets the host-side \textsc{max\_cache\_dram} using DRAM safety ratio (e.g., with 256~GB DRAM, $0.8 \times 256\text{GB} / 2\text{GB} \approx 102$ subsets) \textbf{(Line~11)}. This process balances I/O concurrency and computational resources without manual tuning.
+
+
+
+\begin{comment}
+ 
+
+
+
+
+ Algorithm~\ref{alg:init} automates the process of calculates key parameters for \AURORA's hierarchical architecture, including GPU cache size (\textsc{max\_cache\_gpu}), CPU cache size (\textsc{max\_cache\_dram}), \texttt{target Subset} size (\(S\)), and the number of streams per GPU (\textsc{max\_stream}). Input parameters include the number of qubits (\(Q\)), the number of GPUs (\(G\)), the number of \texttt{target subsets} (\(M\)), and two safety-capacity ratios for GPU and DRAM (\textsc{safe\_cap\_gpu} \(= 0.8\), \textsc{safe\_cap\_dram} \(= 0.8\)). \AURORA first derives the total state size (\(T\)) from \(Q\) \textbf{(Line~4)}, and then computes \texttt{target subset} size (\(S\)) by dividing \(T\) by \(M\) \textbf{(Line~5)} (e.g., for a 36-qubit simulation (\(Q=36\)), \(T\) is 512~GB; if \(M=256\), \(S\) is 2~GB). \AURORA profiles the available GPU VRAM \textbf{(Line~6)} and calculates \textsc{max\_cache\_gpu} based on \(S\) and the measured memory. Assuming an 80~GB GPU and a 2~GB subset size, \textsc{max\_cache\_gpu} is set to \((\textsc{safe\_cap\_gpu}\times80\text{GB})/2\text{GB}=32\) \textbf{(Line~7)}. This safety-capacity ratio ensures that GPU cache does not consume all available space for compute kernels and runtime buffers.
+
+Similarly, \textsc{max\_stream} is tuned to the minimum of (GPU VRAM / \(S\)) and an empirical threshold to minimize overhead (set to~4 as demonstrated in Section~\ref{cudastream}) \textbf{(Line~8)}. For an 80~GB GPU, this results in \(\min((80\text{GB} / 2\text{GB}),\,4)\), or \(\min(40, 4)\), setting \textsc{max\_stream} to~4. Once these parameters are set, \AURORA allocates per-stream GPU buffers of size \(S\) (e.g., 2~GB) and creates CUDA streams on each GPU \textbf{(Lines~9-10)}. Finally, \AURORA sets the host-side \textsc{max\_cache\_dram} using DRAM safety-capacity ratio (e.g., for a host with 256~GB of DRAM, this calculates to \((\textsc{safe\_cap\_dram} \times 256\text{GB}) / 2\text{GB} = 102.4\), or 102 subsets) \textbf{(Line~11)}. This adaptive initialization ensures \AURORA operates within safe and efficient bounds without manual tuning, autonomously balancing I/O concurrency and computational resources \textbf{(Line~12)}.
+   
+\end{comment}
+
+
+
+
+%Similarly, \textsc{max\_stream} is determined by the minimum of (GPU VRAM / \(S\)) and a hard cap of~4 \textbf{(Line 5)}. For an 80GB GPU, this results in \(\min((80\text{GB} / 2\text{GB}), 4)\), or \(\min(40, 4)\), setting \textsc{max\_stream} to~4. Once these parameters are set, \AURORA allocates per-stream GPU buffers of size \(S\) (e.g., 2GB) and creates \textsc{max\_stream} (4) CUDA streams on each GPU \textbf{(Lines 6--7)}. Finally, \AURORA configures the host-side \textsc{max\_cache\_dram} using a similar safety factor of 0.6 (e.g., for a host with 256GB of DRAM, this calculates to \((0.6 \times 256\text{GB}) / 2\text{GB} = 76.8\), or 76 subsets) \textbf{(Line 8)}. This adaptive initialization process ensures \AURORA operates within safe and efficient bounds without passive tuning, balancing I/O concurrency and computational resources \textbf{(Line 9)}.
+
+
+
+\begin{algorithm}[t]
+\scriptsize
+\caption{Memory Hierarchy Provisioning.}
+\label{alg:init}
+\begin{algorithmic}[1]
+
+\State \textbf{Input} qubit count $Q$, \# of GPUs $G$, \# of subsets $M$
+\State \textbf{Input} \textsc{safe\_cap\_gpu} $= 0.8$, \textsc{safe\_cap\_dram} $= 0.8$
+\State \textbf{Output} GPU cache size, DRAM cache size, \# of streams per GPU
+
+\State compute total state size $T = 2^Q \times \text{sizeof}(\text{complex})$
+\State compute subset size $S = T / M$
+\State measure available GPU VRAM on a sample device
+
+\State \textsc{max\_cache\_gpu} $= (\textsc{safe\_cap\_gpu} \times \text{GPU\_mem}) / S$
+\State \textsc{max\_stream} $= \min((\text{GPU\_mem} / S),\, 4)$
+
+\State allocate per-stream GPU buffers of size $S$ for all $G$ GPUs
+\State create \textsc{max\_stream} CUDA streams on each GPU
+
+\State \textsc{max\_cache\_dram} $= (\textsc{safe\_cap\_dram} \times \text{DRAM\_mem}) / S$
+
+\State \Return (\textsc{max\_cache\_gpu},\; \textsc{max\_cache\_dram},\; \textsc{max\_stream})
+
+\end{algorithmic}
+
+\end{algorithm}
+
+
+
+\noindent\textbf{Context-aware Runtime Control.} Algorithm~\ref{alg:exec} orchestrates the adaptive process \AURORA applies to each \texttt{target subset} ($s$) owned by the current node \textbf{(Line 3)}. This process dynamically assigns each subset to an appropriate GPU and executes it with safe kernel parameters. 
+
+\AURORA first performs adaptive GPU assignment by referencing the node-local \textit{Locality Table}, which tracks execution history within the node to preserve locality \textbf{(Line 4)}. The primary rule is to minimize data movement across GPUs.
+If $s$ has a previous GPU assignment recorded in \textit{Locality Table}, it is reassigned to the same GPU \textbf{(Lines 5-6)}. This strategy increases the likelihood of a GPU cache hit and avoids unnecessary cache interference. \AURORA ensures that $s$ competes for cache space only on its previously assigned GPU. If $s$ has no prior location (i.e., first access), a cache-aware policy selects the GPU with the lowest LFU score and updates \textit{Locality Table} \textbf{(Lines 7-9)}. Once assigned, a CUDA stream is selected using modulo arithmetic against \textsc{max\_stream}, and a stream-safe buffer is used to prevent data corruption during concurrent execution \textbf{(Lines 11-12)}. \AURORA then maintains cache coherence. If $s$ is not resident in the GPU cache, an LFU victim is evicted, and $s$ is fetched from DRAM or storage \textbf{(Lines 13-15)}. If already resident, \textit{frequency counter} is updated to record the hit \textbf{(Lines 16-17)}.
+
+Finally, \AURORA applies adaptive kernel configuration to guarantee execution stability. It derives the task complexity by setting the split threshold $k=5+k_{gate}$ following \textit{Qsim}'s policy~\cite{qsim} and computes a baseline block count from the remaining parallelism ($2^{Q-k}$) \textbf{(Lines 19-20)}. \AURORA then checks if these parameters exceed GPU VRAM limits. If the configuration is not feasible, \AURORA activates \texttt{safe\_mode} and dynamically throttles the block count \textbf{(Lines 21-22)}. This reduces parallelism when a task demands more memory than GPU can provide (e.g., limiting a 42-qubit task to \(2^{27}\) blocks ($\approx$64~GB) on an 80~GB GPU). After the parameters are finalized, the kernel is launched with the safe $(blocks, threads)$ setting \textbf{(Line 24)}, ensuring that execution remains within GPU VRAM limits.
+
+
+\begin{algorithm}[t]
+\scriptsize
+\caption{Context-aware Runtime Control.}
+\label{alg:exec}
+\begin{algorithmic}[1]
+
+\State \textbf{Input} Target subset list $\mathcal{S}$, \# of GPUs $G$, qubit count $Q$
+\State \textbf{Output} GPU assignment, residency handling, kernel launch parameters
+
+\For{each subset $s \in \mathcal{S}$ owned by the current node}
+
+    \State Check $s$ in \textit{Locality table} \Comment{Retrieve locality info}
+
+    \If{\textit{Locality table} records a previous GPU}
+        \State $gpu \gets$ recorded GPU ID \Comment{Preserve locality}
+    \Else 
+        \State $gpu \gets$ GPU with the lowest LFU score \Comment{Cache-aware selection}
+        \State update \textit{Locality table} with $(s \rightarrow gpu)$
+    \EndIf
+
+    \State $stream \gets s \bmod$ \textsc{max\_stream}
+    \State use stream-safe buffer associated with $(gpu, stream)$
+
+    \If{$s$ is not resident in GPU VRAM} \Comment{Check current location}
+        \State evict LFU victim if GPU cache is full
+        \State fetch subset $s$ from DRAM/Storage into $(gpu, stream)$
+    \Else
+        \State update LFU counter (\textit{frequency counter}) for $s$
+    \EndIf
+
+    \State derive number of target qubits $k_{gate}$ and split threshold $k \leftarrow 5 + k_{gate}$
+    \State compute baseline $blocks$ based on remaining parallelism ($2^{Q-k}$)
+    \If{thresholds exceeded}
+        \State activate \texttt{safe\_mode} and adjust $blocks$
+    \EndIf
+    \State launch kernel for $s$ on $(gpu, stream)$ with finalized $(blocks, threads)$
+   
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+
+\subsection{\AURORA Implementation}
+%We implemented \AURORA by extending the Google \textit{Qsim} framework~\cite{qsim}. While \textit{Qsim} provides optimized GPU kernels, it is limited to GPU-resident simulation and lacks a dynamic offloading mechanism for HPC systems. To address this, we preserved the identical simulation algorithm on each GPU but redesigned the memory management and execution model to use the entire memory hierarchy. Our implementation modifies roughly 1300 lines across three modules: 
+We implement \AURORA by extending the Google \textit{Qsim}~\cite{qsim}. While \textit{Qsim} is limited to single GPU execution, we redesign its memory management and execution model to exploit the tiered-memory hierarchy, modifying roughly 1500 lines. Specifically, \AURORA integrates a tiered-memory architecture with asynchronous execution, two-level cache, and adaptive resource management to enable dynamic state partitioning, I/O-computation overlap, and hardware-aware parameter tuning. %We open-source \AURORA at: \url{https://github.com/AURORA-Q-public/AURORAQ.git} 
+
+%1) We designed a tiered memory layout using \textit{Target Subset Generator} and \textit{Ownership Map} to partition the state vector and track subset locations. 2) We implemented an async execution pipeline with two-level cache management using \textit{LFU} and \textit{Score-based Controllers} to overlap data movement with computation. 3) We added an adaptive resource management that profiles hardware constraints to adjust kernel parameters and resource assignment. 
+
+\begin{comment}
+
+We implemented \AURORA by extending the Google \textit{Qsim} framework~\cite{qsim}. While \textit{Qsim} provides highly optimized GPU kernels, its design is limited to GPU-resident simulation and thus lacks a dynamic offloading mechanism for leadership-scale HPC systems. To overcome this, we used the identical simulation algorithm for each GPU but completely redesigned the memory management and execution model to exploit the full memory hierarchy. Our implementation modifies approximately 1000 lines of code across three core modules: \texttt{simulator\_cuda.h}, \texttt{vector\_cuda.h}, and \texttt{simulator\_cuda\_kernel.h}. 1) We designed a \textbf{Tiered Memory State Layout} scheme incorporating \textit{Target Subset Generator} and \textit{Ownership Map} to partition the full state vector into subsets and track their locations across GPU, DRAM, and storage.
+2) We implemented an \textbf{Async Execution Pipeline} integrated with \textbf{Dynamic Two-level Cache Management}, utilizing \textit{LFU} and \textit{Score-based Cache Controllers} to overlap data movement and eviction overheads with computation via CUDA streams.
+3) We added an \textbf{Adaptive Resource Management} engine that profiles hardware constraints to dynamically adjust kernel configurations (e.g., \texttt{safe\_mode}) and assign tasks to optimal resources during runtime.
+We opensource the code of \AURORA in the following link: \url{https://github.com/AURORA-Q/AURORA-Q.git}.    
+\end{comment}
+
+
+\begin{comment}
+ We designed a Tiered Memory State Layout scheme to partition the full state vector across nodes, host DRAM, and storage.
+
+We added a new Adaptive Task Scheduler and Dynamic Two-layer Cache module to track data residency and map affected subsets to the optimal GPU. In addition, we support asynchronous data movement between memory tiers using CUDA streams.
+
+We extended the execution interface to support our Async Execution Pipeline, enabling adaptive overlap of I/O and computation based on runtime resource tracking. We opensource the code of \AURORA-Q in the following link: \url{https://github.com/AURORA-Q/AURORA-Q.git}   
+\end{comment}

@@ -1,0 +1,50 @@
+\section{Discussion and Limitations}
+\label{sec:limitations}
+
+The frozen microbenchmark covers one gate, precision, qubit count, device, and
+clock-unqualified run; it also predates the planner and epoch compiler.  Its
+P99 is below break-even even at the lowest density, and custom dense CUDA is
+not a substitute for cuStateVec.  It is a mechanism diagnostic, not a
+current-system result.
+
+The locked campaign seals 200 records across five instances and five thermal
+epochs with qualified telemetry and dense-CUDA replays.  Its raw policy is
+planner-off and trace-off.  Hybrid reaches 1.469$\times$ median
+$[1.350,1.555]$, while reversible, QFT, and adverse reach
+0.387$\times$, 0.344$\times$, and 0.162$\times$.  Thus it both misses the
+performance gate and cannot validate Figure~\ref{fig:overview}.  Final-state
+equality is also not a backend-internal false-zero count; that counter remains
+unimplemented.
+
+The sorted inverse, affine--phase epochs, phase-aware mixing, deterministic
+candidate publication, rollback, poison/recovery, and sanitizer tests are
+implemented.  Deterministic descriptor owner flag/scan/scatter, a fused
+stored-value witness, allocator-rounded physical peaks, and the structural
+false-zero counter are not.  The next planner-on confirmation separates
+trace-off timing, trace-off correctness, and timing-ineligible trace-on
+support replay; only the last measures certificate and
+candidate/survivor/skip coverage.
+
+Progression remains stopped until a revised system reaches 1.5$\times$
+favorable geometric-mean speedup, at most 10\% adverse auto overhead, and zero
+false-zero events.  The next workload set includes both favorable structured
+circuits and adverse QFT, Grover, QAOA, and random circuits; QASMBench and
+SupermarQ provide standard families~\cite{qasmbench2023,supermarq2022}.
+Distinct instances crossed with at least five thermal blocks remain the
+inference unit.
+
+Future storage suppresses only exact-zero blocks and compares checksummed
+packed payloads with dense raw and LZ4; prior storage/compression simulators
+show that I/O and capacity are separate axes~\cite{snuqs2022,bmqsim2025}.
+Only after the local gate passes will execution progress through 1, 4, 16,
+and 64 GPUs.
+
+Approximate sparsification remains a separate execution and evidence contract
+inside the broader research program.  Basis-adaptive truncation can retain
+fidelity outside the computational-basis support regime~\cite{bass2026}, but
+does not inherit exact-zero authority.  The 0.9999/0.99/0.95/0.90 grid is
+preregistered, not achieved.  No approximate speedup, memory reduction, or
+fidelity point appears in this artifact.  The current estimator is
+default-off, cost-only shadow telemetry; it cannot omit state.  A planned
+actual-value witness can prove nonzero only, and uncertainty falls back to
+exact classification.

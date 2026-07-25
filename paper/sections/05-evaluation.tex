@@ -1,0 +1,233 @@
+\section{Evaluation}
+\label{sec:evaluation}
+
+We ask whether exact pruning preserves dense results (RQ1), where density and
+memory crossovers occur (RQ2), whether sparsity improves complete circuits
+(RQ3), and whether automatic dense transition bounds loss (RQ4).  Registered
+RQ5--RQ7 measure speed/memory at fidelity floors 0.9999/0.99/0.95/0.90,
+quantum-legal reordering, and controller regret.  Current artifacts answer
+RQ1, a narrow RQ2, and planner-off q18 RQ3; planner-on confirmation, RQ4
+performance, and all approximate results remain open.
+
+\subsection{Methodology}
+
+The legacy \code{\ArtifactRunID} microbenchmark used Jetson AGX Thor, CUDA
+13.0, and \code{sm\_110}, but did not verify clock locking.  Its 4--20-qubit
+correctness cases compare each gate with the CPU oracle at relative
+$L_2\le10^{-5}$ (FP32) or $10^{-12}$ (FP64).  After
+\WarmupIterations{} warm-ups, its CPU suite has \CpuTimedRecords{} records and
+its q\CudaBenchmarkQubits{} FP32 CUDA $X$ sweep has \CudaTimedRecords{}
+records across block bits 4/8/12, four target placements, four block
+densities, and two backends.  Host-wall \code{ApplyGate} quantiles are a
+clock-unlocked mechanism diagnostic, not independent-epoch tail evidence;
+the rows also predate fixed-pre-state restoration.
+
+The SHA-256-bound confirmation crosses five circuit instances, five thermal
+epochs, four families, and dense/certificate variants: 200 records (100
+pairs), randomized within epoch.  All timer-external dense replays are
+digest-matched.  CPU/GPU/EMC clocks remain 2601/1575/4266\,MHz across 285
+samples, with no thermal trip and at least 63.782$^\circ$C margin.  Crossed
+bootstrap intervals independently resample instances and epochs (10,000
+draws); one host and layout bound inference.
+
+The revised protocol separates trace-off timing, trace-off correctness replay,
+and an untimed support replay that collects certificate, candidate, survivor,
+skip, and density evolution.  The frozen run disables the active-ID planner
+and has no qualified support replay, so a zero trace counter means
+``not observed,'' not ``no skip.''
+
+\subsection{RQ1: numerical and structural correctness}
+
+All \CorrectnessCases{} differential cases and all \GateTraceCount{} gate
+traces passed.  Table~\ref{tab:correctness} reports the worst observed error.
+No trace violated \code{skipped $\le$ eligible $\le$ candidate}, and no
+full-state differential failed.  Release CTest passed
+\ReleaseCTestResult{}, CPU sanitizer configurations
+\CpuSanitizerResult{}, and all \CudaSanitizerChecks{} CUDA checks.  The
+confirmation passes 200 dense replays and 100 paired support digests.
+Backend-internal structural false-zero remains \code{not\_measured}, however;
+final-state agreement cannot substitute for that event counter.
+
+\begin{table}[t]
+  \centering
+  \caption{Worst full-state error versus the CPU dense oracle on Jetson
+  (\CorrectnessCases{} cases; \GateTraceCount{} traces).  Both precisions pass
+  their registered thresholds.}
+  \label{tab:correctness}
+  \begin{tabular}{lrr}
+    \toprule
+    Precision & Relative $L_2$ & Norm drift \\
+    \midrule
+    FP32 & $\FPTwoMaxRelLTwo$ & $\FPTwoMaxNormDrift$ \\
+    FP64 & $\FPFourMaxRelLTwo$ & $\FPFourMaxNormDrift$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{RQ2: crossover and memory}
+
+We distinguish block density
+$\rho_b=A/L$, amplitude density
+$\rho_a=\mathrm{nnz}(\psi)/2^n$, and mean active-block occupancy
+$\rho_{\mathrm{in}}=\rho_a/\rho_b$.  Persistent block payload scales with
+$\rho_b$, not $\rho_a$, because zeros inside an allocated block are retained.
+An external one-target gate can form up to $2A$ candidate blocks and a
+two-target gate up to $4A$ before deduplication; candidate expansion,
+metadata, reduction, and compaction are therefore reported alongside density.
+
+Table~\ref{tab:performance} and Figure~\ref{fig:crossover} aggregate
+\CellsPerDensity{} block/target cells per density.  At \DensityOne\%, sparse wins
+\PFFiftyWinsOne{} cells at P50 and reaches a \PFFiftyOne$\times$ geometric
+mean.  Block bits 8 and 12 individually reach \BlockEightPFFifty$\times$ and
+\BlockTwelvePFFifty$\times$ P50, and empirical
+\BlockEightPFNinetyNine$\times$ and
+\BlockTwelvePFNinetyNine$\times$ empirical P99.  Block bits 4 keep aggregate
+P99 below one; at \DensityTwo\%, only one cell wins at P50.  The calibrated
+block-bits-12/target-11 crossover is \CalibratedCrossover\%; the best
+block-bits-8/target-7 cell reaches \BestCellPFFifty$\times$ P50.
+
+\begin{table}[t]
+  \centering
+  \caption{Jetson q\CudaBenchmarkQubits{} FP32 $X$: sparse/custom-dense CUDA
+  host-wall \code{ApplyGate} speedup over \CellsPerDensity{} cells per density.
+  Values above one favor sparse; P99 is empirical over
+  \MeasuredIterations{} observations.}
+  \label{tab:performance}
+  \begin{tabular}{rrrr}
+    \toprule
+    Active blocks & P50 GMean & P50 wins & Emp. P99 \\
+    \midrule
+    \DensityOne\%  & \PFFiftyOne$\times$  & \PFFiftyWinsOne  & \PFNinetyNineOne$\times$ \\
+    \DensityTwo\%  & \PFFiftyTwo$\times$  & \PFFiftyWinsTwo  & \PFNinetyNineTwo$\times$ \\
+    \DensityThree\% & \PFFiftyThree$\times$ & \PFFiftyWinsThree & \PFNinetyNineThree$\times$ \\
+    \DensityFour\% & \PFFiftyFour$\times$ & \PFFiftyWinsFour & \PFNinetyNineFour$\times$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+For the calibrated block-bits-12, target-11 cell at \DensityOne\%, persistent
+sparse allocation is \SparsePersistentBytes{} bytes versus
+\DensePayloadBytes{} bytes for dense state, a
+\PersistentMemoryReduction$\times$ reduction.  Transactional peak is
+\SparsePeakBytes{} bytes, still \PeakMemoryReduction$\times$ below dense.
+These are allocator-accounted state bytes, not process memory.
+
+\subsection{RQ3: end-to-end utility}
+
+Figure~\ref{fig:confirmation} reports the qualified confirmation.  Only the
+purpose-built monomial/local-mixing hybrid beats custom dense CUDA:
+\ConfirmationHybridSpeedup$\times$ median
+[\,\ConfirmationHybridSpeedupCiLow, \ConfirmationHybridSpeedupCiHigh\,].
+This misses the registered 1.5$\times$ gate.  Reversible, QFT, and adverse
+circuits reach
+\ConfirmationReversibleSpeedup$\times$
+[\,\ConfirmationReversibleSpeedupCiLow, \ConfirmationReversibleSpeedupCiHigh\,],
+\ConfirmationQftSpeedup$\times$
+[\,\ConfirmationQftSpeedupCiLow, \ConfirmationQftSpeedupCiHigh\,], and
+\ConfirmationAdverseSpeedup$\times$
+[\,\ConfirmationAdverseSpeedupCiLow, \ConfirmationAdverseSpeedupCiHigh\,].
+Thus low support is insufficient: metadata, orbit construction, and
+publication dominate reversible circuits, while mixing ends stationary
+epochs.  Planner-off makes this a qualified negative baseline, not a result
+for Figure~\ref{fig:overview}.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \caption{Locked 20260726 planner-off, trace-off certificate runs.  Memory
+  columns are sparse/dense; below one favors sparse.}
+  \label{tab:confirmation-density}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Family & Mean $\rho_b$\% & Final $\rho_b$\% & Peak & Persist. \\
+    \midrule
+    Reversible & \ConfirmationReversibleMeanBlockDensityPercent &
+      \ConfirmationReversibleFinalBlockDensityPercent &
+      \ConfirmationReversiblePeakSparseToDense &
+      \ConfirmationReversiblePersistentSparseToDense \\
+    Hybrid & \ConfirmationHybridMeanBlockDensityPercent &
+      \ConfirmationHybridFinalBlockDensityPercent &
+      \ConfirmationHybridPeakSparseToDense &
+      \ConfirmationHybridPersistentSparseToDense \\
+    QFT & \ConfirmationQftMeanBlockDensityPercent &
+      \ConfirmationQftFinalBlockDensityPercent &
+      \ConfirmationQftPeakSparseToDense &
+      \ConfirmationQftPersistentSparseToDense \\
+    Adverse & \ConfirmationAdverseMeanBlockDensityPercent &
+      \ConfirmationAdverseFinalBlockDensityPercent &
+      \ConfirmationAdversePeakSparseToDense &
+      \ConfirmationAdversePersistentSparseToDense \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:confirmation-density} shows why density must be paired with
+cost: the sparsest family still loses, while QFT/adverse reach dense support
+and exceed dense peak memory.  The trace-off schema did not observe candidate,
+certificate, or skip ratios; planner-on support replay is required.
+
+\input{figures/confirmation}
+
+This is a broad negative and narrow mechanism result.  The unlocked
+\ScreeningRecordCount-record screening is triage only; production remains
+closed pending planner-on repair, a 1.5$\times$ hybrid median, natural
+non-stabilizer workloads, and cuStateVec/specialized baselines.
+
+\subsection{RQ4: automatic transition}
+
+At \DensityOne\%, the calibration cell reaches
+\CalibrationCellPFFifty$\times$ P50 and
+\CalibrationCellPFNinetyNine$\times$ empirical P99.  A historical
+\AutoGateCount-gate \code{auto\_cuda} fixture records \AutoTraceCount{}
+traces, \AutoConversionCount{} conversion, and relative $L_2$
+\AutoRelativeLTwo, but current schema~v2 rejects its schema~v1.  Hardened
+loader, multi-signature, and adverse-overhead results remain open.
+
+The estimator is shadow telemetry.  Persistent replay will report
+density-stratified prequential error, family/hardware-disjoint calibration,
+maturity coverage, host overhead, offline-oracle regret, and OOD fallback.
+Candidate-zero and global-block densities remain separate.  Prediction
+injection must leave state/support digests unchanged with zero structural
+false-zero events; this draft has no estimator quality or speed result.
+
+\subsection{Registered RQ5--RQ7 campaign}
+
+Table~\ref{tab:accuracy-contracts} freezes the target axis.  The budget is
+Eq.~\ref{eq:error-ledger}'s right side; exact requires no deliberate deletion
+and zero backend-internal structural false-zero events.
+
+\begin{table}[t]
+  \centering
+  \caption{Preregistered contracts.  Target fidelity is squared normalized
+  overlap; every result reports the achieved value.}
+  \label{tab:accuracy-contracts}
+  \begin{tabular}{lrr}
+    \toprule
+    Contract & $F_{\min}$ & Distance budget \\
+    \midrule
+    Exact & no deletion & 0 \\
+    F99.99 & 0.9999 & 0.0100 \\
+    F99 & 0.9900 & 0.1000 \\
+    F95 & 0.9500 & 0.2236 \\
+    F90 & 0.9000 & 0.3162 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Each circuit, seed, and hardware cell will compare exact-zero, block-norm,
+top-$k$/retained-mass, basis-adaptive, and lossy-compression schemes with
+dense and offline-oracle selection.  Static qubit-to-index placement,
+proof-valid gate scheduling, and block-ID layout are crossed with those
+schemes.  Planning, selection, collision reduction, temporary support,
+rotation, codec, compaction, conversion, and inverse-map costs are charged.
+We report achieved fidelity, $L_2$/norm drift, removed mass, sampling and
+observable error, speed, payload/persistent/peak bytes, per-gate
+$\rho_a,\rho_b$, and candidate expansion.
+
+Iso-fidelity and iso-memory frontiers separate favorable, transitional, and
+adverse circuits.  Target misses remain misses.  Jetson checkpoints use full
+dense states; a larger-run estimator needs a held-out violation audit and is
+not a guarantee.  Both overlap conventions are stored.  RQ7 compares
+overhead, family-disjoint regret, OOD fallback, and budget violations with
+fixed policies and the offline oracle.

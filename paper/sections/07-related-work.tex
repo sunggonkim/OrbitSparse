@@ -1,0 +1,119 @@
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Dense and GPU simulation.}
+Dense state-vector simulators such as QuEST and qsim optimize CPU, GPU, and
+distributed memory execution~\cite{quest2019,qsim2020}; cuQuantum provides
+vendor GPU kernels and distributed interfaces~\cite{cuquantum2026}; and
+ScaleQsim targets exascale orchestration and scaling~\cite{scaleqsim2025}.
+cuStateVec exposes generalized permutations and wire reordering.  Exact dense
+\textsc{phase2} groups Pauli rotations~\cite{phase2_2026}; compile-once and
+DAG fusion amortize traversal~\cite{vqcsim2026,dagfusion2026}; and DiaQ
+compresses diagonal operators~\cite{diaq2024}.  \system therefore claims
+neither these algebraic forms nor fusion, but asks when a compact exact state
+can eliminate an entire payload pass and still beat dense execution after its
+boundary cost.
+Maestro predicts a simulator backend from circuit and hardware features
+~\cite{maestro2025}.  This establishes backend prediction as prior art; our
+selector must instead be judged by same-GPU regret, conversion cost,
+out-of-distribution fallback, and whether its accuracy contract is met.
+
+\paragraph{Exact sparse simulation.}
+Jaques and H\"aner represent controlled Pauli and phase operations as
+phase/permutation functions and queue them in an exact sparse
+simulator~\cite{jaques2022}.  qblaze demonstrates that exact sparse state
+vectors using sorted index--amplitude arrays~\cite{qblaze2025}; its sampled
+eager-flush estimate changes scheduling, not semantics, and is our direct
+cost-policy baseline.  GraFeyn's branching classes~\cite{grafeyn2024}
+likewise preclude claims on recognizing or batching monomial gates.  SparQSim
+provides register-level nonzero-state execution~\cite{sparqsim2025}, and both
+its public SparQ name and an earlier chemistry tool named SparQ
+~\cite{sparqanalysis2025} predate this work; \system is only an internal
+codename.
+PhasePoly.jl composes a binary map, shift, and phase polynomial for an exact
+monomial backend~\cite{phasepoly2026}.  Our narrower question is whether that
+known algebra pays as a GPU coordinate frame for arbitrary imported sparse
+amplitudes across universal-gate materialization boundaries.
+
+Q-GPU already combines GPU zero-amplitude pruning, delayed qubit involvement,
+gate reordering, and compression~\cite{qgpu2022}; its qubit-involvement rule
+is a direct structural baseline.  A GPU sparse state-vector implementation
+with optional truncation~\cite{qstvec2026} supplies an exact no-truncation
+per-amplitude baseline; its approximate modes have a different contract.
+
+\paragraph{Support analyses and structural representations.}
+An affine tracker uses Gaussian elimination on support constraints to select
+a sparse or full-state simulator before execution~\cite{affinetracker2026}.
+Relational quantum-program analyses derive sound affine and nonlinear
+computational-basis transitions for optimization~\cite{amylunderville2025}.
+\system's target is therefore not a new support analysis, but a versioned
+certificate that controls GPU data motion and widens safely.
+
+Clifft separates an offline Clifford frame, online Pauli frame, and dynamic
+active state vector~\cite{clifft2026}; the Pauli Frame Sparse Representation
+also combines a frame with sparse non-Clifford state~\cite{pfsr2026}.  These
+preclude broad claims on frame-factored sparse state; \system must instead
+show block-level payload-byte avoidance at materialization boundaries.
+
+Stabilizer simulators execute Clifford circuits in polynomial time
+~\cite{aaronson2004}, while LIMDDs combine decision diagrams with local
+invertible maps to compactly represent stabilizer and other structured
+states~\cite{limdd2023}.  They are mandatory end-to-end baselines for
+Clifford/reversible workloads, not evidence for general state-vector speedup.
+
+\paragraph{Sparse neural execution.}
+Cnvlutin skips encoded known zeros~\cite{cnvlutin2016}; EIE and SCNN compress
+sparse inputs/weights~\cite{eie2016,scnn2017}; and NullHop pairs a sparsity map
+with packed feature maps~\cite{nullhop2019}.  These known-zero dataflows
+motivate metadata/payload separation, but do not certify a unitary orbit.
+
+Gist retains encoded feature maps across their lifetime and decodes them for
+otherwise dense computation~\cite{gist2018}, motivating separate persistent,
+peak, and decode costs.  SnaPEA's exact sign bound and approximate predictive
+mode~\cite{snapea2018}, learned SparseNN~\cite{sparsenn2018}, and spatial ZAP
+~\cite{zap2020} distinguish proof from accuracy-trading prediction.  Because
+a one- or two-target unitary orbit is injective and short, their semantic
+zero predictors cannot authorize exact state deletion in \system.
+PowerInfer combines adaptive activation prediction, hot/cold placement, and
+heterogeneous sparse operators~\cite{powerinfer2023}; ProSparse explicitly
+reports predictor recall and predicted sparsity while accepting a
+model-accuracy tradeoff~\cite{prosparse2025}.  We transfer placement and
+predictor-overhead accounting, never zero authority.  cDMA and Spartan require
+charging transfer, density monitoring, conversion, and compaction
+~\cite{cdma2017,spartan2021}; ExTensor motivates hierarchical exact-index
+intersection~\cite{extensor2019}.  Sparse Tensor Core instead co-designs
+approximate pruning and hardware~\cite{sparsetensorcore2019}.  We keep
+semantic exactness, sparsity-creation approximation, and bitwise
+reproducibility distinct.
+
+Recent ReLU-LLM work makes the prediction/layout distinction sharper.
+SparseInfer uses a training-free sign-bit predictor and a tunable conservative
+threshold, while Grasp groups values and accounts for magnitude outliers
+~\cite{sparseinfer2025,grasp2025}.  Their prediction errors are acceptable
+only under an empirical model-quality contract.  oFFN statically reorders FFN
+weight rows and columns to cluster activity and outlier structure, then
+separates hot and cold execution paths~\cite{offn2026}.  We transfer the
+principle of regularizing an irregular sparse workload before dispatch, but
+not the literal transform: quantum gate matrices are only $2\times2$ or
+$4\times4$.  The exact analogue is a consistently tracked wire/index
+permutation or proof-valid gate schedule; value-dependent basis transforms
+and predicted deletion consume an approximation budget.
+
+\paragraph{Storage and approximation.}
+SnuQS scales dense simulation through storage overlays~\cite{snuqs2022}, while
+BMQSim combines GPU execution with lossy compression and fidelity
+control~\cite{bmqsim2025}.  Our planned tiered store differs by suppressing
+exact-zero blocks without a lossy threshold.  BASS adapts the local basis
+before truncation~\cite{bass2026}; its fidelity/performance tradeoff is
+valuable but intentionally outside \system's current exact-zero contract.
+Amplitude-aware and full-state compression trade fidelity and codec work for
+capacity~\cite{aalc2018,fullstatecompression2019}; sparse-tensor and truncated
+state-vector methods use contraction or retained-support budgets
+~\cite{trusts2026,qstvec2026}.  These works do not use a uniform fidelity
+definition: retained probability mass, unsquared overlap, squared overlap,
+and task-level acceptance must not be plotted as the same ``accuracy.''
+\system's proposed approximate study therefore preregisters squared
+normalized state fidelity at 0.9999, 0.99, 0.95, and 0.90, records achieved
+rather than requested fidelity, and reports sampling and observable error
+separately.  Exact and approximate records use different schemas and are
+never pooled.

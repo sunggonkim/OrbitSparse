@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "experiment": "jetson-paper-a-confirmation",
+  "confirmation_only": true,
+  "platform_profile": "configs/platforms/jetson-thor.json",
+  "campaign_seed": 20260725,
+  "precision": "fp32",
+  "numerical_contract": "accumulated-v1",
+  "block_bits": 8,
+  "instance_seeds": [41],
+  "layout_seeds": [17],
+  "system_replicates": [0],
+  "thermal_blocks": [0],
+  "thermal": {
+    "tegrastats_interval_ms": 200,
+    "pre_task_settle_samples": 2,
+    "post_task_settle_samples": 2
+  },
+  "timer_external_trace_replay": {
+    "trace_orbit_activity": true,
+    "trace_nonzero_amplitudes": true
+  },
+  "families": [
+    {"id": "hybrid", "builtin": "monomial-local-mixing-hybrid", "qubits": 12, "depth": 16, "active_qubits": 4, "epochs": 2}
+  ],
+  "variants": [
+    {"id": "dense", "backend": "dense_cuda", "certified_support": false, "deferred_monomial_epoch": false, "affine_phase_compiler": false, "block_phase_frame": false, "active_id_orbit_planner": false},
+    {"id": "certificate", "backend": "block_sparse_cuda", "certified_support": true, "deferred_monomial_epoch": true, "affine_phase_compiler": true, "block_phase_frame": true, "active_id_orbit_planner": true}
+  ]
+}
