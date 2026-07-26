@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused fail-closed tests for schema-v3 fidelity paper generation."""
+"""Focused fail-closed tests for schema-v4 fidelity paper generation."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ PRODUCTION_BLOCKS = [0, 1, 2, 3, 4]
 
 
 def q8_summary(root: Path) -> dict[str, Any]:
-    fixture = fixture_module.FidelityFrontierSummaryV3Test(
+    fixture = fixture_module.FidelityFrontierSummaryV4Test(
         methodName="test_q8_effective_workload_and_qualification_are_preserved"
     )
     fixture._write_q8_fixture(root)
@@ -252,7 +252,7 @@ def as_production(
     return result
 
 
-class FidelityFrontierTexV3Test(unittest.TestCase):
+class FidelityFrontierTexV4Test(unittest.TestCase):
     def test_verifier_is_first_and_summary_is_recomputed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sparseq-c9-tex-v3-") as temp:
             root = Path(temp)
@@ -278,7 +278,7 @@ class FidelityFrontierTexV3Test(unittest.TestCase):
                 ),
                 mock.patch.object(
                     generator,
-                    "_recompute_strict_v3_summary",
+                    "_recompute_strict_v4_summary",
                     side_effect=recompute,
                 ),
             ):
@@ -303,7 +303,7 @@ class FidelityFrontierTexV3Test(unittest.TestCase):
                 ),
                 mock.patch.object(
                     generator,
-                    "_recompute_strict_v3_summary",
+                    "_recompute_strict_v4_summary",
                     return_value=summary,
                 ),
             ):
@@ -344,6 +344,62 @@ class FidelityFrontierTexV3Test(unittest.TestCase):
                 table,
             )
 
+    def test_schema_v3_summary_is_not_reinterpreted_as_legacy(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sparseq-c9-tex-v4-") as temp:
+            summary = q8_summary(Path(temp))
+            summary["schema_version"] = 3
+            summary["record_type"] = "sparseq_fidelity_frontier_summary_v3"
+            summary["summary_policy"] = (
+                "sparseq-fidelity-frontier-summary-v3"
+            )
+            for renderer in (
+                generator.render,
+                generator.render_summary_table,
+                generator.render_tier_matrix_artifact,
+            ):
+                with self.subTest(renderer=renderer.__name__):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "schema-v1 legacy or sealed schema-v4",
+                    ):
+                        renderer(summary)
+
+    def test_timing_authority_and_finalization_mutations_fail_closed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="sparseq-c9-tex-v4-") as temp:
+            root = Path(temp)
+            summary = q8_summary(root)
+            changed = copy.deepcopy(summary)
+            changed["timing_charge_authority"][
+                "primary_charged_time_excludes"
+            ] = []
+            with self.assertRaisesRegex(
+                ValueError, "charged-time authority"
+            ):
+                generator.render(
+                    changed, allow_exploratory_v3=True
+                )
+
+            records = runner.read_json(root / "records.json")
+            budgeted = next(
+                item
+                for item in records["timed"]
+                if item["variant"] == "f99_sparse"
+            )
+            budgeted["metrics"]["finalization_actions"] = 0
+            with self.assertRaisesRegex(
+                ValueError, "execution policy seal differs"
+            ):
+                generator._validate_record_envelope(
+                    records,
+                    timed_count=6,
+                    correctness_count=6,
+                    campaign_policy_digest=records[
+                        "campaign_policy_digest"
+                    ],
+                )
+
     def test_dirty_smoke_cannot_be_relabelled_promoted(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sparseq-c9-tex-v3-") as temp:
             summary = q8_summary(Path(temp))
@@ -358,7 +414,7 @@ class FidelityFrontierTexV3Test(unittest.TestCase):
             }
             with self.assertRaisesRegex(
                 ValueError,
-                "paper-promoted schema-v3 evidence is not fully qualified",
+                "paper-promoted schema-v4 evidence is not fully qualified",
             ):
                 generator.render(summary)
 

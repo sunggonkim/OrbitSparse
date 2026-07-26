@@ -393,6 +393,15 @@ if(SPARSEQ_BUILD_TESTS)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(
+    NAME test_scheme_isolation
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_scheme_isolation.py
+  )
+  set_tests_properties(test_scheme_isolation PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
     NAME test_c5_reordering_ablation
     COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
             ${Python3_EXECUTABLE} -m unittest -v

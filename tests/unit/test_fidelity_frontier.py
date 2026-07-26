@@ -262,6 +262,7 @@ def fake_execution(
     *,
     role: str,
     elapsed_ns: float = 100.0,
+    transformation_preprocessing_elapsed_ns: float = 10.0,
     peak_bytes: int = 1024,
     persistent_bytes: int = 768,
     false_zeros: int = 0,
@@ -351,7 +352,8 @@ def fake_execution(
         "accuracy_contract_rounding_policy":
             runner.ACCURACY_ROUNDING_POLICY,
         "gates_applied": 1,
-        "finalization_actions": 0,
+        "finalization_actions": 1 if budgeted else 0,
+        "finalization_elapsed_ns": 2.0 if budgeted else 0.0,
         "structural_zero_authority": authority,
         "structural_zero_decisions": 1 if sparse else 0,
         "structural_false_zero_events": false_zeros,
@@ -366,8 +368,11 @@ def fake_execution(
             DIGEST_A if role == runner.TIMED_ROLE else DIGEST_B
         ),
         "execution_policy_digest_algorithm": "sha256",
-        "execution_policy_digest_scope":
-            runner.EXECUTION_POLICY_DIGEST_SCOPE,
+        "execution_policy_digest_scope": (
+            runner.EXECUTION_POLICY_DIGEST_SCOPE_V2
+            if budgeted
+            else runner.EXECUTION_POLICY_DIGEST_SCOPE_V1
+        ),
         "structural_false_zero_measurement": (
             "backend_internal_prepublication_exact_candidate_payload_witness"
             if sparse
@@ -387,9 +392,17 @@ def fake_execution(
             }
         ],
         "elapsed_ns": elapsed_ns,
-        "transformation_preprocessing_elapsed_ns": 10.0,
-        "elapsed_ns_including_transformation_preprocessing": elapsed_ns + 10.0,
+        "wire_layout_preprocessing_elapsed_ns":
+            transformation_preprocessing_elapsed_ns * 0.6,
+        "gate_schedule_preprocessing_elapsed_ns":
+            transformation_preprocessing_elapsed_ns * 0.4,
+        "transformation_preprocessing_elapsed_ns":
+            transformation_preprocessing_elapsed_ns,
+        "elapsed_ns_including_transformation_preprocessing":
+            elapsed_ns + transformation_preprocessing_elapsed_ns,
         "backend_timed_region_ns": elapsed_ns - 5.0,
+        "backend_timed_region_scope":
+            runner.BACKEND_TIMED_REGION_SCOPE,
         "peak_allocated_bytes": peak_bytes,
         "verification_requested": verified,
         "final_state_evidence_requested": verified,
@@ -413,18 +426,28 @@ def fake_execution(
             else "not_computed"
         ),
         "timing_scope": (
-            "backend gate application plus CPU per-gate differential "
-            "verification and explicit backend finalization; "
-            "exact-reference block-mass concentration is paused out of "
-            "this interval; final-state exports, comparison, distribution, "
-            "and observable metrics are performed after and excluded from "
-            "this timer"
+            runner.CORRECTNESS_EXECUTION_TIMING_SCOPE
             if verified
-            else "backend gate application; final validation excluded"
+            else runner.TIMED_EXECUTION_TIMING_SCOPE
         ),
         "approximation_policy_name": (
             "retained-mass" if budgeted else None
         ),
+        "approximation_publication_mode": (
+            variant["approximation_publication"] if budgeted else None
+        ),
+        "approximation_deletion_authority": (
+            runner.APPROXIMATION_DELETION_AUTHORITY_COMMIT
+            if budgeted and approximate
+            else "none_exact_contract"
+            if budgeted
+            else None
+        ),
+        "shadow_trajectory_role": None,
+        "approximation_shadow_cumulative_debit": None,
+        "approximation_shadow_receipt_count": None,
+        "approximation_shadow_semantic_generation": None,
+        "approximation_shadow_receipts": None,
         "approximation_policy_config": (
             {
                 "accuracy_receipt_schema_version":
@@ -443,6 +466,9 @@ def fake_execution(
                 "approximation_interval": config[
                     "approximation_interval"
                 ],
+                "approximation_publication_mode": variant[
+                    "approximation_publication"
+                ],
                 "block_bits": config["block_bits"],
                 "precision": config["precision"],
                 "wire_layout": config["wire_layout"],
@@ -453,6 +479,13 @@ def fake_execution(
                 "budgeted_support_only_fast_path": variant[
                     "budgeted_support_only_fast_path"
                 ],
+                "budgeted_projection_mode": config[
+                    "budgeted_projection_mode"
+                ],
+                "minimum_avoided_block_gate_uses": config[
+                    "minimum_avoided_block_gate_uses"
+                ],
+                "projection_opportunities": [],
             }
             if budgeted
             else None
@@ -468,14 +501,12 @@ def fake_execution(
             "sha256" if budgeted else None
         ),
         "approximation_policy_digest_scope": (
-            "cuda_backend_contract_trigger_retained_mass_precision_"
-            "geometry_signed_monomial_support_only_projection_mode_"
-            "ordered_epoch_plan_roi_threshold_trace_v2_rational_budget_"
-            "outward_rounding"
+            runner.CUDA_BUDGETED_POLICY_DIGEST_SCOPE_V2
             if budgeted
             else None
         ),
         "approximation_cumulative_debit": debit if budgeted else None,
+        "approximation_semantic_generation": 1 if budgeted else None,
         "approximation_receipt_count": (
             len(receipts) if budgeted else None
         ),
@@ -483,6 +514,11 @@ def fake_execution(
         "cuda_budgeted_pruning_counters": (
             {
                 "total_pruning_elapsed_ns": 7.0,
+                "approximation_commits": len(receipts),
+                "device_renormalizations": len(receipts),
+                "exact_contract_commits": (
+                    1 if variant["accuracy_contract"] == "exact" else 0
+                ),
                 "approximately_deleted_blocks": 2 if approximate else 0,
                 "exact_zero_blocks_deleted": 3,
                 "structural_zero_witnessed_decisions": 1,
@@ -490,6 +526,15 @@ def fake_execution(
                 "structural_zero_witness_payload_bytes_read": 4096,
                 "support_only_scans": 1,
                 "mass_measurements": 1,
+                "shadow_projection_attempts": 0,
+                "shadow_admissions": 0,
+                "shadow_publication_vetoes": 0,
+                "shadow_proposed_approximately_deleted_blocks": 0,
+                "shadow_no_delete_exact_commits": 0,
+                "shadow_restore_passes": 0,
+                "shadow_restore_device_kernel_launches": 0,
+                "shadow_restore_host_scalar_bytes": 0,
+                "shadow_restore_elapsed_ns": 0.0,
             }
             if budgeted
             else None
@@ -616,6 +661,38 @@ class FidelityFrontierTest(unittest.TestCase):
                 ],
                 True,
             )
+            self.assertEqual(
+                self.variants[identifier]["approximation_publication"],
+                runner.APPROXIMATION_PUBLICATION_COMMIT,
+            )
+        self.assertEqual(
+            axes["primary_charged_time_field"],
+            runner.PRIMARY_CHARGED_TIME_FIELD,
+        )
+
+    def test_config_requires_explicit_commit_publication(self) -> None:
+        for replacement in (None, "shadow-no-delete"):
+            config = json.loads(
+                self.config_path.read_text(encoding="utf-8")
+            )
+            variant = next(
+                value
+                for value in config["variants"]
+                if value["id"] == "f99_sparse"
+            )
+            if replacement is None:
+                del variant["approximation_publication"]
+            else:
+                variant["approximation_publication"] = replacement
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "campaign.json"
+                path.write_text(json.dumps(config), encoding="utf-8")
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "approximation publication must be explicitly locked "
+                    "to commit",
+                ):
+                    runner.load_config(path)
 
     def test_config_rejects_missing_or_trace_v1_accuracy_rule(self) -> None:
         for replacement in (None, "pure_state_trace_distance_sum_v1"):
@@ -722,6 +799,14 @@ class FidelityFrontierTest(unittest.TestCase):
         self.assertEqual(
             timed[timed.index("--accuracy-contract") + 1], "f99"
         )
+        self.assertEqual(
+            timed[timed.index("--approximation-publication") + 1],
+            "commit",
+        )
+        self.assertEqual(
+            replay[replay.index("--approximation-publication") + 1],
+            "commit",
+        )
         self.assertIn(
             "--budgeted-signed-monomial-fast-path", timed
         )
@@ -746,6 +831,7 @@ class FidelityFrontierTest(unittest.TestCase):
             output=Path("/tmp/dense.jsonl"),
         )
         self.assertNotIn("--approximation-policy", dense)
+        self.assertNotIn("--approximation-publication", dense)
         self.assertNotIn(
             "--budgeted-signed-monomial-fast-path", dense
         )
@@ -796,6 +882,8 @@ class FidelityFrontierTest(unittest.TestCase):
             "peak_allocated_bytes",
             "persistent_allocated_bytes",
             "elapsed_ns",
+            "transformation_preprocessing_elapsed_ns",
+            "elapsed_ns_including_transformation_preprocessing",
             "backend_timed_region_ns",
             "pruning_elapsed_ns",
             "computational_basis_probability_total_variation_distance",
@@ -879,6 +967,672 @@ class FidelityFrontierTest(unittest.TestCase):
             runner.REFERENCE_MASS_DECIMAL_FORMAT,
         )
 
+    def test_budgeted_publication_and_complete_policy_fail_closed(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        mutations = (
+            (
+                "root publication",
+                lambda record: record.update(
+                    {"approximation_publication_mode": "shadow_no_delete"}
+                ),
+                "publication/deletion authority differs",
+            ),
+            (
+                "root deletion authority",
+                lambda record: record.update(
+                    {
+                        "approximation_deletion_authority":
+                            "none_shadow_counterfactual_only"
+                    }
+                ),
+                "publication/deletion authority differs",
+            ),
+            (
+                "policy publication",
+                lambda record: record["approximation_policy_config"].update(
+                    {"approximation_publication_mode": "shadow_no_delete"}
+                ),
+                "publication/execution policy differs",
+            ),
+            (
+                "minimum retained mass",
+                lambda record: record["approximation_policy_config"].update(
+                    {"minimum_retained_mass": 0.5}
+                ),
+                "publication/execution policy differs",
+            ),
+            (
+                "approximation interval",
+                lambda record: record["approximation_policy_config"].update(
+                    {"approximation_interval": 9}
+                ),
+                "publication/execution policy differs",
+            ),
+            (
+                "projection mode",
+                lambda record: record["approximation_policy_config"].update(
+                    {"budgeted_projection_mode": "fixed_scoped"}
+                ),
+                "publication/execution policy differs",
+            ),
+            (
+                "ROI threshold",
+                lambda record: record["approximation_policy_config"].update(
+                    {"minimum_avoided_block_gate_uses": 1}
+                ),
+                "publication/execution policy differs",
+            ),
+            (
+                "signed monomial",
+                lambda record: record["approximation_policy_config"].update(
+                    {"budgeted_signed_monomial_fast_path": False}
+                ),
+                "publication/execution policy differs",
+            ),
+            (
+                "support only",
+                lambda record: record["approximation_policy_config"].update(
+                    {"budgeted_support_only_fast_path": False}
+                ),
+                "publication/execution policy differs",
+            ),
+            (
+                "execution scope",
+                lambda record: record.update(
+                    {
+                        "execution_policy_digest_scope":
+                            runner.EXECUTION_POLICY_DIGEST_SCOPE_V1
+                    }
+                ),
+                "complete CLI execution policy seal is invalid",
+            ),
+            (
+                "timing scope",
+                lambda record: record.update(
+                    {"timing_scope": "backend gate application only"}
+                ),
+                "timing scope differs",
+            ),
+            (
+                "backend timing scope",
+                lambda record: record.update(
+                    {"backend_timed_region_scope": "cuda_event_only"}
+                ),
+                "timing scope differs",
+            ),
+            (
+                "queued-tail completion fence",
+                lambda record: record.update(
+                    {"finalization_actions": 0}
+                ),
+                "queued-tail completion fence",
+            ),
+            (
+                "shadow ledger",
+                lambda record: record.update(
+                    {"approximation_shadow_receipt_count": 1}
+                ),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow counter",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_projection_attempts": 1}),
+                "commit publication contains shadow-only evidence",
+            ),
+        )
+        for label, mutate, message in mutations:
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+            mutate(record)
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, message):
+                    runner.validate_execution_record(
+                        record,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=runner.TIMED_ROLE,
+                    )
+
+    def test_budgeted_finalization_elapsed_is_nonnegative_for_both_roles(
+        self,
+    ) -> None:
+        timed_task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        replay_task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+            and item["workload"] == timed_task["workload"]
+            and item["effective_seed"] == timed_task["effective_seed"]
+        )
+        workload = self.workloads[timed_task["workload"]]
+        variant = self.variants["f99_sparse"]
+        for role, task in (
+            (runner.TIMED_ROLE, timed_task),
+            (runner.CORRECTNESS_ROLE, replay_task),
+        ):
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=role,
+            )
+            record["finalization_elapsed_ns"] = -1.0
+            with self.subTest(role=role):
+                with self.assertRaisesRegex(
+                    ValueError, "finalization elapsed is invalid"
+                ):
+                    runner.validate_execution_record(
+                        record,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=role,
+                    )
+
+    def test_budgeted_actual_ledger_accounting_is_fail_closed_for_both_roles(
+        self,
+    ) -> None:
+        timed_task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        replay_task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+            and item["workload"] == timed_task["workload"]
+            and item["effective_seed"] == timed_task["effective_seed"]
+        )
+        workload = self.workloads[timed_task["workload"]]
+        variant = self.variants["f99_sparse"]
+        mutations = (
+            (
+                "semantic generation",
+                lambda record: record.update(
+                    {"approximation_semantic_generation": 0}
+                ),
+                "actual ledger semantic generation differs",
+            ),
+            (
+                "commit count",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"approximation_commits": 0}),
+                "receipt, approximate-deletion, commit, and "
+                "renormalization accounting differs",
+            ),
+            (
+                "renormalization count",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"device_renormalizations": 0}),
+                "receipt, approximate-deletion, commit, and "
+                "renormalization accounting differs",
+            ),
+            (
+                "receipt deletion count",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"approximately_deleted_blocks": 0}),
+                "receipt, approximate-deletion, commit, and "
+                "renormalization accounting differs",
+            ),
+            (
+                "shadow trajectory role",
+                lambda record: record.update(
+                    {
+                        "shadow_trajectory_role":
+                            "counterfactual_shadow"
+                    }
+                ),
+                "publication/deletion authority differs",
+            ),
+            (
+                "shadow cumulative debit",
+                lambda record: record.update(
+                    {"approximation_shadow_cumulative_debit": 0.0}
+                ),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow receipt count",
+                lambda record: record.update(
+                    {"approximation_shadow_receipt_count": 0}
+                ),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow semantic generation",
+                lambda record: record.update(
+                    {"approximation_shadow_semantic_generation": 0}
+                ),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow receipt array",
+                lambda record: record.update(
+                    {"approximation_shadow_receipts": []}
+                ),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow projection attempt",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_projection_attempts": 1}),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow admission",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_admissions": 1}),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow publication veto",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_publication_vetoes": 1}),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow proposed deletion",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update(
+                    {
+                        "shadow_proposed_approximately_deleted_blocks":
+                            1
+                    }
+                ),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow exact commit",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_no_delete_exact_commits": 1}),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow restore pass",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_restore_passes": 1}),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow restore kernel",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update(
+                    {"shadow_restore_device_kernel_launches": 1}
+                ),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow restore bytes",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_restore_host_scalar_bytes": 8}),
+                "commit publication contains shadow-only evidence",
+            ),
+            (
+                "shadow restore time",
+                lambda record: record[
+                    "cuda_budgeted_pruning_counters"
+                ].update({"shadow_restore_elapsed_ns": 1.0}),
+                "commit publication contains shadow-only evidence",
+            ),
+        )
+        for role, task in (
+            (runner.TIMED_ROLE, timed_task),
+            (runner.CORRECTNESS_ROLE, replay_task),
+        ):
+            for label, mutate, message in mutations:
+                record = fake_execution(
+                    self.config,
+                    workload,
+                    variant,
+                    task,
+                    role=role,
+                )
+                mutate(record)
+                with self.subTest(role=role, mutation=label):
+                    with self.assertRaisesRegex(ValueError, message):
+                        runner.validate_execution_record(
+                            record,
+                            self.config,
+                            workload,
+                            variant,
+                            task,
+                            role=role,
+                        )
+
+    def test_budgeted_actual_ledger_required_fields_cannot_be_omitted(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        root_fields = (
+            "approximation_semantic_generation",
+            "approximation_shadow_receipts",
+        )
+        counter_fields = (
+            "approximation_commits",
+            "device_renormalizations",
+            "approximately_deleted_blocks",
+            "exact_contract_commits",
+            "shadow_projection_attempts",
+            "shadow_admissions",
+            "shadow_publication_vetoes",
+            "shadow_proposed_approximately_deleted_blocks",
+            "shadow_no_delete_exact_commits",
+            "shadow_restore_passes",
+            "shadow_restore_device_kernel_launches",
+            "shadow_restore_host_scalar_bytes",
+            "shadow_restore_elapsed_ns",
+        )
+        for field in root_fields:
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+            del record[field]
+            with self.subTest(scope="root", field=field):
+                with self.assertRaises(ValueError):
+                    runner.validate_execution_record(
+                        record,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=runner.TIMED_ROLE,
+                    )
+        for field in counter_fields:
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+            del record["cuda_budgeted_pruning_counters"][field]
+            with self.subTest(scope="counter", field=field):
+                with self.assertRaises(ValueError):
+                    runner.validate_execution_record(
+                        record,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=runner.TIMED_ROLE,
+                    )
+
+    def test_budgeted_commit_accepts_a_consistent_empty_receipt_ledger(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        record["approximation_cumulative_debit"] = 0.0
+        record["approximation_receipt_count"] = 0
+        record["approximation_receipts"] = []
+        counters = record["cuda_budgeted_pruning_counters"]
+        counters["approximation_commits"] = 0
+        counters["device_renormalizations"] = 0
+        counters["approximately_deleted_blocks"] = 0
+        metrics = runner.validate_execution_record(
+            record,
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        self.assertEqual(metrics["receipt_count"], 0)
+        self.assertEqual(metrics["approximately_deleted_blocks"], 0)
+
+        counters["approximately_deleted_blocks"] = 1
+        with self.assertRaisesRegex(
+            ValueError,
+            "receipt, approximate-deletion, commit, and "
+            "renormalization accounting differs",
+        ):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+
+    def test_budgeted_exact_contract_accounts_every_semantic_commit(
+        self,
+    ) -> None:
+        timed_task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        replay_task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+            and item["workload"] == timed_task["workload"]
+            and item["effective_seed"] == timed_task["effective_seed"]
+        )
+        workload = self.workloads[timed_task["workload"]]
+        variant = {
+            **self.variants["f99_sparse"],
+            "accuracy_contract": "exact",
+            "target_squared_fidelity": 1.0,
+        }
+        for role, task in (
+            (runner.TIMED_ROLE, timed_task),
+            (runner.CORRECTNESS_ROLE, replay_task),
+        ):
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=role,
+            )
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=role,
+            )
+            record["cuda_budgeted_pruning_counters"][
+                "exact_contract_commits"
+            ] = 0
+            with self.subTest(role=role):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "exact contract does not account for every semantic "
+                    "commit",
+                ):
+                    runner.validate_execution_record(
+                        record,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=role,
+                    )
+
+    def test_receipt_gate_index_is_its_pre_semantic_generation(self) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        record["gates_applied"] = 2
+        record["approximation_semantic_generation"] = 2
+        second_trace = dict(record["gate_traces"][0])
+        second_trace.update(
+            {
+                "gate_index": 1,
+                "structural_zero_decisions": 0,
+                "structural_false_zero_events": 0,
+            }
+        )
+        record["gate_traces"].append(second_trace)
+        record["approximation_receipts"][0]["gate_index"] = 1
+        with self.assertRaisesRegex(
+            ValueError, "trace-v2 receipt identity differs"
+        ):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+
+    def test_nonbudgeted_scope_and_charged_timing_fail_closed(self) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "vendor_dense"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+            elapsed_ns=100.0,
+            transformation_preprocessing_elapsed_ns=25.0,
+        )
+        metrics = runner.validate_execution_record(
+            record,
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        self.assertEqual(metrics[runner.EXECUTION_TIME_FIELD], 100.0)
+        self.assertEqual(
+            metrics[runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD],
+            25.0,
+        )
+        self.assertEqual(metrics[runner.PRIMARY_CHARGED_TIME_FIELD], 125.0)
+
+        for label, mutate in (
+            (
+                "v2 scope",
+                lambda value: value.update(
+                    {
+                        "execution_policy_digest_scope":
+                            runner.EXECUTION_POLICY_DIGEST_SCOPE_V2
+                    }
+                ),
+            ),
+            (
+                "publication evidence",
+                lambda value: value.update(
+                    {"approximation_publication_mode": "commit"}
+                ),
+            ),
+            (
+                "preprocessing components",
+                lambda value: value.update(
+                    {"wire_layout_preprocessing_elapsed_ns": 1.0}
+                ),
+            ),
+            (
+                "charged total",
+                lambda value: value.update(
+                    {
+                        runner.PRIMARY_CHARGED_TIME_FIELD:
+                            value[runner.PRIMARY_CHARGED_TIME_FIELD] - 2.0
+                    }
+                ),
+            ),
+        ):
+            mutated = json.loads(json.dumps(record))
+            mutate(mutated)
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    runner.validate_execution_record(
+                        mutated,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=runner.TIMED_ROLE,
+                    )
     def test_reference_mass_trace_is_correctness_only_and_required(
         self,
     ) -> None:
@@ -2309,6 +3063,18 @@ class FidelityFrontierTest(unittest.TestCase):
                             [*timed, *correctness]
                         ),
                     ),
+                "budgeted_projection_mode":
+                    axes["budgeted_projection_mode"],
+                "minimum_avoided_block_gate_uses":
+                    axes["minimum_avoided_block_gate_uses"],
+                "minimum_retained_mass":
+                    axes["minimum_retained_mass"],
+                "approximation_interval":
+                    axes["approximation_interval"],
+                "budgeted_approximation_publication":
+                    axes["budgeted_approximation_publication"],
+                "primary_charged_time_field":
+                    axes["primary_charged_time_field"],
                 "instance_seeds": [41],
                 "thermal_blocks": [0],
                 "warmup_iterations": 1,
@@ -2334,6 +3100,59 @@ class FidelityFrontierTest(unittest.TestCase):
             self.assertEqual(result["status"], "PASS")
             self.assertEqual(result["claim_qualification"], "exploratory_only")
             self.assertEqual(len(result["groups"]), 36)
+            self.assertTrue(
+                result["timing_charge_authority"][
+                    "speedup_uses_primary_charged_time"
+                ]
+            )
+            self.assertEqual(
+                result["timing_charge_authority"][
+                    "primary_charged_time_excludes"
+                ],
+                list(runner.PRIMARY_CHARGED_TIME_EXCLUSIONS),
+            )
+            self.assertEqual(
+                result["timing_charge_authority"][
+                    "budgeted_finalization_requirement"
+                ],
+                "one_explicit_queued_tail_completion_fence_per_nonempty_"
+                "invocation",
+            )
+            exact = next(
+                group
+                for group in result["groups"]
+                if group["workload"] == "heavy_tail_monomial"
+                and group["variant"] == "exact_sparse"
+            )
+            self.assertAlmostEqual(
+                exact["vendor_speedup_geomean"],
+                110.0 / 60.0,
+            )
+            cell = exact["per_seed_thermal_block"][0]
+            self.assertEqual(
+                cell[runner.PRIMARY_CHARGED_TIME_FIELD]["p50"],
+                60.0,
+            )
+            self.assertEqual(
+                cell[runner.EXECUTION_TIME_FIELD]["p50"],
+                50.0,
+            )
+            self.assertEqual(
+                cell[
+                    runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD
+                ]["p50"],
+                10.0,
+            )
+            budgeted = next(
+                group
+                for group in result["groups"]
+                if group["workload"] == "heavy_tail_monomial"
+                and group["variant"] == "f99_sparse"
+            )
+            self.assertEqual(
+                budgeted["timed_metrics"]["finalization_actions"]["p50"],
+                1.0,
+            )
             for group in result["groups"]:
                 for field in (
                     "computational_basis_probability_total_variation_distance",

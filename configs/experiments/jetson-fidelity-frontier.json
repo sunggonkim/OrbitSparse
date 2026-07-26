@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "experiment": "jetson-fidelity-frontier",
   "platform_profile": "configs/platforms/jetson-thor.json",
   "campaign_seed": 2026072602,
@@ -138,6 +138,7 @@
       "backend": "block_sparse_budgeted_cuda",
       "accuracy_contract": "f9999",
       "target_squared_fidelity": 0.9999,
+      "approximation_publication": "commit",
       "budgeted_signed_monomial_fast_path": true,
       "budgeted_support_only_fast_path": true
     },
@@ -146,6 +147,7 @@
       "backend": "block_sparse_budgeted_cuda",
       "accuracy_contract": "f99",
       "target_squared_fidelity": 0.99,
+      "approximation_publication": "commit",
       "budgeted_signed_monomial_fast_path": true,
       "budgeted_support_only_fast_path": true
     },
@@ -154,6 +156,7 @@
       "backend": "block_sparse_budgeted_cuda",
       "accuracy_contract": "f95",
       "target_squared_fidelity": 0.95,
+      "approximation_publication": "commit",
       "budgeted_signed_monomial_fast_path": true,
       "budgeted_support_only_fast_path": true
     },
@@ -162,6 +165,7 @@
       "backend": "block_sparse_budgeted_cuda",
       "accuracy_contract": "f90",
       "target_squared_fidelity": 0.9,
+      "approximation_publication": "commit",
       "budgeted_signed_monomial_fast_path": true,
       "budgeted_support_only_fast_path": true
     }

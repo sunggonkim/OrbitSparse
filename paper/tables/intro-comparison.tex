@@ -3,90 +3,88 @@
   \footnotesize
   \setlength{\tabcolsep}{2.5pt}
   \renewcommand{\arraystretch}{1.09}
-  \caption{Representative capabilities of AI and quantum sparse-execution
-  families in our bounded literature audit.  Rows summarize families, not
-  every member; no audited prior row combines all six properties.}
+  \caption{Representative capabilities in our bounded audit.  Category rows
+  are family envelopes; qblaze and qstvec are individually scored closest
+  systems, not unions.}
   \label{tab:intro-prior}
-  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.305\textwidth}
-      cccccc@{}}
+  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.265\textwidth}
+      ccccccc@{}}
     \toprule
     \textbf{Mechanism family} &
     \shortstack{\textbf{Runtime}\\\textbf{state-zero}} &
-    \shortstack{\textbf{Exact}\\\textbf{omission}} &
+    \shortstack{\textbf{Exact-zero}\\\textbf{omission}} &
     \shortstack{\textbf{Quality/}\\\textbf{fidelity}} &
-    \shortstack{\textbf{Legal}\\\textbf{reorder}} &
+    \shortstack{\textbf{Matrix/layout}\\\textbf{reorder}} &
+    \shortstack{\textbf{Density/format}\\\textbf{crossover}} &
     \shortstack{\textbf{Packed GPU}\\\textbf{payload}} &
     \shortstack{\textbf{Charged dense}\\\textbf{fallback}} \\
     \midrule
-    \multicolumn{7}{@{}l}{\textit{Sparse AI execution}}\\[-0.5mm]
+    \multicolumn{8}{@{}l}{\textit{Sparse AI execution}}\\[-0.5mm]
     Known-zero dataflows
       ~\cite{cnvlutin2016,scnn2017,nullhop2019}
       & \(\checkmark\) & \(\checkmark\) & n/a
-      & \(\triangle\) & -- & -- \\
+      & \(\triangle\) & -- & -- & -- \\
     Proof-bounded early zero
       ~\cite{snapea2018}
       & \(\checkmark\) & \(\checkmark\) & n/a
-      & -- & -- & -- \\
+      & -- & -- & -- & -- \\
     Predicted/magnitude-budgeted execution
       ~\cite{seernet2019,sparseinfer2025,grasp2025,daws2026,was2025,
              sparsinglaw2025}
       & \(\checkmark\) & -- & \(\triangle\)
-      & -- & \(\triangle\) & -- \\
-    Pattern and layout portfolios
+      & -- & \(\triangle\) & \(\triangle\) & -- \\
+    Layout and density/format portfolios
       ~\cite{minference2024,spatten2021,offn2026},\cite{s2o2026}
+      ~\cite{cdma2017,spartan2021}
       & \(\triangle\) & -- & \(\triangle\)
-      & \(\checkmark\) & \(\triangle\) & -- \\
+      & \(\checkmark\) & \(\checkmark\) & \(\triangle\) & -- \\
     \midrule
-    \multicolumn{7}{@{}l}{\textit{Sparse and reordered quantum simulation}}\\[-0.5mm]
+    \multicolumn{8}{@{}l}{\textit{Sparse and reordered quantum simulation}}\\[-0.5mm]
     Q-GPU structural-zero intervals
       ~\cite{qgpu2022}
       & -- & \(\checkmark\) & n/a
-      & \(\checkmark\) & \(\triangle\) & -- \\
-    Exact runtime sparse states
+      & \(\checkmark\) & \(\triangle\) & \(\triangle\) & -- \\
+    \textbf{qblaze} (closest exact sparse)
       ~\cite{jaques2022,qplayer2023,qblaze2025,grafeyn2024,sparqsim2025,
              hyperion2026}
       & \(\checkmark\) & \(\checkmark\) & n/a
-      & \(\triangle\) & \(\triangle\) & -- \\
+      & \(\triangle\) & \(\triangle\) & -- & -- \\
     Canonical decision diagrams
       ~\cite{quidd2003,qmdd2016,mqtdd2022,flatdd2024}
+      ~\cite{bqsim2025}
       & \(\triangle\) & \(\triangle\) & n/a
-      & \(\checkmark\) & \(\triangle\) & -- \\
-    Truncated/basis sparse states
+      & \(\checkmark\) & \(\triangle\) & \(\triangle\) & -- \\
+    \textbf{qstvec (Ferreira)} (closest approximate GPU)
       ~\cite{qstvec2026,bass2026,swcs2025,trusts2026,hyperion2026}
-      & \(\checkmark\) & \(\triangle\) & \(\triangle\)
-      & \(\triangle\) & \(\triangle\) & -- \\
+      & \(\checkmark\) & \(\triangle\) & \(\checkmark\)
+      & \(\checkmark\) & -- & \(\checkmark\) & -- \\
     Compressed/tiered full states
       ~\cite{snuqs2022,blkqsim2025,bmqsim2025}
       & -- & \(\triangle\) & \(\triangle\)
-      & \(\triangle\) & \(\triangle\) & -- \\
+      & \(\triangle\) & \(\triangle\) & \(\triangle\) & -- \\
     Dense distributed reordering
       ~\cite{lazyqubit2025}
       & -- & -- & n/a
-      & \(\checkmark\) & -- & -- \\
+      & \(\checkmark\) & -- & -- & -- \\
     \midrule
     \textbf{\system exact}
       & \(\checkmark\) & \(\checkmark\) & n/a
-      & \(\checkmark\) & \(\checkmark\) & \(\checkmark\) \\
+      & \(\checkmark\) & \(\checkmark\) & \(\checkmark\) & \(\checkmark\) \\
     \textbf{\system budgeted block projection}
       & \(\checkmark\) & \(\checkmark\) & \(\checkmark\)
-      & \(\triangle\) & \(\checkmark\) & \(\triangle\) \\
+      & \(\triangle\) & \(\checkmark\) & \(\checkmark\) & \(\triangle\) \\
     \bottomrule
   \end{tabular*}
   \vspace{0.4mm}
 
   \parbox{\textwidth}{\footnotesize
-  \(\checkmark\): family-defining; \(\triangle\): subset-specific or
-  incomplete; --: absent or unclaimed; n/a: no approximation contract is
-  needed.  Runtime state-zero means that execution discovers or maintains
-  state support and exploits zeros that arise during evolution; a
-  compile-known uninvolved interval alone does not qualify.  AI ``exact''
-  means skipping a value already zero in the represented network, not
-  equivalence to its unpruned source model; task accuracy and perplexity are
-  not quantum squared fidelity.  Quantum exact means zero deliberate deletion
-  debit, not bitwise real-arithmetic equality.  Packed payload excludes a
-  dense array with a zero branch, and charged fallback includes conversion.
-  Hyperion contributes an exact sparse core and a distinct approximate
-  SV--MPS path; the two rows do not describe one mode.  Per-paper claim
-  boundaries are recorded in \code{literature-ledger.md}; this is not a claim
-  over unreviewed work.}
+  \(\checkmark\): present/defining; \(\triangle\): partial; --:
+  absent/unclaimed; n/a: no approximation.  Category marks are envelopes;
+  qblaze/qstvec are system-specific, while citations also locate neighbors.
+  State-zero tracks evolving support; exact-zero skips only represented zeros.
+  AI exact/quality need not match its source and is not quantum fidelity;
+  quantum exact means no deletion, not bitwise equality.  Reorder needs an
+  inverse map; packed payload omits dense zeros; fallback charges conversion.
+  Hyperion's exact/approximate modes are separate;
+  \code{literature-ledger.md} records per-paper bounds.}
 \end{table*}

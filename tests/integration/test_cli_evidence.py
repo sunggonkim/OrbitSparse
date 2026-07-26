@@ -30,6 +30,36 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+def selection_binding_digest(witness: dict[str, object]) -> str:
+    domain = (
+        b"sparseq-cuda-approximation-selection-receipt-coordinate-"
+        b"binding-v1"
+    )
+    policy = bytes.fromhex(str(witness["policy_digest"]).split(":", 1)[1])
+    selection = bytes.fromhex(
+        str(witness["selection_digest"]).split(":", 1)[1]
+    )
+    payload = bytearray()
+    payload.extend(struct.pack("<Q", len(domain)))
+    payload.extend(domain)
+    for field in (
+        "receipt_id",
+        "gate_index",
+        "operation_index",
+        "pre_semantic_generation",
+    ):
+        payload.extend(struct.pack("<Q", int(witness[field])))
+    payload.extend(policy)
+    payload.extend(
+        struct.pack(
+            "<Q",
+            int(witness["approximately_deleted_logical_block_count"]),
+        )
+    )
+    payload.extend(selection)
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
 def main() -> int:
     getcontext().prec = 80
     if len(sys.argv) != 4:
@@ -128,6 +158,25 @@ def main() -> int:
                     "accuracy_contract_target_squared_fidelity"
                 ]
                 == 1.0
+                and first_record[
+                    "measured_squared_fidelity_physical_minimum"
+                ]
+                == 0.0
+                and first_record[
+                    "measured_squared_fidelity_physical_maximum"
+                ]
+                == 1.0
+                and first_record[
+                    "measured_squared_fidelity_roundoff_policy"
+                ]
+                == (
+                    "finite_absolute_boundary_slack_then_endpoint_"
+                    "normalization_v1"
+                )
+                and first_record[
+                    "measured_squared_fidelity_roundoff_absolute_slack"
+                ]
+                == 2.0e-12
                 and first_record["approximation_policy_name"] is None
                 and first_record["approximation_backend_role"] is None
                 and first_record["approximation_policy_digest"] is None
@@ -160,7 +209,24 @@ def main() -> int:
                 ]
                 == "sha256"
                 and first_record["execution_policy_digest_scope"]
-                == "complete_cli_backend_execution_policy_v1",
+                == (
+                    "complete_cli_state_evolution_policy_v3_"
+                    "observer_choices_excluded"
+                )
+                and first_record[
+                    "observer_evidence_policy_digest"
+                ].startswith("sha256:")
+                and first_record[
+                    "observer_evidence_policy_digest_algorithm"
+                ]
+                == "sha256"
+                and first_record[
+                    "observer_evidence_policy_digest_scope"
+                ]
+                == (
+                    "complete_cli_observer_evidence_policy_v1_"
+                    "sync_export_trace_choices"
+                ),
                 f"{builtin} omitted exact execution-policy evidence",
             )
             require(
@@ -226,9 +292,51 @@ def main() -> int:
             require(
                 first_record["final_state_evidence_requested"] is False
                 and first_record["final_state_digest"] is None
-                and first_record["exact_support_digest"] is None,
+                and first_record["exact_support_digest"] is None
+                and first_record[
+                    "per_gate_state_digest_trace_requested"
+                ]
+                is False
+                and first_record["per_gate_state_digest_trace_count"] == 0
+                and first_record["per_gate_state_digest_trace"] == []
+                and first_record[
+                    "approximation_selection_witness_requested"
+                ]
+                is False
+                and first_record[
+                    "approximation_selection_witnesses"
+                ]
+                is None,
                 f"{builtin} enabled timer-external evidence without opt-in",
             )
+            if builtin == "affine-reversible":
+                observer_disabled = run(
+                    builtin_command
+                    + [
+                        "--no-trace-nonzero-amplitudes",
+                        "--no-verify-each-gate",
+                    ],
+                    environment=environment,
+                )
+                require(
+                    observer_disabled.returncode == 0,
+                    observer_disabled.stderr,
+                )
+                observer_disabled_record = json.loads(
+                    observer_disabled.stdout
+                )
+                require(
+                    observer_disabled_record["execution_policy_digest"]
+                    == first_record["execution_policy_digest"]
+                    and observer_disabled_record[
+                        "observer_evidence_policy_digest"
+                    ]
+                    != first_record[
+                        "observer_evidence_policy_digest"
+                    ],
+                    "observer-only trace/verification choices leaked into "
+                    "the state-evolution policy digest",
+                )
             require(
                 first_record["structural_zero_authority"]
                 == "not_applicable"
@@ -238,6 +346,7 @@ def main() -> int:
                 == "not_applicable_no_structural_zero_deletion",
                 f"{builtin} emitted ambiguous dense structural-zero evidence",
             )
+
             first_trace = first_record["gate_traces"][0]
             require(
                 isinstance(first_trace["candidate_blocks"], int)
@@ -297,6 +406,95 @@ def main() -> int:
                 == 0,
                 f"{builtin} fabricated sparse-inverse construction",
             )
+
+        # A sparse 27-qubit state is cheap to evolve but intentionally exceeds
+        # the registered host-export cap.  The failure occurs after one gate
+        # and the normal backend Finalize boundary, so the record proves that
+        # later failures distinguish an already-completed fence from a
+        # pre-execution failure without reclassifying it as "not required".
+        post_gate_failure_circuit = (
+            temporary_path / "post-gate-export-failure.json"
+        )
+        hadamard = 1.0 / math.sqrt(2.0)
+        post_gate_failure_circuit.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "num_qubits": 27,
+                    "seed": 13,
+                    "gates": [
+                        {
+                            "name": "external-h",
+                            "targets": [26],
+                            "controls": [],
+                            "matrix": [
+                                [hadamard, 0.0],
+                                [hadamard, 0.0],
+                                [hadamard, 0.0],
+                                [-hadamard, 0.0],
+                            ],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        post_gate_failure = run(
+            [
+                str(sparseq_run),
+                "--circuit",
+                str(post_gate_failure_circuit),
+                "--backend",
+                "block_sparse",
+                "--precision",
+                "fp64",
+                "--block-bits",
+                "1",
+                "--no-verify-each-gate",
+                "--final-state-evidence",
+                "--output",
+                "-",
+            ],
+            environment=environment,
+        )
+        require(
+            post_gate_failure.returncode == 1,
+            "post-gate export-cap failure unexpectedly passed",
+        )
+        post_gate_failure_record = json.loads(post_gate_failure.stdout)
+        require(
+            post_gate_failure_record["status"] == "FAIL"
+            and post_gate_failure_record["gates_applied"] == 1
+            and post_gate_failure_record["failure_backend_fence_status"]
+            == "already_completed_before_failure_elapsed_measurement"
+            and post_gate_failure_record[
+                "failure_elapsed_includes_backend_fence"
+            ]
+            is True
+            and post_gate_failure_record[
+                "primary_timing_comparable"
+            ]
+            is False
+            and post_gate_failure_record["elapsed_ns"] is None
+            and post_gate_failure_record[
+                "elapsed_ns_including_transformation_preprocessing"
+            ]
+            is None
+            and isinstance(
+                post_gate_failure_record["failure_wall_elapsed_ns"],
+                float,
+            )
+            and post_gate_failure_record[
+                "failure_wall_elapsed_scope"
+            ]
+            == (
+                "execution_start through exception and successful backend "
+                "fence; may include partial observer/reference work"
+            )
+            and post_gate_failure_record["timing_scope"]
+            == "not_comparable_failure_record_primary_timing_unavailable",
+            "post-gate failure did not preserve its completed fence",
+        )
 
         explicit_exact = run(
             [
@@ -777,6 +975,13 @@ def main() -> int:
             "f95": (9_500, 10_000),
             "f90": (9_000, 10_000),
         }
+        contract_trace_budgets = {
+            "exact": 0.0,
+            "f9999": float.fromhex("0x1.47ae147ae147ap-7"),
+            "f99": float.fromhex("0x1.9999999999999p-4"),
+            "f95": float.fromhex("0x1.c9f25c5bfedd9p-3"),
+            "f90": float.fromhex("0x1.43d136248490ep-2"),
+        }
         policy_digests: set[str] = set()
         contract_policy_digests: dict[str, str] = {}
         for contract_id, target in contract_targets.items():
@@ -841,7 +1046,14 @@ def main() -> int:
                     ]
                     - target
                 )
-                <= 1.0e-15,
+                <= 1.0e-15
+                and record["accuracy_contract_trace_distance_budget"]
+                == contract_trace_budgets[contract_id]
+                and record["approximation_policy_digest_scope"]
+                == (
+                    "complete_cli_policy_publication_mode_trace_v3_"
+                    "rational_budget_outward_rounding"
+                ),
                 f"{contract_id} lost its immutable accuracy contract",
             )
             require(
@@ -849,6 +1061,8 @@ def main() -> int:
                 and record["achieved_final_fidelity"] is not None
                 and record["achieved_final_fidelity_squared"]
                 == record["achieved_final_fidelity"]
+                and 0.0 <= record["achieved_final_fidelity"] <= 1.0
+                and 0.0 <= record["fidelity"] <= 1.0
                 and record["achieved_final_fidelity"] + 2.0e-12
                 >= target
                 and record["norm_drift"]
@@ -1100,6 +1314,37 @@ def main() -> int:
                 ],
                 "requires --budgeted-projection-mode mass_epoch_scoped",
             ),
+            (
+                [
+                    str(sparseq_run),
+                    "--builtin",
+                    "ghz",
+                    "--qubits",
+                    "4",
+                    "--backend",
+                    "cpu_reference",
+                    "--approximation-selection-witness",
+                    "--output",
+                    "-",
+                ],
+                "require --backend block_sparse_budgeted_cuda",
+            ),
+            (
+                [
+                    str(sparseq_run),
+                    "--builtin",
+                    "ghz",
+                    "--qubits",
+                    "4",
+                    "--backend",
+                    "cpu_reference",
+                    "--no-verify-each-gate",
+                    "--per-gate-state-digest-trace",
+                    "--output",
+                    "-",
+                ],
+                "requires --verify-each-gate",
+            ),
         )
         for command, diagnostic in invalid_budgeted_cases:
             invalid_budgeted = run(command, environment=environment)
@@ -1139,6 +1384,22 @@ def main() -> int:
             environment=environment,
         )
         if cuda_fast.returncode == 0:
+            cuda_exact_trace = run(
+                cuda_budgeted_base
+                + [
+                    "--budgeted-signed-monomial-fast-path",
+                    "--budgeted-support-only-fast-path",
+                    "--approximation-selection-witness",
+                    "--per-gate-state-digest-trace",
+                    "--verify-each-gate",
+                    "--final-state-evidence",
+                ],
+                environment=environment,
+            )
+            require(
+                cuda_exact_trace.returncode == 0,
+                cuda_exact_trace.stderr,
+            )
             diagonal_base = [
                 str(sparseq_run),
                 "--circuit",
@@ -1255,8 +1516,14 @@ def main() -> int:
                     "f99",
                     "--approximation-interval",
                     "1",
+                    "--minimum-retained-mass",
+                    "0",
                     "--budgeted-projection-mode",
                     "fixed_scoped",
+                    "--approximation-selection-witness",
+                    "--per-gate-state-digest-trace",
+                    "--verify-each-gate",
+                    "--final-state-evidence",
                 ],
                 environment=environment,
             )
@@ -1264,6 +1531,28 @@ def main() -> int:
                 cuda_fixed_scoped.returncode == 0,
                 cuda_fixed_scoped.stderr,
             )
+            cuda_shadow = run(
+                cuda_budgeted_base
+                + [
+                    "--accuracy-contract",
+                    "f99",
+                    "--approximation-interval",
+                    "1",
+                    "--minimum-retained-mass",
+                    "0",
+                    "--budgeted-projection-mode",
+                    "fixed_scoped",
+                    "--approximation-publication",
+                    "shadow-no-delete",
+                    "--approximation-selection-witness",
+                    "--per-gate-state-digest-trace",
+                    "--final-state-evidence",
+                    "--verify-each-gate",
+                    "--verify-final-state",
+                ],
+                environment=environment,
+            )
+            require(cuda_shadow.returncode == 0, cuda_shadow.stderr)
             cuda_mass_epoch = run(
                 cuda_budgeted_base
                 + [
@@ -1289,13 +1578,15 @@ def main() -> int:
                 cuda_support_slow.stdout
             )
             scratch_off_record = json.loads(cuda_scratch_off.stdout)
+            exact_trace_record = json.loads(cuda_exact_trace.stdout)
             fixed_scoped_record = json.loads(cuda_fixed_scoped.stdout)
+            shadow_record = json.loads(cuda_shadow.stdout)
             mass_epoch_record = json.loads(cuda_mass_epoch.stdout)
             expected_scope = (
                 "cuda_backend_contract_trigger_retained_mass_precision_"
                 "geometry_signed_monomial_support_only_projection_mode_"
-                "ordered_epoch_plan_roi_threshold_trace_v2_rational_"
-                "budget_outward_rounding"
+                "publication_mode_ordered_epoch_plan_roi_threshold_"
+                "trace_v2_rational_budget_outward_rounding"
             )
             require(
                 fast_record["approximation_policy_config"][
@@ -1442,6 +1733,260 @@ def main() -> int:
                     "approximation_experiment_policy_digest"
                 ],
                 "CUDA projection mode/epoch plan was not bound to evidence",
+            )
+            shadow_receipts = shadow_record.get(
+                "approximation_shadow_receipts"
+            )
+            shadow_counters = shadow_record.get(
+                "cuda_budgeted_pruning_counters"
+            )
+            require(
+                shadow_record["approximation_publication_mode"]
+                == "shadow_no_delete"
+                and shadow_record["approximation_deletion_authority"]
+                == "none_shadow_counterfactual_only"
+                and shadow_record["shadow_trajectory_role"]
+                == (
+                    "exact_state_counterfactual_decision_trace_plus_shadow_"
+                    "restoration_charged_proxy_not_pure_controller_and_not_"
+                    "realized_approximate_trajectory"
+                ),
+                "CUDA shadow publication identity is incomplete",
+            )
+            require(
+                shadow_record["approximation_receipt_count"] == 0
+                and shadow_record["approximation_receipts"] == []
+                and shadow_record["approximation_cumulative_debit"] == 0.0
+                and shadow_record["approximation_semantic_generation"]
+                == shadow_record["gates_applied"],
+                "CUDA shadow publication changed the authoritative ledger",
+            )
+            require(
+                isinstance(shadow_receipts, list)
+                and len(shadow_receipts) == 1
+                and shadow_record["approximation_shadow_receipt_count"] == 1
+                and shadow_record["approximation_shadow_cumulative_debit"]
+                > 0.0
+                and shadow_receipts[0]["policy_digest"]
+                == shadow_record["approximation_policy_digest"]
+                and shadow_record[
+                    "approximation_shadow_semantic_generation"
+                ]
+                == shadow_record["gates_applied"]
+                and shadow_receipts[0]["post_semantic_generation"] == 1,
+                "CUDA shadow receipt chain is not independently auditable: "
+                f"receipts={shadow_receipts!r}, "
+                f"count={shadow_record['approximation_shadow_receipt_count']!r}, "
+                f"debit={shadow_record['approximation_shadow_cumulative_debit']!r}, "
+                f"policy={shadow_record['approximation_policy_digest']!r}, "
+                "generations="
+                f"{shadow_record['approximation_semantic_generation']!r}/"
+                f"{shadow_record['approximation_shadow_semantic_generation']!r}/"
+                f"{shadow_record['gates_applied']!r}",
+            )
+            actual_selection_witnesses = fixed_scoped_record[
+                "approximation_selection_witnesses"
+            ]
+            shadow_selection_witnesses = shadow_record[
+                "approximation_shadow_selection_witnesses"
+            ]
+            require(
+                fixed_scoped_record[
+                    "approximation_selection_witness_requested"
+                ]
+                is True
+                and shadow_record[
+                    "approximation_selection_witness_requested"
+                ]
+                is True
+                and fixed_scoped_record[
+                    "approximation_selection_witness_count"
+                ]
+                == 1
+                and fixed_scoped_record[
+                    "approximation_shadow_selection_witness_count"
+                ]
+                == 0
+                and len(actual_selection_witnesses) == 1
+                and shadow_record[
+                    "approximation_selection_witness_count"
+                ]
+                == 0
+                and shadow_record[
+                    "approximation_shadow_selection_witness_count"
+                ]
+                == 1
+                and len(shadow_selection_witnesses) == 1,
+                "CUDA commit/shadow witnesses were not routed to their "
+                "receipt authorities",
+            )
+            actual_selection = actual_selection_witnesses[0]
+            shadow_selection = shadow_selection_witnesses[0]
+            require(
+                actual_selection[
+                    "approximately_deleted_logical_block_count"
+                ]
+                == 1
+                and shadow_selection[
+                    "approximately_deleted_logical_block_count"
+                ]
+                == 1
+                and actual_selection["selection_digest"]
+                == shadow_selection["selection_digest"]
+                and actual_selection[
+                    "receipt_selection_binding_semantics"
+                ]
+                == (
+                    "receipt_coordinates_and_policy_digest_plus_selected_"
+                    "logical_block_count_and_digest_not_full_receipt_"
+                    "numeric_fields"
+                )
+                and shadow_selection[
+                    "receipt_selection_binding_semantics"
+                ]
+                == actual_selection[
+                    "receipt_selection_binding_semantics"
+                ]
+                and actual_selection[
+                    "receipt_selection_binding_digest"
+                ]
+                == selection_binding_digest(actual_selection)
+                and shadow_selection[
+                    "receipt_selection_binding_digest"
+                ]
+                == selection_binding_digest(shadow_selection)
+                and actual_selection[
+                    "receipt_selection_binding_digest"
+                ]
+                != shadow_selection[
+                    "receipt_selection_binding_digest"
+                ],
+                "shared first selection did not have a deterministic "
+                "receipt-bound logical-ID witness",
+            )
+            mutated_count_selection = dict(actual_selection)
+            mutated_count_selection[
+                "approximately_deleted_logical_block_count"
+            ] += 1
+            require(
+                selection_binding_digest(mutated_count_selection)
+                != actual_selection[
+                    "receipt_selection_binding_digest"
+                ],
+                "selection binding digest did not bind the serialized "
+                "deletion count",
+            )
+            for receipt, witness in (
+                (
+                    fixed_scoped_record["approximation_receipts"][0],
+                    actual_selection,
+                ),
+                (shadow_receipts[0], shadow_selection),
+            ):
+                require(
+                    all(
+                        receipt[field] == witness[field]
+                        for field in (
+                            "receipt_id",
+                            "gate_index",
+                            "operation_index",
+                            "pre_semantic_generation",
+                            "policy_digest",
+                        )
+                    ),
+                    "selection witness identity is not 1:1 with its receipt",
+                )
+            require(
+                exact_trace_record[
+                    "approximation_selection_witness_requested"
+                ]
+                is True
+                and exact_trace_record[
+                    "approximation_selection_witness_count"
+                ]
+                == 0
+                and exact_trace_record[
+                    "approximation_selection_witnesses"
+                ]
+                == []
+                and exact_trace_record[
+                    "approximation_shadow_selection_witness_count"
+                ]
+                == 0
+                and exact_trace_record[
+                    "approximation_shadow_selection_witnesses"
+                ]
+                == [],
+                "exact CUDA correctness replay fabricated selection evidence",
+            )
+            require(
+                exact_trace_record["per_gate_state_digest_trace_count"] == 1
+                and shadow_record["per_gate_state_digest_trace_count"] == 1
+                and exact_trace_record["per_gate_state_digest_trace"][0][
+                    "gate_index"
+                ]
+                == 0
+                and exact_trace_record["per_gate_state_digest_trace"][0][
+                    "final_state_digest"
+                ]
+                == shadow_record["per_gate_state_digest_trace"][0][
+                    "final_state_digest"
+                ]
+                and exact_trace_record["final_state_digest"]
+                == shadow_record["final_state_digest"]
+                and exact_trace_record["execution_policy_digest"]
+                == fast_record["execution_policy_digest"]
+                and exact_trace_record["observer_evidence_policy_digest"]
+                != fast_record["observer_evidence_policy_digest"],
+                "exact A2 and shadow A3 are not bitwise comparable at every "
+                "gate or observer choices leaked into state evolution",
+            )
+            require(
+                isinstance(shadow_counters, dict)
+                and shadow_counters["shadow_projection_attempts"] == 1
+                and shadow_counters["shadow_admissions"] == 1
+                and shadow_counters["shadow_publication_vetoes"] == 1
+                and shadow_counters["shadow_restore_passes"] == 1
+                and shadow_counters[
+                    "shadow_restore_device_kernel_launches"
+                ]
+                == 2
+                and shadow_counters["shadow_restore_host_scalar_bytes"] > 0
+                and shadow_counters["shadow_restore_elapsed_ns"] > 0.0
+                and shadow_counters["approximately_deleted_blocks"] == 0
+                and shadow_counters["device_renormalizations"] == 0
+                and shadow_counters["selection_witness_captures"] == 1
+                and shadow_counters[
+                    "selection_witness_device_to_host_bytes"
+                ]
+                > 0
+                and shadow_counters["selection_witness_elapsed_ns"] >= 0.0,
+                "CUDA shadow restoration counters are inconsistent",
+            )
+            require(
+                shadow_record["relative_l2"] <= 1.0e-12
+                and shadow_record["achieved_final_fidelity_squared"]
+                >= 1.0 - 1.0e-12,
+                "CUDA shadow publication changed the verified exact state",
+            )
+            require(
+                fixed_scoped_record["approximation_publication_mode"]
+                == "commit"
+                and fixed_scoped_record[
+                    "approximation_shadow_receipts"
+                ]
+                is None
+                and fixed_scoped_record["approximation_policy_digest"]
+                != shadow_record["approximation_policy_digest"]
+                and fixed_scoped_record[
+                    "approximation_experiment_policy_digest"
+                ]
+                != shadow_record[
+                    "approximation_experiment_policy_digest"
+                ]
+                and fixed_scoped_record["execution_policy_digest"]
+                != shadow_record["execution_policy_digest"],
+                "publication mode was not isolated by all policy digests",
             )
             mass_counters = mass_epoch_record[
                 "cuda_budgeted_pruning_counters"
@@ -1642,7 +2187,11 @@ def main() -> int:
         require(shadow_flag.returncode == 0, shadow_flag.stderr)
         shadow_record = json.loads(shadow_flag.stdout)
         require(
-            shadow_record["zero_estimator_shadow"] is True,
+            shadow_record["zero_estimator_shadow"] is True
+            and shadow_record["execution_policy_digest"]
+            == first_record["execution_policy_digest"]
+            and shadow_record["observer_evidence_policy_digest"]
+            != first_record["observer_evidence_policy_digest"],
             "CLI did not preserve the explicit zero-estimator policy",
         )
         require(
@@ -2177,11 +2726,15 @@ def main() -> int:
         )
         invalid = run(invalid_command, environment=environment)
         require(invalid.returncode == 1, "provenance mismatch was accepted")
-        invalid_record = json.loads(invalid.stdout)
         require(
-            invalid_record["status"] == "FAIL"
-            and invalid_record["termination_reason"] == "exception",
-            "failed run did not emit a machine-readable termination record",
+            invalid.stdout.strip() == ""
+            and (
+                "backend initialization did not complete; suppressing "
+                "potentially unfenced machine-readable backend evidence"
+            )
+            in invalid.stderr,
+            "initialization failure emitted potentially unsafe backend "
+            "evidence",
         )
 
         policy_mismatched = json.loads(
@@ -2201,11 +2754,11 @@ def main() -> int:
             policy_invalid.returncode == 1,
             "execution-policy calibration mismatch was accepted",
         )
-        policy_record = json.loads(policy_invalid.stdout)
         require(
-            policy_record["status"] == "FAIL"
-            and policy_record["termination_reason"] == "exception",
-            "policy mismatch did not emit a machine-readable failure",
+            policy_invalid.stdout.strip() == ""
+            and "backend initialization did not complete"
+            in policy_invalid.stderr,
+            "policy mismatch emitted unfenced initialization evidence",
         )
 
         estimator_mismatched = json.loads(
@@ -2225,11 +2778,12 @@ def main() -> int:
             estimator_invalid.returncode == 1,
             "zero-estimator calibration mismatch was accepted",
         )
-        estimator_record = json.loads(estimator_invalid.stdout)
         require(
-            estimator_record["status"] == "FAIL"
-            and estimator_record["termination_reason"] == "exception",
-            "zero-estimator mismatch did not emit a machine-readable failure",
+            estimator_invalid.stdout.strip() == ""
+            and "backend initialization did not complete"
+            in estimator_invalid.stderr,
+            "zero-estimator mismatch emitted unfenced initialization "
+            "evidence",
         )
 
     print("CLI evidence integration test passed")

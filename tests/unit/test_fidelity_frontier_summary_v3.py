@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused tests for the sealed fidelity-frontier schema-v3 processor."""
+"""Focused tests for the sealed fidelity-frontier schema-v4 processor."""
 
 from __future__ import annotations
 
@@ -22,12 +22,7 @@ import summarize_fidelity_frontier as processor  # noqa: E402
 from tests.unit.test_fidelity_frontier import fake_execution  # noqa: E402
 
 
-CURRENT_POLICY_SCOPE = (
-    "cuda_backend_contract_trigger_retained_mass_precision_"
-    "geometry_signed_monomial_support_only_projection_mode_"
-    "ordered_epoch_plan_roi_threshold_trace_v2_rational_budget_"
-    "outward_rounding"
-)
+CURRENT_POLICY_SCOPE = runner.CUDA_BUDGETED_POLICY_DIGEST_SCOPE_V2
 
 
 def _adapt_c9_record(
@@ -50,7 +45,7 @@ def _adapt_c9_record(
     return record
 
 
-class FidelityFrontierSummaryV3Test(unittest.TestCase):
+class FidelityFrontierSummaryV4Test(unittest.TestCase):
     config_path = (
         REPOSITORY_ROOT
         / "configs"
@@ -285,6 +280,12 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
                 ),
             "budgeted_projection_mode": "mass_epoch_scoped",
             "minimum_avoided_block_gate_uses": 256,
+            "minimum_retained_mass": axes["minimum_retained_mass"],
+            "approximation_interval": axes["approximation_interval"],
+            "budgeted_approximation_publication":
+                axes["budgeted_approximation_publication"],
+            "primary_charged_time_field":
+                axes["primary_charged_time_field"],
             "instance_seeds": list(axes["instance_seeds"]),
             "thermal_blocks": list(axes["thermal_blocks"]),
             "warmup_iterations": axes["warmup_iterations"],
@@ -343,7 +344,7 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
                 ):
                     with self.assertRaisesRegex(
                         ValueError,
-                        "C9 schema-v3 artifacts require the sealed run verifier",
+                        "C9 schema-v4 artifacts require the sealed run verifier",
                     ):
                         processor.summarize(root, config_path)
                     legacy_verifier.assert_not_called()
@@ -375,7 +376,7 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
                     allow_legacy_unsealed=False,
                 )
             self.assertEqual(first, second)
-            self.assertEqual(first["schema_version"], 3)
+            self.assertEqual(first["schema_version"], 4)
             self.assertEqual(first["sealed_run_verification"], verified)
             self.assertEqual(
                 first["effective_workloads"][0]["qubits"], 8
@@ -417,7 +418,21 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
             cell = exact["per_seed_thermal_block"][0]
             self.assertEqual(cell["timed_repetitions"], 1)
             self.assertIn("p99_9", cell["elapsed_ns"])
+            self.assertIn(
+                "p99_9",
+                cell[runner.PRIMARY_CHARGED_TIME_FIELD],
+            )
             self.assertIn("p99", cell["paired_vendor_speedup"])
+            self.assertEqual(
+                first["timing_charge_authority"][
+                    "primary_charged_time_excludes"
+                ],
+                list(runner.PRIMARY_CHARGED_TIME_EXCLUSIONS),
+            )
+            self.assertEqual(
+                exact["timed_metrics"]["finalization_actions"]["p50"],
+                0.0,
+            )
             self.assertEqual(
                 exact["backend_owned_requested_capacity_bytes"][
                     "scope"
@@ -526,7 +541,7 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
                     self.natural_config_path,
                     allow_legacy_unsealed=False,
                 )
-            self.assertEqual(result["schema_version"], 3)
+            self.assertEqual(result["schema_version"], 4)
             self.assertEqual(
                 {
                     workload["id"]: workload["qubits"]

@@ -52,17 +52,19 @@ SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 POLICY_DIGEST_RE = re.compile(
     r"^(?:sha256|fnv1a64x4-v1):[0-9a-f]{64}$"
 )
-CONFIG_SCHEMA_VERSION = 2
-ARTIFACT_SCHEMA_VERSION = 3
+CONFIG_SCHEMA_VERSION = 3
+ARTIFACT_SCHEMA_VERSION = 4
 ACCURACY_RECEIPT_SCHEMA_VERSION = 2
 ACCURACY_COMPOSITION_RULE = "pure_state_trace_distance_sum_v2"
 ACCURACY_ROUNDING_POLICY = (
     "rational_target_budget_down_projection_interval_outward_v2"
 )
 CAMPAIGN_POLICY_HISTORY = (
-    "jetson-fidelity-frontier-execution-policy-v5-trace-v2-per-gate-cpu"
+    "jetson-fidelity-frontier-execution-policy-v6-publication-charged-time"
 )
-HARDENED_EVIDENCE_CONTRACT = "jetson-c9-hardened-evidence-v2"
+HARDENED_EVIDENCE_CONTRACT = (
+    "jetson-c9-hardened-evidence-v3-publication-charged-time"
+)
 CORRECTNESS_VERIFICATION_MODE = (
     "per_gate_cpu_dense_and_final_state_differential"
 )
@@ -80,8 +82,51 @@ ARTIFACT_SOURCE_FILES = (
     "scripts/capture_jetson_readonly_preflight.py",
     "scripts/capture_jetson_preflight.py",
 )
-EXECUTION_POLICY_DIGEST_SCOPE = (
+EXECUTION_POLICY_DIGEST_SCOPE_V1 = (
     "complete_cli_backend_execution_policy_v1"
+)
+EXECUTION_POLICY_DIGEST_SCOPE_V2 = (
+    "complete_cli_backend_execution_policy_v2"
+)
+EXECUTION_POLICY_DIGEST_SCOPE = EXECUTION_POLICY_DIGEST_SCOPE_V1
+APPROXIMATION_PUBLICATION_COMMIT = "commit"
+APPROXIMATION_DELETION_AUTHORITY_COMMIT = "accuracy_ledger_commit"
+PRIMARY_CHARGED_TIME_FIELD = (
+    "elapsed_ns_including_transformation_preprocessing"
+)
+EXECUTION_TIME_FIELD = "elapsed_ns"
+TRANSFORMATION_PREPROCESSING_TIME_FIELD = (
+    "transformation_preprocessing_elapsed_ns"
+)
+TIMED_EXECUTION_TIMING_SCOPE = (
+    "backend gate application loop plus explicit backend finalization; "
+    "final validation excluded"
+)
+CORRECTNESS_EXECUTION_TIMING_SCOPE = (
+    "backend gate application plus CPU per-gate differential verification "
+    "and explicit backend finalization; exact-reference block-mass "
+    "concentration is paused out of this interval; final-state exports, "
+    "comparison, distribution, and observable metrics are performed after "
+    "and excluded from this timer"
+)
+BACKEND_TIMED_REGION_SCOPE = (
+    "backend_gate_or_cuda_event_regions_exclude_zero_estimator_host_shadow"
+)
+PRIMARY_CHARGED_TIME_BOUNDARY = (
+    "gate_schedule_planning_plus_wire_layout_circuit_transformation_and_"
+    "mass_epoch_projection_planning_plus_post_backend_initialization_"
+    "execution_through_explicit_finalization"
+)
+PRIMARY_CHARGED_TIME_EXCLUSIONS = (
+    "process_startup_and_input_loading",
+    "backend_construction_and_initialization",
+    "post_timer_output_and_final_validation",
+)
+CUDA_BUDGETED_POLICY_DIGEST_SCOPE_V2 = (
+    "cuda_backend_contract_trigger_retained_mass_precision_"
+    "geometry_signed_monomial_support_only_projection_mode_"
+    "publication_mode_ordered_epoch_plan_roi_threshold_trace_v2_"
+    "rational_budget_outward_rounding"
 )
 VARIANT_CONTRACT = {
     "vendor_dense": ("dense_cuquantum", "exact", 1.0),
@@ -271,7 +316,7 @@ CHECKPOINT_CHAIN_ALGORITHM = "sha256-length-prefixed-chain-v1"
 CHECKPOINT_CHAIN_GENESIS = hashlib.sha256(
     b"sparseq-fidelity-checkpoint-chain-v1"
 ).hexdigest()
-CHECKPOINT_PROJECTION_VERSION = 2
+CHECKPOINT_PROJECTION_VERSION = 3
 CHECKPOINT_JOIN_FIELDS = (
     "circuit_semantic_digest",
     "seed",
@@ -291,7 +336,14 @@ CHECKPOINT_JOIN_FIELDS = (
     "approximation_experiment_policy_digest",
     "approximation_experiment_policy_digest_algorithm",
     "approximation_policy_digest_scope",
+    "approximation_publication_mode",
+    "approximation_deletion_authority",
+    "shadow_trajectory_role",
+    "approximation_shadow_cumulative_debit",
+    "approximation_shadow_receipt_count",
+    "approximation_shadow_semantic_generation",
     "external_diagonal_support_fast_path",
+    "execution_policy_digest_scope",
 )
 RAW_INVENTORY_SCOPE_LEGACY = (
     "all_regular_files_except_this_manifest_and_temporary_files"
@@ -865,7 +917,7 @@ def verify_external_artifact_drift(
 def capture_environment() -> dict[str, Any]:
     return {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
-        "record_type": "sparseq_fidelity_environment_v3",
+        "record_type": "sparseq_fidelity_environment_v4",
         "captured_at_utc": utc_now(),
         "captured_at_monotonic_ns": time.monotonic_ns(),
         "monotonic_clock": "CLOCK_MONOTONIC",
@@ -1406,6 +1458,12 @@ def load_config(path: Path) -> dict[str, Any]:
         )
         if backend == BUDGETED_SPARSE_BACKEND:
             require(
+                variant.get("approximation_publication")
+                == APPROXIMATION_PUBLICATION_COMMIT,
+                f"{identifier}: approximation publication must be "
+                "explicitly locked to commit",
+            )
+            require(
                 variant.get(BUDGETED_SIGNED_MONOMIAL_FLAG[0]) is True,
                 f"{identifier}: signed-monomial fast path must be "
                 "explicitly locked true",
@@ -1414,6 +1472,12 @@ def load_config(path: Path) -> dict[str, Any]:
                 variant.get(BUDGETED_SUPPORT_ONLY_FLAG[0]) is True,
                 f"{identifier}: support-only fast path must be "
                 "explicitly locked true",
+            )
+        else:
+            require(
+                "approximation_publication" not in variant,
+                f"{identifier}: nonbudgeted variant cannot set "
+                "approximation publication",
             )
     exact_variant = by_id["exact_sparse"]
     for key, _record_key, _enabled, _disabled in EXACT_EXECUTION_FLAGS:
@@ -1504,6 +1568,20 @@ def effective_axes(
         "minimum_avoided_block_gate_uses": int(
             config["minimum_avoided_block_gate_uses"]
         ),
+        "minimum_retained_mass": float(
+            config["minimum_retained_mass"]
+        ),
+        "approximation_interval": int(
+            config["approximation_interval"]
+        ),
+        "budgeted_approximation_publication": {
+            str(variant["id"]): str(
+                variant["approximation_publication"]
+            )
+            for variant in config["variants"]
+            if variant["backend"] == BUDGETED_SPARSE_BACKEND
+        },
+        "primary_charged_time_field": PRIMARY_CHARGED_TIME_FIELD,
         "repetition_scope": str(config["repetition_scope"]),
     }
 
@@ -1780,6 +1858,8 @@ def command_for(
                 str(config["minimum_retained_mass"]),
                 "--approximation-interval",
                 str(config["approximation_interval"]),
+                "--approximation-publication",
+                str(variant["approximation_publication"]),
                 "--budgeted-projection-mode",
                 str(config["budgeted_projection_mode"]),
                 (
@@ -2029,10 +2109,26 @@ def _validate_ledger(
 ) -> dict[str, Any]:
     budgeted = variant["backend"] == BUDGETED_SPARSE_BACKEND
     if not budgeted:
+        null_approximation_fields = (
+            "approximation_policy_name",
+            "approximation_publication_mode",
+            "approximation_deletion_authority",
+            "shadow_trajectory_role",
+            "approximation_shadow_cumulative_debit",
+            "approximation_shadow_receipt_count",
+            "approximation_shadow_semantic_generation",
+            "approximation_shadow_receipts",
+            "approximation_semantic_generation",
+            "approximation_policy_config",
+            "approximation_receipts",
+        )
         require(
-            record.get("approximation_policy_name") is None
-            and record.get("approximation_receipts") is None,
-            f"{context}: dense baseline fabricated approximation evidence",
+            all(
+                field in record and record[field] is None
+                for field in null_approximation_fields
+            ),
+            f"{context}: nonbudgeted backend fabricated approximation "
+            "publication evidence or omitted required null fields",
         )
         return {
             "cumulative_debit": 0.0,
@@ -2045,7 +2141,34 @@ def _validate_ledger(
         record.get("approximation_policy_name") == "retained-mass",
         f"{context}: approximation policy differs",
     )
+    expected_publication = str(variant["approximation_publication"])
+    expected_deletion_authority = (
+        "none_exact_contract"
+        if variant["accuracy_contract"] == "exact"
+        else APPROXIMATION_DELETION_AUTHORITY_COMMIT
+    )
+    require(
+        record.get("approximation_publication_mode")
+        == expected_publication
+        and record.get("approximation_deletion_authority")
+        == expected_deletion_authority
+        and record.get("shadow_trajectory_role") is None,
+        f"{context}: approximation publication/deletion authority differs",
+    )
     policy_config = record.get("approximation_policy_config")
+    minimum_retained_mass = finite_number(
+        policy_config.get("minimum_retained_mass")
+        if isinstance(policy_config, dict)
+        else None,
+        f"{context}: emitted minimum retained mass",
+    )
+    approximation_interval = integer(
+        policy_config.get("approximation_interval")
+        if isinstance(policy_config, dict)
+        else None,
+        f"{context}: emitted approximation interval",
+        minimum=1,
+    )
     require(
         isinstance(policy_config, dict)
         and policy_config.get("accuracy_receipt_schema_version")
@@ -2066,24 +2189,36 @@ def _validate_ledger(
         == ACCURACY_CONTRACT_AUTHORITY[
             str(variant["accuracy_contract"])
         ][1]
+        and minimum_retained_mass
+        == finite_number(
+            config["minimum_retained_mass"],
+            f"{context}: configured minimum retained mass",
+        )
+        and approximation_interval
+        == integer(
+            config["approximation_interval"],
+            f"{context}: configured approximation interval",
+            minimum=1,
+        )
+        and policy_config.get("approximation_publication_mode")
+        == expected_publication
+        and policy_config.get("block_bits") == config["block_bits"]
+        and policy_config.get("precision") == config["precision"]
+        and policy_config.get("wire_layout") == config["wire_layout"]
+        and policy_config.get("numerical_contract")
+        == config["numerical_contract"]
         and policy_config.get(
             BUDGETED_SIGNED_MONOMIAL_FLAG[0]
         )
         is variant[BUDGETED_SIGNED_MONOMIAL_FLAG[0]]
         and policy_config.get(BUDGETED_SUPPORT_ONLY_FLAG[0])
         is variant[BUDGETED_SUPPORT_ONLY_FLAG[0]]
-        and policy_config.get(
-            "budgeted_projection_mode", "legacy_fixed_retain"
-        )
+        and policy_config.get("budgeted_projection_mode")
         == config["budgeted_projection_mode"]
-        and policy_config.get(
-            "minimum_avoided_block_gate_uses", 0
-        )
+        and policy_config.get("minimum_avoided_block_gate_uses")
         == config["minimum_avoided_block_gate_uses"]
-        and isinstance(
-            policy_config.get("projection_opportunities", []), list
-        ),
-        f"{context}: budgeted CUDA fast-path policy differs",
+        and isinstance(policy_config.get("projection_opportunities"), list),
+        f"{context}: budgeted CUDA publication/execution policy differs",
     )
     digest = record.get("approximation_policy_digest")
     require(
@@ -2115,14 +2250,8 @@ def _validate_ledger(
         f"{context}: experiment policy digest is invalid",
     )
     scope = record.get("approximation_policy_digest_scope")
-    current_scope = (
-        "cuda_backend_contract_trigger_retained_mass_precision_"
-        "geometry_signed_monomial_support_only_projection_mode_"
-        "ordered_epoch_plan_roi_threshold_trace_v2_rational_budget_"
-        "outward_rounding"
-    )
     require(
-        scope == current_scope,
+        scope == CUDA_BUDGETED_POLICY_DIGEST_SCOPE_V2,
         f"{context}: CUDA policy digest scope differs",
     )
     debit = finite_number(
@@ -2150,6 +2279,15 @@ def _validate_ledger(
         record.get("gates_applied"),
         f"{context}: gates applied",
         minimum=1,
+    )
+    semantic_generation = integer(
+        record.get("approximation_semantic_generation"),
+        f"{context}: approximation semantic generation",
+    )
+    require(
+        semantic_generation == gates_applied,
+        f"{context}: actual ledger semantic generation differs from "
+        "applied gates",
     )
     previous = 0.0
     previous_gate_index = -1
@@ -2186,6 +2324,7 @@ def _validate_ledger(
             and receipt.get("method") == "block_retained_mass"
             and gate_index > previous_gate_index
             and operation_index > previous_operation_index
+            and gate_index == pre_semantic_generation
             and pre_semantic_generation > previous_semantic_generation
             and post_semantic_generation
             == pre_semantic_generation + 1
@@ -2288,6 +2427,86 @@ def _validate_ledger(
         isinstance(counters, dict),
         f"{context}: CUDA pruning counters are missing",
     )
+    approximation_commits = integer(
+        counters.get("approximation_commits"),
+        f"{context}: approximation commits",
+    )
+    device_renormalizations = integer(
+        counters.get("device_renormalizations"),
+        f"{context}: device renormalizations",
+    )
+    approximately_deleted_blocks = integer(
+        counters.get("approximately_deleted_blocks"),
+        f"{context}: approximately deleted blocks",
+    )
+    exact_contract_commits = integer(
+        counters.get("exact_contract_commits"),
+        f"{context}: exact-contract commits",
+    )
+    shadow_counter_fields = (
+        "shadow_projection_attempts",
+        "shadow_admissions",
+        "shadow_publication_vetoes",
+        "shadow_proposed_approximately_deleted_blocks",
+        "shadow_no_delete_exact_commits",
+        "shadow_restore_passes",
+        "shadow_restore_device_kernel_launches",
+        "shadow_restore_host_scalar_bytes",
+    )
+    shadow_root_fields = (
+        "shadow_trajectory_role",
+        "approximation_shadow_cumulative_debit",
+        "approximation_shadow_receipt_count",
+        "approximation_shadow_semantic_generation",
+        "approximation_shadow_receipts",
+    )
+    require(
+        all(
+            field in record and record[field] is None
+            for field in shadow_root_fields
+        )
+        and all(
+            integer(
+                counters.get(field),
+                f"{context}: {field}",
+            )
+            == 0
+            for field in shadow_counter_fields
+        )
+        and finite_number(
+            counters.get("shadow_restore_elapsed_ns"),
+            f"{context}: shadow restore elapsed",
+        )
+        == 0.0,
+        f"{context}: commit publication contains shadow-only evidence",
+    )
+    require(
+        count == approximation_commits == device_renormalizations
+        and (
+            (
+                count == 0
+                and approximately_deleted_blocks == 0
+            )
+            or (
+                count > 0
+                and approximately_deleted_blocks >= count
+            )
+        ),
+        f"{context}: receipt, approximate-deletion, commit, and "
+        "renormalization accounting differs",
+    )
+    if variant["accuracy_contract"] == "exact":
+        require(
+            exact_contract_commits == gates_applied,
+            f"{context}: exact contract does not account for every "
+            "semantic commit",
+        )
+    else:
+        require(
+            exact_contract_commits == 0,
+            f"{context}: approximate contract fabricated exact-contract "
+            "commits",
+        )
     structural_zero_decisions = integer(
         record.get("structural_zero_decisions"),
         f"{context}: structural-zero decisions",
@@ -2332,7 +2551,7 @@ def _validate_ledger(
             f"{context}: pruning elapsed",
         ),
         "approximately_deleted_blocks": integer(
-            counters.get("approximately_deleted_blocks"),
+            approximately_deleted_blocks,
             f"{context}: approximately deleted blocks",
         ),
         "exact_zero_blocks_deleted": integer(
@@ -3012,13 +3231,18 @@ def validate_execution_record(
                 f"{context}: {key} execution policy differs",
             )
     execution_policy_digest = record.get("execution_policy_digest")
+    expected_execution_policy_scope = (
+        EXECUTION_POLICY_DIGEST_SCOPE_V2
+        if variant["backend"] == BUDGETED_SPARSE_BACKEND
+        else EXECUTION_POLICY_DIGEST_SCOPE_V1
+    )
     require(
         type(record.get("external_diagonal_support_fast_path")) is bool
         and isinstance(execution_policy_digest, str)
         and SHA256_RE.fullmatch(execution_policy_digest) is not None
         and record.get("execution_policy_digest_algorithm") == "sha256"
         and record.get("execution_policy_digest_scope")
-        == EXECUTION_POLICY_DIGEST_SCOPE,
+        == expected_execution_policy_scope,
         f"{context}: complete CLI execution policy seal is invalid",
     )
     digest = record.get("circuit_semantic_digest")
@@ -3040,6 +3264,14 @@ def validate_execution_record(
         record, config, variant, context=context
     )
     elapsed = finite_number(record.get("elapsed_ns"), f"{context}: elapsed")
+    layout_preprocessing = finite_number(
+        record.get("wire_layout_preprocessing_elapsed_ns"),
+        f"{context}: wire-layout and execution-plan preprocessing",
+    )
+    schedule_preprocessing = finite_number(
+        record.get("gate_schedule_preprocessing_elapsed_ns"),
+        f"{context}: gate-schedule preprocessing",
+    )
     transform = finite_number(
         record.get("transformation_preprocessing_elapsed_ns"),
         f"{context}: transformation preprocessing",
@@ -3048,20 +3280,66 @@ def validate_execution_record(
         record.get("elapsed_ns_including_transformation_preprocessing"),
         f"{context}: end-to-end elapsed",
     )
+    expected_timing_scope = (
+        CORRECTNESS_EXECUTION_TIMING_SCOPE
+        if role == CORRECTNESS_ROLE
+        else TIMED_EXECUTION_TIMING_SCOPE
+    )
+    backend_timed_region_scope = record.get(
+        "backend_timed_region_scope"
+    )
+    finalization_actions = integer(
+        record.get("finalization_actions"),
+        f"{context}: finalization actions",
+    )
+    finalization_elapsed = finite_number(
+        record.get("finalization_elapsed_ns"),
+        f"{context}: finalization elapsed",
+    )
+    backend_timed_region = finite_number(
+        record.get("backend_timed_region_ns"),
+        f"{context}: backend elapsed",
+    )
     require(
         math.isclose(
+            transform,
+            layout_preprocessing + schedule_preprocessing,
+            rel_tol=1.0e-12,
+            abs_tol=1.0,
+        )
+        and math.isclose(
             end_to_end, elapsed + transform, rel_tol=1.0e-12, abs_tol=1.0
-        ),
-        f"{context}: end-to-end timing omits transformation preprocessing",
+        )
+        and record.get("timing_scope") == expected_timing_scope
+        and backend_timed_region_scope == BACKEND_TIMED_REGION_SCOPE,
+        f"{context}: charged end-to-end timing omits layout, schedule, or "
+        "execution-plan preprocessing, or timing scope differs",
     )
+    if variant["backend"] == BUDGETED_SPARSE_BACKEND:
+        require(
+            integer(
+                record.get("gates_applied"),
+                f"{context}: budgeted applied gates",
+                minimum=1,
+            )
+            > 0
+            and finalization_actions == 1
+            and finalization_elapsed <= backend_timed_region + 1.0
+            and backend_timed_region <= elapsed + 1.0,
+            f"{context}: nonempty budgeted execution lacks exactly one "
+            "charged queued-tail completion fence",
+        )
     metrics = {
         **derived,
         **ledger,
-        "elapsed_ns": elapsed,
-        "backend_timed_region_ns": finite_number(
-            record.get("backend_timed_region_ns"),
-            f"{context}: backend elapsed",
-        ),
+        EXECUTION_TIME_FIELD: elapsed,
+        TRANSFORMATION_PREPROCESSING_TIME_FIELD: transform,
+        PRIMARY_CHARGED_TIME_FIELD: end_to_end,
+        "timing_scope": expected_timing_scope,
+        "backend_timed_region_scope": backend_timed_region_scope,
+        "finalization_actions": finalization_actions,
+        "finalization_elapsed_ns": finalization_elapsed,
+        "backend_timed_region_ns": backend_timed_region,
         "peak_allocated_bytes": integer(
             record.get("peak_allocated_bytes"),
             f"{context}: peak allocated bytes",
@@ -3591,6 +3869,12 @@ def compact_checkpoint_item(item: dict[str, Any]) -> dict[str, Any]:
         "execution_policy_digest_scope": record.get(
             "execution_policy_digest_scope"
         ),
+        "approximation_publication_mode": record.get(
+            "approximation_publication_mode"
+        ),
+        "approximation_deletion_authority": record.get(
+            "approximation_deletion_authority"
+        ),
         "verification_mode": record.get("verification_mode"),
         "verified_each_gate": record.get("verified_each_gate"),
         "verified_gate_count": record.get("verified_gate_count"),
@@ -3688,6 +3972,8 @@ def validate_checkpoint_projection(item: dict[str, Any]) -> None:
             "execution_policy_digest",
             "execution_policy_digest_algorithm",
             "execution_policy_digest_scope",
+            "approximation_publication_mode",
+            "approximation_deletion_authority",
             "verification_mode",
             "verified_each_gate",
             "verified_gate_count",
@@ -5438,7 +5724,9 @@ def recover_interrupted_campaign(
 def execution_policy_inventory(
     items: Iterable[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    inventory: set[tuple[str, str, int, str]] = set()
+    inventory: set[
+        tuple[str, str, int, str, str, str | None, str | None]
+    ] = set()
     for item in items:
         variant = item.get("variant")
         role = item.get("role")
@@ -5451,23 +5739,75 @@ def execution_policy_inventory(
         )
         block_bits = record.get("block_bits")
         digest = record.get("execution_policy_digest")
+        scope = record.get("execution_policy_digest_scope")
+        publication = record.get("approximation_publication_mode")
+        deletion_authority = record.get(
+            "approximation_deletion_authority"
+        )
         require(
             isinstance(block_bits, int)
             and not isinstance(block_bits, bool)
             and block_bits >= 0
             and isinstance(digest, str)
-            and SHA256_RE.fullmatch(digest) is not None,
+            and SHA256_RE.fullmatch(digest) is not None
+            and scope
+            in {
+                EXECUTION_POLICY_DIGEST_SCOPE_V1,
+                EXECUTION_POLICY_DIGEST_SCOPE_V2,
+            }
+            and (
+                (
+                    scope == EXECUTION_POLICY_DIGEST_SCOPE_V2
+                    and publication == APPROXIMATION_PUBLICATION_COMMIT
+                    and deletion_authority
+                    in {
+                        APPROXIMATION_DELETION_AUTHORITY_COMMIT,
+                        "none_exact_contract",
+                    }
+                )
+                or (
+                    scope == EXECUTION_POLICY_DIGEST_SCOPE_V1
+                    and publication is None
+                    and deletion_authority is None
+                )
+            ),
             "execution policy inventory record is invalid",
         )
-        inventory.add((variant, role, block_bits, digest))
+        inventory.add(
+            (
+                variant,
+                role,
+                block_bits,
+                digest,
+                scope,
+                publication,
+                deletion_authority,
+            )
+        )
     return [
         {
             "variant": variant,
             "role": role,
             "block_bits": block_bits,
             "execution_policy_digest": digest,
+            "execution_policy_digest_scope": scope,
+            "approximation_publication_mode": publication,
+            "approximation_deletion_authority": deletion_authority,
         }
-        for variant, role, block_bits, digest in sorted(inventory)
+        for (
+            variant,
+            role,
+            block_bits,
+            digest,
+            scope,
+            publication,
+            deletion_authority,
+        ) in sorted(
+            inventory,
+            key=lambda value: tuple(
+                "" if item is None else str(item) for item in value
+            ),
+        )
     ]
 
 
@@ -6718,7 +7058,18 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
         and manifest.get("measured_repetitions")
         == axes["measured_repetitions"]
         and manifest.get("repetition_scope")
-        == axes["repetition_scope"],
+        == axes["repetition_scope"]
+        and all(
+            manifest.get(field) == axes[field]
+            for field in (
+                "budgeted_projection_mode",
+                "minimum_avoided_block_gate_uses",
+                "minimum_retained_mass",
+                "approximation_interval",
+                "budgeted_approximation_publication",
+                "primary_charged_time_field",
+            )
+        ),
         "final manifest does not match recomputed campaign evidence",
     )
     if production and config["hardened_evidence"][
@@ -6815,14 +7166,14 @@ def _legacy_main(argv: list[str] | None = None) -> int:
         require(
             arguments.budgeted_projection_mode
             == config["budgeted_projection_mode"],
-            "schema-v3 execution refuses controller drift; "
+            "schema-v4 execution refuses controller drift; "
             "seal the value in the config",
         )
     if arguments.minimum_avoided_block_gate_uses is not None:
         require(
             arguments.minimum_avoided_block_gate_uses
             == config["minimum_avoided_block_gate_uses"],
-            "schema-v3 execution refuses ROI drift; "
+            "schema-v4 execution refuses ROI drift; "
             "seal the value in the config",
         )
     validate_projection_controller(config)
@@ -6927,6 +7278,12 @@ def _legacy_main(argv: list[str] | None = None) -> int:
             "minimum_avoided_block_gate_uses": config[
                 "minimum_avoided_block_gate_uses"
             ],
+            "minimum_retained_mass": axes["minimum_retained_mass"],
+            "approximation_interval": axes["approximation_interval"],
+            "budgeted_approximation_publication":
+                axes["budgeted_approximation_publication"],
+            "primary_charged_time_field":
+                axes["primary_charged_time_field"],
             "negative_result_policy": "preserve_all_points",
         }
         atomic_write_json(arguments.output_dir / "manifest.json", manifest)
@@ -7334,6 +7691,12 @@ def _legacy_main(argv: list[str] | None = None) -> int:
         "minimum_avoided_block_gate_uses": config[
             "minimum_avoided_block_gate_uses"
         ],
+        "minimum_retained_mass": axes["minimum_retained_mass"],
+        "approximation_interval": axes["approximation_interval"],
+        "budgeted_approximation_publication":
+            axes["budgeted_approximation_publication"],
+        "primary_charged_time_field":
+            axes["primary_charged_time_field"],
         "schedule_sha256": schedule_digest,
         "correctness_schedule_sha256": replay_schedule_digest,
         "warmup_iterations": axes["warmup_iterations"],
@@ -7496,14 +7859,14 @@ def main(argv: list[str] | None = None) -> int:
         require(
             arguments.budgeted_projection_mode
             == config["budgeted_projection_mode"],
-            "schema-v3 execution refuses controller drift; "
+            "schema-v4 execution refuses controller drift; "
             "seal the value in the config",
         )
     if arguments.minimum_avoided_block_gate_uses is not None:
         require(
             arguments.minimum_avoided_block_gate_uses
             == config["minimum_avoided_block_gate_uses"],
-            "schema-v3 execution refuses ROI drift; "
+            "schema-v4 execution refuses ROI drift; "
             "seal the value in the config",
         )
     validate_projection_controller(config)
@@ -7618,6 +7981,12 @@ def main(argv: list[str] | None = None) -> int:
                 config["budgeted_projection_mode"],
             "minimum_avoided_block_gate_uses":
                 config["minimum_avoided_block_gate_uses"],
+            "minimum_retained_mass": axes["minimum_retained_mass"],
+            "approximation_interval": axes["approximation_interval"],
+            "budgeted_approximation_publication":
+                axes["budgeted_approximation_publication"],
+            "primary_charged_time_field":
+                axes["primary_charged_time_field"],
             "repetition_scope": config["repetition_scope"],
             "effective_workloads": workloads_list,
             "negative_result_policy": "preserve_all_points",
@@ -7738,7 +8107,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         provenance = {
             "schema_version": ARTIFACT_SCHEMA_VERSION,
-            "record_type": "sparseq_fidelity_provenance_v3",
+            "record_type": "sparseq_fidelity_provenance_v4",
             "experiment": config["experiment"],
             "started_at": utc_now(),
             "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
@@ -8300,6 +8669,12 @@ def main(argv: list[str] | None = None) -> int:
             config["budgeted_projection_mode"],
         "minimum_avoided_block_gate_uses":
             config["minimum_avoided_block_gate_uses"],
+        "minimum_retained_mass": axes["minimum_retained_mass"],
+        "approximation_interval": axes["approximation_interval"],
+        "budgeted_approximation_publication":
+            axes["budgeted_approximation_publication"],
+        "primary_charged_time_field":
+            axes["primary_charged_time_field"],
         "schedule_sha256": schedule_digest,
         "correctness_schedule_sha256": replay_schedule_digest,
         "warmup_iterations": axes["warmup_iterations"],

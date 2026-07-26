@@ -34,6 +34,7 @@ using sparseq::Control;
 using sparseq::CudaBackend;
 using sparseq::CudaBudgetedBlockSparseBackend;
 using sparseq::CudaBudgetedBlockSparseConfig;
+using sparseq::CudaBudgetedPublicationMode;
 using sparseq::CudaBudgetedProjectionMode;
 using sparseq::DenseBackend;
 using sparseq::Gate;
@@ -378,6 +379,36 @@ void TestConfigurationValidation() {
       sparseq::MakeCudaBudgetedPolicyDigest(config);
   CudaBudgetedBlockSparseBackend scoped(config);
   static_cast<void>(scoped);
+
+  const PolicyDigest commit_digest = config.policy_digest;
+  config.publication_mode =
+      CudaBudgetedPublicationMode::kShadowNoDelete;
+  const PolicyDigest shadow_digest =
+      sparseq::MakeCudaBudgetedPolicyDigest(config);
+  Check(commit_digest != shadow_digest,
+        "policy digest separates commit and shadow publication");
+  config.policy_digest = shadow_digest;
+  CudaBudgetedBlockSparseBackend shadow(config);
+  Check(shadow.shadow_ledger() != nullptr,
+        "shadow publication exposes its counterfactual ledger");
+  Check(std::string_view(sparseq::ToString(
+            CudaBudgetedPublicationMode::kCommit)) == "commit" &&
+            std::string_view(sparseq::ToString(
+                CudaBudgetedPublicationMode::kShadowNoDelete)) ==
+                "shadow_no_delete",
+        "publication modes have canonical strings");
+  config.publication_mode =
+      static_cast<CudaBudgetedPublicationMode>(255U);
+  config.policy_digest =
+      sparseq::MakeCudaBudgetedPolicyDigest(config);
+  CheckThrows<std::invalid_argument>(
+      [&config] {
+        CudaBudgetedBlockSparseBackend backend(config);
+        static_cast<void>(backend);
+      },
+      "unknown publication mode is rejected");
+  config.publication_mode =
+      CudaBudgetedPublicationMode::kCommit;
 
   config.projection_opportunities = {
       {0U, 1U, 0U, "fnv1a64-gate-v1:0000000000000001"}};
@@ -879,6 +910,7 @@ void TestExactContractKeepsNonzeroBlocks() {
   config.backend.precision = Precision::kFp64;
   config.backend.block_bits = kBlockBits;
   config.accuracy_contract = AccuracyContractId::kExact;
+  config.enable_approximation_selection_witness = true;
   CudaBudgetedBlockSparseBackend backend(config);
   backend.Initialize(kQubits);
   backend.ImportState(
@@ -889,8 +921,230 @@ void TestExactContractKeepsNonzeroBlocks() {
   Check(backend.ledger().receipts().empty(),
         "exact contract emits no receipt");
   Check(
+      backend.approximation_selection_witness_enabled() &&
+          backend.approximation_selection_witnesses_valid() &&
+          backend.approximation_selection_witnesses().empty() &&
+          backend.approximation_shadow_selection_witnesses().empty() &&
+          backend.pruning_counters().selection_witness_captures == 0U,
+      "exact contract emits no approximation selection witness");
+  Check(
       backend.pruning_counters().approximately_deleted_blocks == 0U,
       "exact contract makes zero deliberate deletions");
+}
+
+void TestShadowExactContractAndFinalizeFence() {
+  CudaBudgetedBlockSparseConfig config;
+  config.backend.precision = Precision::kFp64;
+  config.backend.block_bits = 2U;
+  config.accuracy_contract = AccuracyContractId::kExact;
+  config.publication_mode =
+      CudaBudgetedPublicationMode::kShadowNoDelete;
+
+  CudaBudgetedBlockSparseBackend uninitialized(config);
+  CheckThrows<std::logic_error>(
+      [&uninitialized] { uninitialized.Finalize(); },
+      "shadow completion fence rejects finalization before initialization");
+
+  CudaBudgetedBlockSparseBackend backend(config);
+  backend.Initialize(6U);
+  Check(backend.shadow_ledger() != nullptr &&
+            backend.shadow_ledger()->contract().id ==
+                AccuracyContractId::kExact,
+        "exact shadow mode owns a zero-budget decision ledger");
+  backend.ApplyGate(X(0U));
+  const auto& first_counters = backend.pruning_counters();
+  Check(
+      first_counters.shadow_no_delete_exact_commits == 1U &&
+          first_counters.shadow_projection_attempts == 0U &&
+          first_counters.shadow_admissions == 0U &&
+          first_counters.shadow_publication_vetoes == 0U &&
+          first_counters
+                  .shadow_proposed_approximately_deleted_blocks == 0U &&
+          first_counters.shadow_restore_passes == 0U &&
+          first_counters
+                  .shadow_restore_device_kernel_launches == 0U &&
+          first_counters.shadow_restore_host_scalar_bytes == 0U &&
+          first_counters.shadow_restore_elapsed_ns == 0.0 &&
+          first_counters.projection_points == 0U &&
+          first_counters.device_radix_sorts == 0U &&
+          first_counters.approximately_deleted_blocks == 0U &&
+          first_counters.device_renormalizations == 0U,
+      "exact shadow A2 publishes exactly without approximation work");
+  Check(backend.ledger().receipts().empty() &&
+            backend.ledger().cumulative_debit() == 0.0 &&
+            backend.shadow_ledger()->receipts().empty() &&
+            backend.shadow_ledger()->cumulative_debit() == 0.0,
+        "exact shadow A2 carries no actual or counterfactual debit");
+
+  const double elapsed_before = backend.stats().total_elapsed_ns;
+  backend.Finalize();
+  const sparseq::BackendStats finalized = backend.stats();
+  Check(finalized.finalization_actions == 1U &&
+            finalized.finalization_elapsed_ns >= 0.0 &&
+            finalized.total_elapsed_ns ==
+                elapsed_before + finalized.finalization_elapsed_ns,
+        "Finalize charges one CUDA completion fence to end-to-end time");
+  backend.Finalize();
+  Check(backend.stats().finalization_actions ==
+            finalized.finalization_actions &&
+            backend.stats().finalization_elapsed_ns ==
+                finalized.finalization_elapsed_ns &&
+            backend.stats().total_elapsed_ns ==
+                finalized.total_elapsed_ns,
+        "CUDA completion finalization is idempotent without new gates");
+
+  backend.ApplyGate(X(0U));
+  backend.Finalize();
+  Check(backend.stats().finalization_actions == 2U &&
+            backend.pruning_counters()
+                    .shadow_no_delete_exact_commits == 2U &&
+            backend.ledger().semantic_generation() == 2U &&
+            backend.shadow_ledger()->semantic_generation() == 2U,
+        "a later monomial tail requires one new completion fence");
+}
+
+void TestShadowApproximationDecisionWithoutPublication() {
+  constexpr std::uint32_t kQubits = 8U;
+  constexpr std::uint32_t kBlockBits = 2U;
+  const std::vector<std::complex<double>> initial =
+      TwoBlockFixture(kQubits, kBlockBits, 0.005);
+
+  CudaBudgetedBlockSparseConfig commit_config;
+  commit_config.backend.precision = Precision::kFp64;
+  commit_config.backend.block_bits = kBlockBits;
+  commit_config.accuracy_contract = AccuracyContractId::kF99;
+  commit_config.enable_approximation_selection_witness = true;
+  commit_config.policy_digest =
+      sparseq::MakeCudaBudgetedPolicyDigest(commit_config);
+  CudaBudgetedBlockSparseConfig shadow_config = commit_config;
+  shadow_config.publication_mode =
+      CudaBudgetedPublicationMode::kShadowNoDelete;
+  shadow_config.policy_digest =
+      sparseq::MakeCudaBudgetedPolicyDigest(shadow_config);
+
+  CudaBudgetedBlockSparseBackend committed(commit_config);
+  CudaBudgetedBlockSparseBackend shadow(shadow_config);
+  DenseBackend exact(shadow_config.backend);
+  committed.Initialize(kQubits);
+  shadow.Initialize(kQubits);
+  exact.Initialize(kQubits);
+  committed.ImportState(initial);
+  shadow.ImportState(initial);
+  exact.ImportState(initial);
+  const Gate gate = Z(0U);
+  committed.ApplyGate(gate);
+  shadow.ApplyGate(gate);
+  exact.ApplyGate(gate);
+
+  const std::vector<std::complex<double>> shadow_state =
+      shadow.ExportState();
+  const std::vector<std::complex<double>> exact_state =
+      exact.ExportState();
+  Check(shadow_state == exact_state &&
+            RelativeL2(shadow_state, exact_state) == 0.0,
+        "shadow mode publishes the exact gate result bit-for-bit");
+  Check(shadow.active_block_count() == 2U &&
+            committed.active_block_count() == 1U,
+        "shadow retains the nonzero block that commit mode deletes");
+  Check(shadow.ledger().receipts().empty() &&
+            shadow.ledger().cumulative_debit() == 0.0 &&
+            shadow.ledger().semantic_generation() == 1U,
+        "primary shadow ledger describes the exact published state");
+  const sparseq::AccuracyLedger* decision = shadow.shadow_ledger();
+  Check(decision != nullptr && decision->receipts().size() == 1U &&
+            decision->cumulative_debit() > 0.0 &&
+            decision->semantic_generation() == 1U,
+        "shadow decision ledger commits the counterfactual debit");
+
+  const auto& counters = shadow.pruning_counters();
+  Check(
+      counters.shadow_projection_attempts == 1U &&
+          counters.shadow_admissions == 1U &&
+          counters.shadow_publication_vetoes == 1U &&
+          counters.shadow_proposed_approximately_deleted_blocks == 1U &&
+          counters.shadow_no_delete_exact_commits == 1U &&
+          counters.shadow_restore_passes == 1U &&
+          counters.shadow_restore_device_kernel_launches == 2U &&
+          counters.shadow_restore_host_scalar_bytes > 0U &&
+          counters.shadow_restore_elapsed_ns >= 0.0,
+      "shadow telemetry separates proposal, admission, and publication veto");
+  Check(
+      counters.mass_measurements == 1U &&
+          counters.device_radix_sorts == 1U &&
+          counters.approximation_commits == 0U &&
+          counters.exact_commits == 1U &&
+          counters.approximately_deleted_blocks == 0U &&
+          counters.device_renormalizations == 0U &&
+          shadow.stats().representation_conversions == 0U,
+      "shadow executes decision work but no lossy publication work");
+
+  Check(committed.ledger().receipts().size() == 1U &&
+            committed.pruning_counters()
+                    .approximately_deleted_blocks == 1U &&
+            committed.pruning_counters().device_renormalizations == 1U,
+        "paired commit mode publishes the selected approximation");
+  const auto& committed_witnesses =
+      committed.approximation_selection_witnesses();
+  const auto& shadow_witnesses =
+      shadow.approximation_shadow_selection_witnesses();
+  Check(
+      committed.approximation_selection_witnesses_valid() &&
+          shadow.approximation_selection_witnesses_valid() &&
+          committed_witnesses.size() == 1U &&
+          committed.approximation_shadow_selection_witnesses().empty() &&
+          shadow.approximation_selection_witnesses().empty() &&
+          shadow_witnesses.size() == 1U,
+      "commit and shadow route one witness to their respective receipt "
+      "authority");
+  if (!committed_witnesses.empty() &&
+      !shadow_witnesses.empty()) {
+    const sparseq::ApproximationSelectionWitness& actual =
+        committed_witnesses.front();
+    const sparseq::ApproximationSelectionWitness& counterfactual =
+        shadow_witnesses.front();
+    Check(
+        actual.approximately_deleted_logical_block_count == 1U &&
+            counterfactual
+                    .approximately_deleted_logical_block_count == 1U &&
+            actual.selection_digest ==
+                counterfactual.selection_digest,
+        "paired commit and shadow runs witness the same first selected "
+        "logical block IDs");
+    Check(
+        actual.policy_digest != counterfactual.policy_digest &&
+            actual.receipt_selection_binding_digest !=
+                counterfactual.receipt_selection_binding_digest,
+        "receipt-selection binding includes publication-specific policy "
+        "identity");
+  }
+  Check(
+      committed.pruning_counters().selection_witness_captures == 1U &&
+          shadow.pruning_counters().selection_witness_captures == 1U &&
+          committed.pruning_counters()
+                  .selection_witness_device_to_host_bytes > 0U &&
+          shadow.pruning_counters()
+                  .selection_witness_device_to_host_bytes > 0U &&
+          committed.pruning_counters()
+                  .selection_witness_elapsed_ns >= 0.0 &&
+          shadow.pruning_counters()
+                  .selection_witness_elapsed_ns >= 0.0,
+      "correctness-only selection capture accounts its D2H and hashing "
+      "overhead");
+  if (decision != nullptr && !decision->receipts().empty() &&
+      !committed.ledger().receipts().empty()) {
+    const sparseq::ProjectionDebit& actual =
+        committed.ledger().receipts().front().debit;
+    const sparseq::ProjectionDebit& counterfactual =
+        decision->receipts().front().debit;
+    Check(
+        actual.candidate_pre_norm2_lower ==
+                counterfactual.candidate_pre_norm2_lower &&
+            actual.removed_norm2_upper ==
+                counterfactual.removed_norm2_upper &&
+            actual.trace_distance_debit_upper ==
+                counterfactual.trace_distance_debit_upper,
+        "paired commit and shadow runs make the same first mass selection");
+  }
 }
 
 void TestSupportOnlyAblationAndDirectPublication() {
@@ -1201,6 +1455,7 @@ void TestDeterministicEqualMassTie() {
   config.backend.precision = Precision::kFp64;
   config.backend.block_bits = kBlockBits;
   config.accuracy_contract = AccuracyContractId::kF99;
+  config.enable_approximation_selection_witness = true;
   config.policy_digest =
       sparseq::MakeCudaBudgetedPolicyDigest(config);
   CudaBudgetedBlockSparseBackend first(config);
@@ -1222,6 +1477,48 @@ void TestDeterministicEqualMassTie() {
   Check(first_state[2U * kBlockSize] !=
             std::complex<double>{0.0, 0.0},
         "stable tie retains the higher logical block ID at the cap");
+  Check(
+      first.approximation_selection_witnesses_valid() &&
+          second.approximation_selection_witnesses_valid() &&
+          first.approximation_selection_witnesses().size() == 1U &&
+          second.approximation_selection_witnesses().size() == 1U &&
+          first.approximation_selection_witnesses()
+                  .front()
+                  .selection_digest ==
+              second.approximation_selection_witnesses()
+                  .front()
+                  .selection_digest,
+      "equal-mass selection witness is deterministic across replays");
+
+  std::vector<std::complex<double>> shifted_state(
+      std::size_t{1} << kQubits, {0.0, 0.0});
+  shifted_state[0] = {std::sqrt(0.988), 0.0};
+  shifted_state[2U * kBlockSize] = {std::sqrt(0.006), 0.0};
+  shifted_state[3U * kBlockSize] = {std::sqrt(0.006), 0.0};
+  CudaBudgetedBlockSparseBackend shifted(config);
+  shifted.Initialize(kQubits);
+  shifted.ImportState(shifted_state);
+  shifted.ApplyGate(Z(0U));
+  Check(
+      shifted.approximation_selection_witnesses_valid() &&
+          shifted.approximation_selection_witnesses().size() == 1U &&
+          shifted.approximation_selection_witnesses()
+                  .front()
+                  .approximately_deleted_logical_block_count == 1U &&
+          shifted.approximation_selection_witnesses()
+                  .front()
+                  .selection_digest !=
+              first.approximation_selection_witnesses()
+                  .front()
+                  .selection_digest &&
+          shifted.approximation_selection_witnesses()
+                  .front()
+                  .receipt_selection_binding_digest !=
+              first.approximation_selection_witnesses()
+                  .front()
+                  .receipt_selection_binding_digest,
+      "equal deletion counts with different logical block IDs produce "
+      "different selection and binding digests");
 }
 
 void TestIntervalAndRetainedMassCap() {
@@ -1346,6 +1643,53 @@ void TestMassEpochRoiController() {
           admitted.pruning_counters()
                   .logical_publication_spare_bytes_retired > 0U,
       "scoped mode retires projection workspace and oversized spares");
+
+  CudaBudgetedBlockSparseConfig shadow_config = make_config(0U);
+  shadow_config.publication_mode =
+      CudaBudgetedPublicationMode::kShadowNoDelete;
+  shadow_config.policy_digest =
+      sparseq::MakeCudaBudgetedPolicyDigest(shadow_config);
+  CudaBudgetedBlockSparseBackend shadow(shadow_config);
+  DenseBackend shadow_exact(shadow_config.backend);
+  shadow.Initialize(kQubits);
+  shadow_exact.Initialize(kQubits);
+  shadow.ImportState(initial);
+  shadow_exact.ImportState(initial);
+  for (const Gate& gate : gates) {
+    shadow.ApplyGate(gate);
+    shadow_exact.ApplyGate(gate);
+  }
+  Check(
+      RelativeL2(shadow.ExportState(), shadow_exact.ExportState()) <=
+              1.0e-12 &&
+          shadow.ledger().receipts().empty() &&
+          shadow.ledger().cumulative_debit() == 0.0 &&
+          shadow.pruning_counters()
+                  .approximately_deleted_blocks == 0U &&
+          shadow.pruning_counters().device_renormalizations == 0U,
+      "shadow mass-epoch controller leaves the published trajectory exact");
+  Check(
+      shadow.shadow_ledger() != nullptr &&
+          shadow.shadow_ledger()->receipts().size() == 1U &&
+          shadow.shadow_ledger()->cumulative_debit() > 0.0 &&
+          shadow.pruning_counters().roi_evaluations == 1U &&
+          shadow.pruning_counters().roi_admissions == 1U &&
+          shadow.pruning_counters().shadow_projection_attempts == 1U &&
+          shadow.pruning_counters().shadow_admissions == 1U &&
+          shadow.pruning_counters().shadow_publication_vetoes == 1U &&
+          shadow.pruning_counters().shadow_restore_passes == 1U &&
+          shadow.pruning_counters()
+                  .shadow_restore_device_kernel_launches == 2U &&
+          shadow.pruning_counters()
+                  .shadow_restore_host_scalar_bytes > 0U &&
+          shadow.pruning_counters().shadow_restore_elapsed_ns >= 0.0 &&
+          shadow.pruning_counters()
+                  .shadow_proposed_approximately_deleted_blocks == 1U &&
+          shadow.pruning_counters()
+                  .shadow_no_delete_exact_commits ==
+              static_cast<std::uint64_t>(gates.size()),
+      "shadow mass-epoch mode executes ROI and ledger admission before its "
+      "publication veto");
 
   sparseq::Circuit zero_horizon_circuit;
   zero_horizon_circuit.num_qubits = kQubits;
@@ -1599,6 +1943,43 @@ void TestAllocationFailureRollback() {
                   .signed_monomial_fast_path_gates == 0U,
       "signed-monomial allocation failure rolls back state, ledger, and "
       "telemetry");
+
+  CudaBudgetedBlockSparseBackend enqueued_failure(config);
+  enqueued_failure.Initialize(8U);
+  // H(7) allocates five candidate-index buffers, launches candidate-ID
+  // generation, then requests CUB scratch. Failing that sixth allocation
+  // exercises a failed ApplyGate with earlier default-stream work pending.
+  CudaBudgetedBlockSparseBackend::
+      SetAllocationFailureCountdownForTesting(5);
+  CheckThrows<std::bad_alloc>(
+      [&enqueued_failure] {
+        enqueued_failure.ApplyGate(H(7U));
+      },
+      "post-enqueue allocation failure propagates");
+  CudaBudgetedBlockSparseBackend::
+      SetAllocationFailureCountdownForTesting(-1);
+  Check(
+      enqueued_failure.stats().gates_applied == 0U &&
+          enqueued_failure.stats().finalization_actions == 0U,
+      "post-enqueue failure does not publish a successful gate");
+  enqueued_failure.Finalize();
+  const sparseq::BackendStats failed_finalized =
+      enqueued_failure.stats();
+  Check(
+      failed_finalized.gates_applied == 0U &&
+          failed_finalized.finalization_actions == 1U &&
+          failed_finalized.finalization_elapsed_ns >= 0.0,
+      "Finalize fences attempted CUDA work even when gate publication "
+      "failed");
+  enqueued_failure.Finalize();
+  Check(
+      enqueued_failure.stats().finalization_actions ==
+              failed_finalized.finalization_actions &&
+          enqueued_failure.stats().finalization_elapsed_ns ==
+              failed_finalized.finalization_elapsed_ns &&
+          enqueued_failure.stats().total_elapsed_ns ==
+              failed_finalized.total_elapsed_ns,
+      "failed-attempt completion fence remains idempotent");
 }
 
 void TestSteadyStateMemoryPool() {
@@ -1927,6 +2308,8 @@ int main(int argc, char** argv) {
 #endif
     TestEveryAccuracyTier();
     TestExactContractKeepsNonzeroBlocks();
+    TestShadowExactContractAndFinalizeFence();
+    TestShadowApproximationDecisionWithoutPublication();
     TestSupportOnlyAblationAndDirectPublication();
     TestSupportOnlySignedZeroSubnormalAndNonfinite();
     TestSupportOnlyStructuralZeroWitnessVeto();

@@ -101,6 +101,26 @@ static_assert(std::numeric_limits<double>::is_iec559,
 
 }  // namespace
 
+double NormalizeMeasuredSquaredFidelity(double value) {
+  if (!std::isfinite(value)) {
+    throw std::domain_error(
+        "measured squared fidelity must be finite");
+  }
+  if (value < -kMeasuredSquaredFidelityBoundarySlack ||
+      value > 1.0 + kMeasuredSquaredFidelityBoundarySlack) {
+    throw std::domain_error(
+        "measured squared fidelity exceeds the registered finite "
+        "roundoff envelope around [0, 1]");
+  }
+  if (value <= 0.0) {
+    return 0.0;
+  }
+  if (value >= 1.0) {
+    return 1.0;
+  }
+  return value;
+}
+
 AccuracyContract MakeAccuracyContract(AccuracyContractId id) {
   switch (id) {
     case AccuracyContractId::kExact:

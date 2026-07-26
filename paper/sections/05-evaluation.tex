@@ -31,30 +31,28 @@ budgeted keys.  A second exact schedule spans three families at
 q18/20/22/24/26 (90 warm-up, 300 timed, 30 replay tasks).  Both use one
 seed/block and unlocked clocks; only C8 is production-qualified.
 
-The implemented, unexecuted C9 contract disables verification/state export
-while timing.  A separate \(q\le24\) trial replays every gate against CPU
-dense, independently compares final states, and reports timer-external
-normalized Born-distribution total variation, maximum single-qubit
-\(Z\)-expectation error, and Hamming-weight expectation error---not empirical
-samples.
+C9 disables verification/export while timing; a separate \(q\le24\)
+CPU-dense replay checks every gate and final state.  Timer-external metrics
+are normalized Born TV, maximum single-qubit \(Z\) error, and Hamming-weight
+error---not empirical samples.
 
-\paragraph{Benchmark taxonomy.}
+\paragraph{Preregistered benchmark taxonomy.}
 Preregistered gate-mix/lifetime hypotheses are fixed-Hamming RBS (favorable),
 heavy-tail \(R_x\) preparation plus monomials (mass-concentrated), ring QAOA
-(transitional), and seeded QFT (adverse).  The scheme-isolated campaign
-crosses all five contracts and reports realized \(\rho_b,\rho_o\) and their
-lifetimes separately from timer-external one-step exact-reference
+(transitional), and seeded QFT (adverse).  Pending A0--A4 trials will report
+realized \(\rho_b,\rho_o\) lifetimes separately from timer-external
 \(K_F^{(b)},\kappa_F^{(b)}\) headroom and its AUC.  It also reports charged
 time/current/peak memory; measured traces may reclassify labels.  The
 reference AUC is never relabeled as one accumulated approximate trajectory.
 
 \paragraph{Baselines and exclusions.}
-CPU/custom CUDA provide correctness; timing uses custom CUDA only for the
-legacy sweep and cuStateVec thereafter.  Executed variants include exact,
-three retained-mass policies, support-only on/off, and dense fallback.
-qblaze/Q-GPU lack a frozen common build~\cite{qblaze2025,qgpu2022};
-BASS, GPU amplitude top-$k$, and codecs remain
-unimplemented~\cite{bass2026,aalc2018}, so none receives an estimated result.
+CPU/custom CUDA/cuStateVec are executed.  qblaze/Q-GPU are
+unfrozen~\cite{qblaze2025,qgpu2022}; qblaze/qstvec require commit-pinned common
+circuit/timer runs or explicit reproducible exclusion~\cite{qstvec2026}.
+BASS/top-$k$/codecs are unimplemented~\cite{bass2026,aalc2018}; no estimates.
+Differentiation requires prefix-safe receipts, same-substrate A0--A4
+isolation, charged conversion/fallback, and a density-by-next-gate frontier;
+no published speedup is borrowed.
 
 \subsection{RQ1: numerical and structural correctness}
 
@@ -145,7 +143,8 @@ isolated sparse path is
 by \CExactOneSixtyFourthCurrentReduction\%/\CExactOneSixtyFourthPeakReduction\%.
 At full density it falls to \CExactFullSpeedup\(\times\), and peak capacity
 is 100.3060\% above dense.  The diagonal fast path wins at every density;
-representation and publication overhead cause the end-to-end reversal.
+representation and publication overhead cause the charged gate-path
+reversal.
 
 \begin{table}[t]
   \centering
@@ -197,7 +196,7 @@ time and peak memory cross separately.  This establishes a
 density-conditioned opportunity, not a planner-on system result or universal
 threshold: planner-on and multi-gate/block calibration remain open.
 
-\subsection{RQ3: end-to-end utility}
+\subsection{RQ3: workload-level charged utility}
 
 \noindent\textbf{Question.} How do speed, memory, and achieved accuracy move
 together from favorable through transitional to adverse circuits?
@@ -229,13 +228,11 @@ accuracy benefit.  Heavy-tail can exceed dense peak through selection
 workspace; QFT/QAOA/random make bookkeeping slower than cuStateVec.
 
 No exploratory trace-v1/v6 point is promoted to the requested frontier.
-Pending C9 will cross all five contracts within each
-circuit--seed--thermal block, record per-gate budget spend, and apply the
-timer/evidence split above.  Config labels remain hypotheses until measured
-sparsity lifetime confirms or reclassifies them.
-C9 is a \emph{one-scheme tier frontier}.  A later scheme-isolated frontier
-holds circuit, contract, and denominator fixed across amplitude/subtile,
-regular-core/residual, and basis paths; no cross-scheme ranking is yet claimed.
+Pending C9 crosses five contracts per circuit--seed--thermal block and records
+per-gate budget spend; labels remain hypotheses until lifetime traces confirm
+them.  It is one scheme, while later amplitude/subtile, residual, and basis
+rows hold circuit, contract, and denominator fixed; no cross-scheme ranking
+is yet claimed.
 
 \noindent\textbf{Answer.} Exact production isolation shows a favorable
 opportunity and a full-density loss.  A planner-on accuracy--performance
@@ -294,8 +291,8 @@ fallback but does not validate held-out dispatch.
 
 \begin{table}[t]
   \centering
-  \caption{Same-binary mass-epoch versus scoped fixed-interval geometric
-  means over four fidelity tiers.  Above one favors mass-epoch.}
+  \caption{Legacy policy comparison, not A1--A2 isolation: mass-epoch versus
+  fixed-interval geometric means; above one favors mass-epoch.}
   \label{tab:controller-ab}
   \begin{tabular}{lrr}
     \toprule
@@ -325,7 +322,7 @@ two-repeat decision remains \code{\ControllerPromotionDecision}.
 
 The analytic result in Table~\ref{tab:controller-ab} is not learned selection.
 Qualified replay must report predictor overhead, disjoint oracle regret, OOD
-fallback, target violations, and adverse end-to-end overhead.
+fallback, target violations, and adverse charged-path overhead.
 
 \noindent\textbf{Answer.} State-preserving fallback and fail-closed OOD/import
 behavior are implemented and tested, and the exploratory controller avoids

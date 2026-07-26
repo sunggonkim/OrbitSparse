@@ -44,6 +44,12 @@ EXPECTED_VARIANTS = {
     "f95_sparse",
     "f90_sparse",
 }
+BUDGETED_VARIANTS = {
+    "f9999_sparse",
+    "f99_sparse",
+    "f95_sparse",
+    "f90_sparse",
+}
 EXPECTED_TIMED_RECORDS = 72
 EXPECTED_CORRECTNESS_RECORDS = 36
 EXPECTED_PAIRED_CELLS = 12
@@ -61,16 +67,18 @@ LEGACY_SUMMARY_CANONICAL_SHA256 = (
 LEGACY_RAW_AGGREGATE_SHA256 = (
     "591f8f42ac8a20eeea6c422eb6e982fddf8ceda7bb055b03128bccaea4c876e7"
 )
-STRICT_V3_RECORD_TYPE = "sparseq_fidelity_frontier_summary_v3"
-STRICT_V3_SUMMARY_POLICY = "sparseq-fidelity-frontier-summary-v3"
-STRICT_V3_REPETITION_SCOPE = "per_seed_thermal_block"
-STRICT_V3_SMOKE_AXES = {
+STRICT_V4_RECORD_TYPE = "sparseq_fidelity_frontier_summary_v4"
+STRICT_V4_SUMMARY_POLICY = (
+    "sparseq-fidelity-frontier-summary-v4-charged-time"
+)
+STRICT_V4_REPETITION_SCOPE = "per_seed_thermal_block"
+STRICT_V4_SMOKE_AXES = {
     "instance_seeds": 1,
     "thermal_blocks": 1,
     "warmup_iterations": 1,
     "measured_repetitions": 1,
 }
-STRICT_V3_PRODUCTION_AXES = {
+STRICT_V4_PRODUCTION_AXES = {
     "instance_seeds": 5,
     "thermal_blocks": 5,
     "warmup_iterations": 10,
@@ -103,34 +111,42 @@ def load_object(path: Path, label: str) -> dict[str, Any]:
     return value
 
 
-def _strict_v3(summary: dict[str, Any]) -> bool:
+def _strict_v4(summary: dict[str, Any]) -> bool:
     return (
-        summary.get("schema_version") == 3
-        or summary.get("record_type") == STRICT_V3_RECORD_TYPE
+        summary.get("schema_version") == 4
+        or summary.get("record_type") == STRICT_V4_RECORD_TYPE
     )
 
 
-def _strict_v3_workloads(
+def _require_legacy_v1(summary: dict[str, Any]) -> None:
+    require(
+        summary.get("schema_version") == 1,
+        "only immutable schema-v1 legacy or sealed schema-v4 summaries "
+        "are supported",
+    )
+
+
+def _strict_v4_workloads(
     summary: dict[str, Any],
 ) -> list[dict[str, Any]]:
     workloads = summary.get("effective_workloads")
     require(
         isinstance(workloads, list) and workloads,
-        "schema-v3 effective workloads are missing",
+        "schema-v4 effective workloads are missing",
     )
     identifiers: list[str] = []
     checked: list[dict[str, Any]] = []
     for workload in workloads:
         require(
             isinstance(workload, dict),
-            "schema-v3 effective workload is invalid",
+            "schema-v4 effective workload is invalid",
         )
         identifier = workload.get("id")
         require(
             isinstance(identifier, str)
             and identifier in WORKLOAD_MACROS
             and identifier not in identifiers,
-            "schema-v3 workload identity is unsupported or duplicated",
+            "schema-v4 workload identity is unsupported or duplicated",
         )
         for field in ("qubits", "depth", "active_qubits", "epochs"):
             value = workload.get(field)
@@ -149,7 +165,7 @@ def _strict_v3_workloads(
     return checked
 
 
-def _strict_v3_suite(
+def _strict_v4_suite(
     workloads: list[dict[str, Any]], *, production: bool
 ) -> str:
     by_id = {str(workload["id"]): workload for workload in workloads}
@@ -174,7 +190,7 @@ def _strict_v3_suite(
                 by_id["heavy_tail_monomial"].get(key) == value
                 for key, value in expected.items()
             ),
-            "schema-v3 heavy-tail workload geometry differs",
+            "schema-v4 heavy-tail workload geometry differs",
         )
         return "heavy_tail"
     if set(by_id) == {"fixed_hamming", "qaoa_ring", "qft"}:
@@ -227,13 +243,13 @@ def _strict_v3_suite(
                     for key, value in geometry.items())
                 for identifier, geometry in expected.items()
             ),
-            "schema-v3 natural workload geometry differs",
+            "schema-v4 natural workload geometry differs",
         )
         return "natural"
-    raise ValueError("schema-v3 workload suite is not a sealed C9 suite")
+    raise ValueError("schema-v4 workload suite is not a sealed C9 suite")
 
 
-def _strict_v3_axes(summary: dict[str, Any]) -> dict[str, Any]:
+def _strict_v4_axes(summary: dict[str, Any]) -> dict[str, Any]:
     axes: dict[str, Any] = {}
     for field in ("instance_seeds", "thermal_blocks"):
         values = summary.get(field)
@@ -245,7 +261,7 @@ def _strict_v3_axes(summary: dict[str, Any]) -> dict[str, Any]:
                 for value in values
             )
             and len(values) == len(set(values)),
-            f"schema-v3 {field} is invalid",
+            f"schema-v4 {field} is invalid",
         )
         axes[field] = values
     for field in ("warmup_iterations", "measured_repetitions"):
@@ -254,27 +270,27 @@ def _strict_v3_axes(summary: dict[str, Any]) -> dict[str, Any]:
             isinstance(value, int)
             and not isinstance(value, bool)
             and value >= 1,
-            f"schema-v3 {field} is invalid",
+            f"schema-v4 {field} is invalid",
         )
         axes[field] = value
     require(
-        summary.get("repetition_scope") == STRICT_V3_REPETITION_SCOPE,
-        "schema-v3 repetition scope differs",
+        summary.get("repetition_scope") == STRICT_V4_REPETITION_SCOPE,
+        "schema-v4 repetition scope differs",
     )
     return axes
 
 
-def _strict_v3_group_index(
+def _strict_v4_group_index(
     summary: dict[str, Any],
     workloads: list[dict[str, Any]],
 ) -> dict[tuple[str, str], dict[str, Any]]:
     groups = summary.get("groups")
-    require(isinstance(groups, list), "schema-v3 groups are missing")
+    require(isinstance(groups, list), "schema-v4 groups are missing")
     indexed: dict[tuple[str, str], dict[str, Any]] = {}
     for group in groups:
-        require(isinstance(group, dict), "schema-v3 group is invalid")
+        require(isinstance(group, dict), "schema-v4 group is invalid")
         key = (str(group.get("workload")), str(group.get("variant")))
-        require(key not in indexed, "schema-v3 group is duplicated")
+        require(key not in indexed, "schema-v4 group is duplicated")
         indexed[key] = group
     expected = {
         (str(workload["id"]), variant)
@@ -283,19 +299,19 @@ def _strict_v3_group_index(
     }
     require(
         set(indexed) == expected,
-        "schema-v3 workload/variant crossing differs",
+        "schema-v4 workload/variant crossing differs",
     )
     return indexed
 
 
-def _strict_v3_promotion_state(
+def _strict_v4_promotion_state(
     summary: dict[str, Any],
 ) -> tuple[bool, bool]:
     production = summary.get("production")
     eligible = summary.get("paper_promotion_eligible")
     require(
         type(production) is bool and type(eligible) is bool,
-        "schema-v3 production or promotion state is invalid",
+        "schema-v4 production or promotion state is invalid",
     )
     hardware = summary.get("hardware_qualification")
     source = summary.get("source_cleanliness")
@@ -306,7 +322,7 @@ def _strict_v3_promotion_state(
         and isinstance(promotion, dict)
         and promotion.get("paper_promotion_eligible") is eligible
         and summary.get("promotion_reasons") == promotion.get("reasons"),
-        "schema-v3 qualification/source/promotion binding differs",
+        "schema-v4 qualification/source/promotion binding differs",
     )
     reasons = promotion.get("reasons")
     checks = promotion.get("checks")
@@ -315,7 +331,7 @@ def _strict_v3_promotion_state(
         and all(isinstance(value, str) for value in reasons)
         and isinstance(checks, dict)
         and all(type(value) is bool for value in checks.values()),
-        "schema-v3 promotion evidence is invalid",
+        "schema-v4 promotion evidence is invalid",
     )
     if eligible:
         require(
@@ -327,22 +343,22 @@ def _strict_v3_promotion_state(
             and not reasons
             and checks
             and all(checks.values()),
-            "paper-promoted schema-v3 evidence is not fully qualified",
+            "paper-promoted schema-v4 evidence is not fully qualified",
         )
     else:
         require(
             reasons,
-            "non-promoted schema-v3 evidence lacks explicit hold reasons",
+            "non-promoted schema-v4 evidence lacks explicit hold reasons",
         )
     if not production:
         require(
             eligible is False and "production_mode" in reasons,
-            "schema-v3 smoke was relabeled paper-promotion eligible",
+            "schema-v4 smoke was relabeled paper-promotion eligible",
         )
     return production, eligible
 
 
-def _validate_strict_v3_summary(
+def _validate_strict_v4_summary(
     summary: dict[str, Any],
 ) -> tuple[
     list[dict[str, Any]],
@@ -350,23 +366,71 @@ def _validate_strict_v3_summary(
     str,
 ]:
     require(
-        summary.get("schema_version") == 3
-        and summary.get("record_type") == STRICT_V3_RECORD_TYPE
-        and summary.get("summary_policy") == STRICT_V3_SUMMARY_POLICY
+        summary.get("schema_version") == 4
+        and summary.get("record_type") == STRICT_V4_RECORD_TYPE
+        and summary.get("summary_policy") == STRICT_V4_SUMMARY_POLICY
         and summary.get("experiment") == "jetson-fidelity-frontier"
         and summary.get("status") == "PASS",
-        "fidelity summary is not a validated passing schema-v3 result",
+        "fidelity summary is not a validated passing schema-v4 result",
+    )
+    timing_authority = summary.get("timing_charge_authority")
+    require(
+        isinstance(timing_authority, dict)
+        and timing_authority.get("primary_time_field")
+        == summarizer.runner.PRIMARY_CHARGED_TIME_FIELD
+        and timing_authority.get("execution_time_field")
+        == summarizer.runner.EXECUTION_TIME_FIELD
+        and timing_authority.get("preprocessing_time_field")
+        == summarizer.runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD
+        and timing_authority.get(
+            "speedup_uses_primary_charged_time"
+        )
+        is True
+        and timing_authority.get(
+            "preprocessing_is_never_amortized_or_excluded"
+        )
+        is True
+        and timing_authority.get("primary_charged_time_boundary")
+        == summarizer.runner.PRIMARY_CHARGED_TIME_BOUNDARY
+        and timing_authority.get("primary_charged_time_excludes")
+        == list(summarizer.runner.PRIMARY_CHARGED_TIME_EXCLUSIONS)
+        and timing_authority.get("timed_execution_scope")
+        == summarizer.runner.TIMED_EXECUTION_TIMING_SCOPE
+        and timing_authority.get("correctness_execution_scope")
+        == summarizer.runner.CORRECTNESS_EXECUTION_TIMING_SCOPE
+        and timing_authority.get("backend_timed_region_scope")
+        == summarizer.runner.BACKEND_TIMED_REGION_SCOPE
+        and timing_authority.get("budgeted_finalization_requirement")
+        == (
+            "one_explicit_queued_tail_completion_fence_per_nonempty_"
+            "invocation"
+        ),
+        "schema-v4 charged-time authority is absent or invalid",
+    )
+    require(
+        summary.get("budgeted_approximation_publication")
+        == {
+            variant: summarizer.runner.APPROXIMATION_PUBLICATION_COMMIT
+            for variant in sorted(BUDGETED_VARIANTS)
+        }
+        and isinstance(summary.get("minimum_retained_mass"), (int, float))
+        and not isinstance(summary.get("minimum_retained_mass"), bool)
+        and isinstance(summary.get("approximation_interval"), int)
+        and not isinstance(summary.get("approximation_interval"), bool)
+        and summary["approximation_interval"] > 0,
+        "schema-v4 approximation publication policy is absent or invalid",
     )
     verification = summary.get("sealed_run_verification")
     bindings = summary.get("sealed_evidence_bindings")
     require(
         isinstance(verification, dict)
         and verification.get("status") == "PASS"
-        and verification.get("schema_version") == 3
+        and verification.get("schema_version")
+        == summarizer.runner.ARTIFACT_SCHEMA_VERSION
         and isinstance(bindings, dict)
         and bindings.get("binding_policy")
         == "raw_inventory_plus_runner_fail_closed_verifier_v1",
-        "schema-v3 verifier or evidence binding is absent",
+        "schema-v4 verifier or evidence binding is absent",
     )
     aggregate = summary.get("raw_hash_aggregate_sha256")
     binding_inventory = bindings.get("raw_inventory")
@@ -377,17 +441,17 @@ def _validate_strict_v3_summary(
         and verification.get("raw_inventory_aggregate_sha256") == aggregate
         and isinstance(binding_inventory, dict)
         and binding_inventory.get("aggregate_sha256") == aggregate,
-        "schema-v3 raw inventory binding differs",
+        "schema-v4 raw inventory binding differs",
     )
-    workloads = _strict_v3_workloads(summary)
-    axes = _strict_v3_axes(summary)
-    indexed = _strict_v3_group_index(summary, workloads)
-    production, eligible = _strict_v3_promotion_state(summary)
-    suite = _strict_v3_suite(workloads, production=production)
+    workloads = _strict_v4_workloads(summary)
+    axes = _strict_v4_axes(summary)
+    indexed = _strict_v4_group_index(summary, workloads)
+    production, eligible = _strict_v4_promotion_state(summary)
+    suite = _strict_v4_suite(workloads, production=production)
     expected_axes = (
-        STRICT_V3_PRODUCTION_AXES
+        STRICT_V4_PRODUCTION_AXES
         if production
-        else STRICT_V3_SMOKE_AXES
+        else STRICT_V4_SMOKE_AXES
     )
     require(
         len(axes["instance_seeds"])
@@ -398,12 +462,12 @@ def _validate_strict_v3_summary(
         == expected_axes["warmup_iterations"]
         and axes["measured_repetitions"]
         == expected_axes["measured_repetitions"],
-        "schema-v3 campaign axes differ from the sealed C9 mode",
+        "schema-v4 campaign axes differ from the sealed C9 mode",
     )
     if not production:
         require(
             eligible is False,
-            "schema-v3 smoke promotion differs",
+            "schema-v4 smoke promotion differs",
         )
     pair_count = (
         len(workloads)
@@ -429,7 +493,7 @@ def _validate_strict_v3_summary(
                 and correctness_count == 30 * len(workloads)
             )
         ),
-        "schema-v3 summary cardinality differs from the crossed axes",
+        "schema-v4 summary cardinality differs from the crossed axes",
     )
     expected_group_observations = (
         len(axes["instance_seeds"])
@@ -444,7 +508,7 @@ def _validate_strict_v3_summary(
             group.get("timed_observations") == expected_group_observations
             and group.get("independent_accuracy_replays")
             == len(axes["instance_seeds"]),
-            f"{key}: schema-v3 group cardinality differs",
+            f"{key}: schema-v4 group cardinality differs",
         )
         cells = group.get("per_seed_thermal_block")
         target = group.get("target_compliance")
@@ -469,6 +533,23 @@ def _validate_strict_v3_summary(
                 isinstance(cell, dict)
                 and cell.get("timed_repetitions")
                 == axes["measured_repetitions"]
+                and isinstance(
+                    cell.get(
+                        summarizer.runner.PRIMARY_CHARGED_TIME_FIELD
+                    ),
+                    dict,
+                )
+                and isinstance(
+                    cell.get(summarizer.runner.EXECUTION_TIME_FIELD),
+                    dict,
+                )
+                and isinstance(
+                    cell.get(
+                        summarizer.runner
+                        .TRANSFORMATION_PREPROCESSING_TIME_FIELD
+                    ),
+                    dict,
+                )
                 and cell.get("target_compliant") is True
                 and cell.get("structural_false_zero_events") == 0
                 for cell in cells
@@ -479,12 +560,17 @@ def _validate_strict_v3_summary(
             and isinstance(false_zero, dict)
             and false_zero.get("total_events") == 0
             and false_zero.get("status") == "PASS",
-            f"{key}: schema-v3 accuracy or false-zero evidence differs",
+            f"{key}: schema-v4 accuracy or false-zero evidence differs",
         )
         timed_metrics = group.get("timed_metrics")
         memory = group.get("backend_owned_requested_capacity_bytes")
         require(
             isinstance(timed_metrics, dict)
+            and {
+                summarizer.runner.PRIMARY_CHARGED_TIME_FIELD,
+                summarizer.runner.EXECUTION_TIME_FIELD,
+                summarizer.runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD,
+            }.issubset(timed_metrics)
             and all(
                 isinstance(distribution, dict)
                 and distribution.get("samples")
@@ -521,7 +607,7 @@ def _validate_strict_v3_summary(
                 == expected_group_observations
                 for field in ("current", "peak")
             ),
-            f"{key}: schema-v3 distribution cardinality differs",
+            f"{key}: schema-v4 distribution cardinality differs",
         )
         for field in (
             "speedup_crossed_bootstrap",
@@ -563,12 +649,12 @@ def _validate_strict_v3_summary(
         and witness.get("structural_false_zero_events") == 0
         and witness.get("structural_false_zero_vetoes") == 0
         and summary.get("failure_records_preserved") == [],
-        "schema-v3 campaign witness/false-zero/failure audit differs",
+        "schema-v4 campaign witness/false-zero/failure audit differs",
     )
     return workloads, indexed, suite
 
 
-def _normalized_v3_summary(value: dict[str, Any]) -> dict[str, Any]:
+def _normalized_v4_summary(value: dict[str, Any]) -> dict[str, Any]:
     normalized = copy.deepcopy(value)
     bindings = normalized.get("sealed_evidence_bindings")
     if isinstance(bindings, dict):
@@ -578,13 +664,13 @@ def _normalized_v3_summary(value: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _recompute_strict_v3_summary(
+def _recompute_strict_v4_summary(
     raw_dir: Path,
 ) -> dict[str, Any]:
     sealed_config = raw_dir / "artifacts" / "config" / "campaign.json"
     require(
         sealed_config.is_file(),
-        "sealed schema-v3 campaign config is missing",
+        "sealed schema-v4 campaign config is missing",
     )
     return summarizer.summarize(
         raw_dir,
@@ -593,7 +679,7 @@ def _recompute_strict_v3_summary(
     )
 
 
-def _validate_strict_v3_evidence(
+def _validate_strict_v4_evidence(
     summary: dict[str, Any], raw_dir: Path
 ) -> dict[str, Any]:
     # This must remain the first access to raw campaign evidence.  The runner
@@ -609,13 +695,13 @@ def _validate_strict_v3_evidence(
         summary.get("sealed_run_verification") == verified,
         "processed summary verifier result differs from the sealed campaign",
     )
-    recomputed = _recompute_strict_v3_summary(raw_dir)
+    recomputed = _recompute_strict_v4_summary(raw_dir)
     require(
-        _normalized_v3_summary(summary)
-        == _normalized_v3_summary(recomputed),
-        "processed schema-v3 summary does not reproduce from sealed evidence",
+        _normalized_v4_summary(summary)
+        == _normalized_v4_summary(recomputed),
+        "processed schema-v4 summary does not reproduce from sealed evidence",
     )
-    _validate_strict_v3_summary(summary)
+    _validate_strict_v4_summary(summary)
     raw_hash = summarizer.runner.read_json(
         raw_dir / "raw-hash-manifest.json"
     )
@@ -624,7 +710,7 @@ def _validate_strict_v3_evidence(
         and raw_hash.get("scope") in EXPECTED_RAW_SCOPES
         and raw_hash.get("aggregate_sha256")
         == summary.get("raw_hash_aggregate_sha256"),
-        "schema-v3 raw hash manifest differs",
+        "schema-v4 raw hash manifest differs",
     )
     return raw_hash
 
@@ -666,6 +752,111 @@ def _validate_record_envelope(
                 f"{label} legacy execution policy boundary differs",
             )
             return
+        variant = item.get("variant")
+        budgeted = variant in BUDGETED_VARIANTS
+        expected_scope = (
+            summarizer.runner.EXECUTION_POLICY_DIGEST_SCOPE_V2
+            if budgeted
+            else summarizer.runner.EXECUTION_POLICY_DIGEST_SCOPE_V1
+        )
+        publication_valid = (
+            record.get("approximation_publication_mode")
+            == summarizer.runner.APPROXIMATION_PUBLICATION_COMMIT
+            and record.get("approximation_deletion_authority")
+            == summarizer.runner.APPROXIMATION_DELETION_AUTHORITY_COMMIT
+            if budgeted and isinstance(record, dict)
+            else isinstance(record, dict)
+            and record.get("approximation_publication_mode") is None
+            and record.get("approximation_deletion_authority") is None
+        )
+        counters = (
+            record.get("cuda_budgeted_pruning_counters")
+            if isinstance(record, dict)
+            else None
+        )
+        metrics = item.get("metrics")
+        role = item.get("role")
+        expected_timing_scope = (
+            summarizer.runner.CORRECTNESS_EXECUTION_TIMING_SCOPE
+            if role == summarizer.runner.CORRECTNESS_ROLE
+            else summarizer.runner.TIMED_EXECUTION_TIMING_SCOPE
+        )
+        finalization_actions = (
+            metrics.get("finalization_actions")
+            if isinstance(metrics, dict)
+            else None
+        )
+        finalization_elapsed = (
+            metrics.get("finalization_elapsed_ns")
+            if isinstance(metrics, dict)
+            else None
+        )
+        backend_timed_region = (
+            metrics.get("backend_timed_region_ns")
+            if isinstance(metrics, dict)
+            else None
+        )
+        execution_elapsed = (
+            metrics.get(summarizer.runner.EXECUTION_TIME_FIELD)
+            if isinstance(metrics, dict)
+            else None
+        )
+        timing_valid = (
+            role
+            in {
+                summarizer.runner.TIMED_ROLE,
+                summarizer.runner.CORRECTNESS_ROLE,
+            }
+            and isinstance(metrics, dict)
+            and metrics.get("timing_scope") == expected_timing_scope
+            and metrics.get("backend_timed_region_scope")
+            == summarizer.runner.BACKEND_TIMED_REGION_SCOPE
+            and isinstance(finalization_actions, int)
+            and not isinstance(finalization_actions, bool)
+            and finalization_actions >= 0
+            and isinstance(finalization_elapsed, (int, float))
+            and not isinstance(finalization_elapsed, bool)
+            and math.isfinite(float(finalization_elapsed))
+            and float(finalization_elapsed) >= 0.0
+            and isinstance(backend_timed_region, (int, float))
+            and not isinstance(backend_timed_region, bool)
+            and math.isfinite(float(backend_timed_region))
+            and float(backend_timed_region) >= 0.0
+            and isinstance(execution_elapsed, (int, float))
+            and not isinstance(execution_elapsed, bool)
+            and math.isfinite(float(execution_elapsed))
+            and float(execution_elapsed) >= 0.0
+            and (
+                not budgeted
+                or (
+                    finalization_actions == 1
+                    and float(finalization_elapsed)
+                    <= float(backend_timed_region) + 1.0
+                    and float(backend_timed_region)
+                    <= float(execution_elapsed) + 1.0
+                )
+            )
+        )
+        shadow_absent = (
+            isinstance(record, dict)
+            and record.get("shadow_trajectory_role") is None
+            and record.get("approximation_shadow_cumulative_debit") is None
+            and record.get("approximation_shadow_receipt_count") is None
+            and record.get("approximation_shadow_semantic_generation") is None
+            and isinstance(counters, dict)
+            and all(
+                counters.get(field) == 0
+                for field in (
+                    "shadow_projection_attempts",
+                    "shadow_admissions",
+                    "shadow_publication_vetoes",
+                    "shadow_proposed_approximately_deleted_blocks",
+                    "shadow_no_delete_exact_commits",
+                )
+            )
+            if budgeted
+            else True
+        )
         require(
             item.get("schema_version")
             == summarizer.runner.ARTIFACT_SCHEMA_VERSION
@@ -681,19 +872,17 @@ def _validate_record_envelope(
             is not None
             and record.get("execution_policy_digest_algorithm") == "sha256"
             and record.get("execution_policy_digest_scope")
-            == summarizer.runner.EXECUTION_POLICY_DIGEST_SCOPE,
+            == expected_scope
+            and publication_valid
+            and timing_valid
+            and shadow_absent,
             f"{label} execution policy seal differs",
         )
 
     def validate_budgeted_witness(
         item: dict[str, Any], variant: str, label: str
     ) -> None:
-        if variant not in {
-            "f9999_sparse",
-            "f99_sparse",
-            "f95_sparse",
-            "f90_sparse",
-        }:
+        if variant not in BUDGETED_VARIANTS:
             return
         record = item.get("record")
         require(isinstance(record, dict), f"{label} record is missing")
@@ -774,12 +963,7 @@ def _validate_record_envelope(
 
     def accumulate_budgeted(item: dict[str, Any], role: str) -> None:
         variant = item["variant"]
-        if variant not in {
-            "f9999_sparse",
-            "f99_sparse",
-            "f95_sparse",
-            "f90_sparse",
-        }:
+        if variant not in BUDGETED_VARIANTS:
             return
         record = item["record"]
         counters = record["cuda_budgeted_pruning_counters"]
@@ -889,8 +1073,9 @@ def validate_evidence(
     """
 
     raw_dir = raw_dir.resolve()
-    if _strict_v3(summary):
-        return _validate_strict_v3_evidence(summary, raw_dir)
+    if _strict_v4(summary):
+        return _validate_strict_v4_evidence(summary, raw_dir)
+    _require_legacy_v1(summary)
     raw_hash = summarizer.verify_raw_hash_manifest(raw_dir)
     require(
         raw_hash.get("scope") in EXPECTED_RAW_SCOPES,
@@ -1211,17 +1396,17 @@ def _v3_namespace(
     *,
     allow_exploratory_v3: bool,
 ) -> tuple[str, str]:
-    production, eligible = _strict_v3_promotion_state(summary)
+    production, eligible = _strict_v4_promotion_state(summary)
     require(
         suite in {"heavy_tail", "natural"},
-        "schema-v3 namespace suite is invalid",
+        "schema-v4 namespace suite is invalid",
     )
     suite_suffix = "HeavyTail" if suite == "heavy_tail" else "Natural"
     if eligible:
         return f"FidelityCNine{suite_suffix}", "paper-promotion-eligible"
     require(
         allow_exploratory_v3,
-        "schema-v3 headline output requires paper_promotion_eligible=true; "
+        "schema-v4 headline output requires paper_promotion_eligible=true; "
         "use the explicit exploratory mode for non-promotable evidence",
     )
     qualification = (
@@ -1364,13 +1549,31 @@ def _v3_tier_commands(
         label,
     )
     median_ms = (
-        _distribution_value(group, "elapsed_ns", "p50", label) / 1.0e6
+        _distribution_value(
+            group,
+            summarizer.runner.PRIMARY_CHARGED_TIME_FIELD,
+            "p50",
+            label,
+        )
+        / 1.0e6
     )
     p99_ms = (
-        _distribution_value(group, "elapsed_ns", "p99", label) / 1.0e6
+        _distribution_value(
+            group,
+            summarizer.runner.PRIMARY_CHARGED_TIME_FIELD,
+            "p99",
+            label,
+        )
+        / 1.0e6
     )
     p999_ms = (
-        _distribution_value(group, "elapsed_ns", "p99_9", label) / 1.0e6
+        _distribution_value(
+            group,
+            summarizer.runner.PRIMARY_CHARGED_TIME_FIELD,
+            "p99_9",
+            label,
+        )
+        / 1.0e6
     )
     tier = prefix + suffix
     return [
@@ -1394,7 +1597,7 @@ def _v3_tier_commands(
 def _render_v3(
     summary: dict[str, Any], *, allow_exploratory_v3: bool
 ) -> str:
-    workloads, indexed, suite = _validate_strict_v3_summary(summary)
+    workloads, indexed, suite = _validate_strict_v4_summary(summary)
     namespace, qualification = _v3_namespace(
         summary,
         suite,
@@ -1405,11 +1608,11 @@ def _render_v3(
     lines = [
         "% Generated by scripts/generate_fidelity_frontier_tex.py.",
         (
-            "% Sealed schema-v3 production evidence; do not edit measured "
+            "% Sealed schema-v4 production evidence; do not edit measured "
             "values by hand."
             if summary["paper_promotion_eligible"]
             else (
-                "% Explicitly exploratory, non-promotable schema-v3 "
+                "% Explicitly exploratory, non-promotable schema-v4 "
                 "evidence; do not cite as a paper result."
             )
         ),
@@ -1472,7 +1675,7 @@ def _render_v3(
     require(
         witness.get("structural_false_zero_events") == 0
         and witness.get("structural_false_zero_vetoes") == 0,
-        "schema-v3 witness audit contains a false-zero event or veto",
+        "schema-v4 witness audit contains a false-zero event or veto",
     )
 
     variants = (
@@ -1621,11 +1824,12 @@ def _render_v3(
 def render(
     summary: dict[str, Any], *, allow_exploratory_v3: bool = False
 ) -> str:
-    if _strict_v3(summary):
+    if _strict_v4(summary):
         return _render_v3(
             summary,
             allow_exploratory_v3=allow_exploratory_v3,
         )
+    _require_legacy_v1(summary)
     return _render_legacy(summary)
 
 
@@ -2142,7 +2346,7 @@ def _v3_table_rows(
 def _render_v3_summary_table(
     summary: dict[str, Any], *, allow_exploratory_v3: bool
 ) -> str:
-    workloads, indexed, suite = _validate_strict_v3_summary(summary)
+    workloads, indexed, suite = _validate_strict_v4_summary(summary)
     _v3_namespace(
         summary,
         suite,
@@ -2216,18 +2420,19 @@ def _render_v3_summary_table(
 def render_summary_table(
     summary: dict[str, Any], *, allow_exploratory_v3: bool = False
 ) -> str:
-    if _strict_v3(summary):
+    if _strict_v4(summary):
         return _render_v3_summary_table(
             summary,
             allow_exploratory_v3=allow_exploratory_v3,
         )
+    _require_legacy_v1(summary)
     return _render_legacy_summary_table(summary)
 
 
 def _render_v3_tier_matrix_artifact(
     summary: dict[str, Any], *, allow_exploratory_v3: bool
 ) -> str:
-    workloads, indexed, suite = _validate_strict_v3_summary(summary)
+    workloads, indexed, suite = _validate_strict_v4_summary(summary)
     _v3_namespace(
         summary,
         suite,
@@ -2238,7 +2443,7 @@ def _render_v3_tier_matrix_artifact(
     )
     parts = [
         "% Generated by scripts/generate_fidelity_frontier_tex.py.",
-        "% Artifact-only schema-v3 matrix; not input by paper/main.tex.",
+        "% Artifact-only schema-v4 matrix; not input by paper/main.tex.",
     ]
     for workload in workloads:
         workload_id = str(workload["id"])
@@ -2287,11 +2492,12 @@ def _render_v3_tier_matrix_artifact(
 def render_tier_matrix_artifact(
     summary: dict[str, Any], *, allow_exploratory_v3: bool = False
 ) -> str:
-    if _strict_v3(summary):
+    if _strict_v4(summary):
         return _render_v3_tier_matrix_artifact(
             summary,
             allow_exploratory_v3=allow_exploratory_v3,
         )
+    _require_legacy_v1(summary)
     return _render_legacy_tier_matrix_artifact(summary)
 
 
@@ -2313,10 +2519,12 @@ def main() -> int:
     parser.add_argument("--table-output", type=Path, required=True)
     parser.add_argument("--artifact-output", type=Path, required=True)
     parser.add_argument(
+        "--allow-exploratory-v4",
         "--allow-exploratory-v3",
+        dest="allow_exploratory_v4",
         action="store_true",
         help=(
-            "render non-promotable schema-v3 evidence under the separate "
+            "render non-promotable schema-v4 evidence under the separate "
             "FidelityExploratory namespace; never enables headline macros"
         ),
     )
@@ -2325,15 +2533,15 @@ def main() -> int:
     validate_evidence(summary, arguments.raw_dir)
     macros = render(
         summary,
-        allow_exploratory_v3=arguments.allow_exploratory_v3,
+        allow_exploratory_v3=arguments.allow_exploratory_v4,
     )
     table = render_summary_table(
         summary,
-        allow_exploratory_v3=arguments.allow_exploratory_v3,
+        allow_exploratory_v3=arguments.allow_exploratory_v4,
     )
     artifact = render_tier_matrix_artifact(
         summary,
-        allow_exploratory_v3=arguments.allow_exploratory_v3,
+        allow_exploratory_v3=arguments.allow_exploratory_v4,
     )
     atomic_write(arguments.output, macros)
     atomic_write(arguments.table_output, table)

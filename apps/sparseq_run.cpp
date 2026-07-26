@@ -100,6 +100,8 @@ struct Options {
   bool sorted_inverse_publication_fast_path{true};
   bool zero_estimator_shadow{false};
   bool final_state_evidence{false};
+  bool per_gate_state_digest_trace{false};
+  bool approximation_selection_witness{false};
   std::string numerical_contract{"strict"};
   sparseq::GateScheduleMode gate_schedule{
       sparseq::GateScheduleMode::kIdentity};
@@ -114,6 +116,7 @@ struct Options {
   bool budgeted_signed_monomial_fast_path{true};
   bool budgeted_support_only_fast_path{true};
   std::string budgeted_projection_mode{"legacy_fixed_retain"};
+  std::string approximation_publication{"commit"};
   std::uint64_t minimum_avoided_block_gate_uses{};
   bool accuracy_contract_explicit{false};
   bool approximation_policy_explicit{false};
@@ -123,6 +126,8 @@ struct Options {
   bool budgeted_signed_monomial_fast_path_explicit{false};
   bool budgeted_support_only_fast_path_explicit{false};
   bool budgeted_projection_mode_explicit{false};
+  bool approximation_publication_explicit{false};
+  bool approximation_selection_witness_explicit{false};
   bool minimum_avoided_block_gate_uses_explicit{false};
   // Filled only after proof-valid scheduling and wire layout. Portfolio
   // calibration is bound to this exact finite execution horizon.
@@ -245,14 +250,22 @@ struct NumericalBudget {
 }
 
 void ValidateMeasuredAccuracy(std::string_view phase,
-                              const Accuracy& accuracy,
+                              Accuracy& accuracy,
                               const Options& options,
                               const NumericalBudget& numerical_budget) {
   if (!std::isfinite(accuracy.relative_l2) ||
-      !std::isfinite(accuracy.norm_drift) ||
-      !std::isfinite(accuracy.fidelity)) {
+      !std::isfinite(accuracy.norm_drift)) {
     throw std::runtime_error(AccuracyFailureMessage(
         phase, accuracy, numerical_budget.norm_drift_tolerance));
+  }
+  try {
+    accuracy.fidelity =
+        sparseq::NormalizeMeasuredSquaredFidelity(accuracy.fidelity);
+  } catch (const std::domain_error& error) {
+    throw std::runtime_error(
+        std::string(phase) + " validation failed: " + error.what() +
+        ", measured_squared_fidelity=" +
+        std::to_string(accuracy.fidelity));
   }
   if (accuracy.norm_drift > numerical_budget.norm_drift_tolerance) {
     throw std::runtime_error(AccuracyFailureMessage(
@@ -300,6 +313,12 @@ struct FinalStateEvidence {
   double digest_elapsed_ns{};
   double layout_restore_elapsed_ns{};
   std::uint64_t state_amplitudes{};
+};
+
+struct PerGateStateDigestEvidence {
+  std::uint64_t gate_index{};
+  FinalStateEvidence state;
+  double evidence_elapsed_ns{};
 };
 
 class JsonOwner {
@@ -517,6 +536,18 @@ class Sha256 {
   return "unknown";
 }
 
+[[nodiscard]] const char* ApproximationPublicationModeName(
+    const Options& options) noexcept {
+  return options.approximation_publication == "shadow-no-delete"
+             ? "shadow_no_delete"
+             : "commit";
+}
+
+[[nodiscard]] bool UsesPublicationExecutionPolicyV2(
+    const Options& options) noexcept {
+  return options.backend == "block_sparse_budgeted_cuda";
+}
+
 #ifdef SPARSEQ_HAS_CUDA
 [[nodiscard]] sparseq::CudaBudgetedProjectionMode
 CudaBudgetedProjectionModeFromOptions(const Options& options) {
@@ -535,6 +566,18 @@ CudaBudgetedProjectionModeFromOptions(const Options& options) {
   }
   throw std::invalid_argument(
       "unknown CUDA budgeted projection mode");
+}
+
+[[nodiscard]] sparseq::CudaBudgetedPublicationMode
+CudaBudgetedPublicationModeFromOptions(const Options& options) {
+  if (options.approximation_publication == "commit") {
+    return sparseq::CudaBudgetedPublicationMode::kCommit;
+  }
+  if (options.approximation_publication == "shadow-no-delete") {
+    return sparseq::CudaBudgetedPublicationMode::kShadowNoDelete;
+  }
+  throw std::invalid_argument(
+      "unknown CUDA budgeted approximation publication mode");
 }
 #endif
 
@@ -563,6 +606,39 @@ void ValidateApproximationOptions(const Options& options) {
     throw std::invalid_argument(
         "CUDA projection controller options require "
         "--backend block_sparse_budgeted_cuda");
+  }
+  const bool valid_approximation_publication =
+      options.approximation_publication == "commit" ||
+      options.approximation_publication == "shadow-no-delete";
+  if (!valid_approximation_publication) {
+    throw std::invalid_argument(
+        "--approximation-publication must be commit or "
+        "shadow-no-delete");
+  }
+  if (options.approximation_publication_explicit &&
+      options.backend != "block_sparse_budgeted_cuda") {
+    throw std::invalid_argument(
+        "--approximation-publication requires "
+        "--backend block_sparse_budgeted_cuda");
+  }
+  if (options.approximation_publication == "shadow-no-delete" &&
+      options.backend != "block_sparse_budgeted_cuda") {
+    throw std::invalid_argument(
+        "shadow-no-delete approximation publication requires "
+        "--backend block_sparse_budgeted_cuda");
+  }
+  if (options.approximation_selection_witness_explicit &&
+      options.backend != "block_sparse_budgeted_cuda") {
+    throw std::invalid_argument(
+        "--approximation-selection-witness and "
+        "--no-approximation-selection-witness require "
+        "--backend block_sparse_budgeted_cuda");
+  }
+  if (options.per_gate_state_digest_trace &&
+      !options.verify_each_gate) {
+    throw std::invalid_argument(
+        "--per-gate-state-digest-trace requires "
+        "--verify-each-gate");
   }
   const bool valid_projection_mode =
       options.budgeted_projection_mode ==
@@ -803,7 +879,9 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   const sparseq::AccuracyContract contract =
       sparseq::MakeAccuracyContract(options.accuracy_contract);
   Sha256 hash;
-  HashDomain(hash, "sparseq-budgeted-block-policy-v3-trace-v2");
+  HashDomain(
+      hash,
+      "sparseq-budgeted-block-policy-v4-publication-v1-trace-v2");
   HashDomain(hash, "contract-id");
   HashDomain(hash, sparseq::ToString(contract.id));
   HashDomain(hash, "accuracy-receipt-schema-version");
@@ -826,6 +904,8 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   HashDoubleBits(hash, options.block_l2_threshold, true);
   HashDomain(hash, "approximation-interval");
   hash.UpdateUint64(options.approximation_interval);
+  HashDomain(hash, "approximation-publication");
+  HashDomain(hash, ApproximationPublicationModeName(options));
   if (options.backend != "block_sparse_budgeted_cuda") {
     HashDomain(hash, "gate-scratch-reuse");
     hash.UpdateUint64(options.gate_scratch_reuse ? 1U : 0U);
@@ -888,17 +968,15 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
 [[nodiscard]] std::string ExecutionPolicyDigest(
     const Options& options) {
   Sha256 hash;
-  HashDomain(hash, "sparseq-execution-policy-v1");
+  HashDomain(
+      hash,
+      "sparseq-state-evolution-policy-v3-observer-separated-v1");
   HashDomain(hash, "backend");
   HashDomain(hash, options.backend);
   HashDomain(hash, "precision");
   HashDomain(hash, sparseq::ToString(options.precision));
   HashDomain(hash, "block-bits");
   hash.UpdateUint64(options.block_bits);
-  HashDomain(hash, "trace-nonzero-amplitudes");
-  hash.UpdateUint64(options.trace_nonzero_amplitudes ? 1U : 0U);
-  HashDomain(hash, "trace-orbit-activity");
-  hash.UpdateUint64(options.trace_orbit_activity ? 1U : 0U);
   HashDomain(hash, "certified-support-fast-path");
   hash.UpdateUint64(options.certified_support ? 1U : 0U);
   HashDomain(hash, "internal-all-active-direct-commit");
@@ -923,8 +1001,6 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   HashDomain(hash, "sorted-inverse-publication-fast-path");
   hash.UpdateUint64(
       options.sorted_inverse_publication_fast_path ? 1U : 0U);
-  HashDomain(hash, "zero-estimator-shadow");
-  hash.UpdateUint64(options.zero_estimator_shadow ? 1U : 0U);
   HashDomain(hash, "max-deferred-monomial-actions");
   hash.UpdateUint64(options.max_deferred_actions);
   HashDomain(hash, "gate-schedule");
@@ -949,6 +1025,10 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   HashDoubleBits(hash, options.block_l2_threshold, true);
   HashDomain(hash, "approximation-interval");
   hash.UpdateUint64(options.approximation_interval);
+  if (UsesPublicationExecutionPolicyV2(options)) {
+    HashDomain(hash, "approximation-publication");
+    HashDomain(hash, ApproximationPublicationModeName(options));
+  }
   HashDomain(hash, "budgeted-signed-monomial-fast-path");
   hash.UpdateUint64(
       options.budgeted_signed_monomial_fast_path ? 1U : 0U);
@@ -974,6 +1054,51 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
         opportunity.future_payload_gates_lower_bound);
     HashDomain(hash, opportunity.gate_semantic_digest);
   }
+  return "sha256:" + hash.Finalize();
+}
+
+[[nodiscard]] std::string ObserverEvidencePolicyDigest(
+    const Options& options) {
+  Sha256 hash;
+  HashDomain(
+      hash,
+      "sparseq-observer-evidence-policy-v1");
+  HashDomain(hash, "verify-each-gate");
+  hash.UpdateUint64(options.verify_each_gate ? 1U : 0U);
+  HashDomain(hash, "verify-final-state");
+  hash.UpdateUint64(options.verify_final_state ? 1U : 0U);
+  HashDomain(hash, "requested-verification-backend");
+  HashDomain(hash, options.verification_backend);
+  HashDomain(hash, "effective-verification-backend");
+  HashDomain(
+      hash,
+      options.verify_each_gate
+          ? std::string_view{"cpu_reference"}
+          : (options.verify_final_state
+                 ? std::string_view{options.verification_backend}
+                 : std::string_view{"none"}));
+  HashDomain(hash, "final-state-evidence");
+  hash.UpdateUint64(options.final_state_evidence ? 1U : 0U);
+  HashDomain(hash, "per-gate-state-digest-trace");
+  hash.UpdateUint64(
+      options.per_gate_state_digest_trace ? 1U : 0U);
+  HashDomain(hash, "approximation-selection-witness");
+  hash.UpdateUint64(
+      options.approximation_selection_witness ? 1U : 0U);
+  HashDomain(hash, "trace-nonzero-amplitudes");
+  hash.UpdateUint64(
+      options.trace_nonzero_amplitudes ? 1U : 0U);
+  HashDomain(hash, "trace-orbit-activity");
+  hash.UpdateUint64(options.trace_orbit_activity ? 1U : 0U);
+  HashDomain(hash, "zero-estimator-shadow");
+  hash.UpdateUint64(
+      options.zero_estimator_shadow ? 1U : 0U);
+  HashDomain(hash, "reference-block-mass-concentration");
+  hash.UpdateUint64(
+      options.verify_each_gate &&
+              options.backend != "cpu_reference"
+          ? 1U
+          : 0U);
   return "sha256:" + hash.Finalize();
 }
 
@@ -1031,6 +1156,8 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
         options.budgeted_support_only_fast_path;
     config.projection_mode =
         CudaBudgetedProjectionModeFromOptions(options);
+    config.publication_mode =
+        CudaBudgetedPublicationModeFromOptions(options);
     config.projection_opportunities =
         options.planned_projection_opportunities;
     config.minimum_avoided_block_gate_uses =
@@ -1173,20 +1300,9 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
       state, logical_to_physical);
 }
 
-[[nodiscard]] FinalStateEvidence CollectFinalStateEvidence(
-    const sparseq::Backend& backend,
-    std::span<const std::uint32_t> logical_to_physical) {
-  const auto export_start = std::chrono::steady_clock::now();
-  std::vector<std::complex<double>> state = backend.ExportState();
-  const auto export_end = std::chrono::steady_clock::now();
-  const auto restore_start = export_end;
-  if (!IsIdentityWireLayout(logical_to_physical)) {
-    state = sparseq::PermuteStatePhysicalToLogical(
-        state, logical_to_physical);
-  }
-  const auto restore_end = std::chrono::steady_clock::now();
-
-  const auto digest_start = restore_end;
+[[nodiscard]] FinalStateEvidence DigestCanonicalStateEvidence(
+    std::span<const std::complex<double>> state) {
+  const auto digest_start = std::chrono::steady_clock::now();
   Sha256 raw_digest;
   HashDomain(raw_digest, "sparseq-final-state-ieee754-v1");
   raw_digest.UpdateUint64(state.size());
@@ -1221,18 +1337,37 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
       "sha256:" + support_digest.Finalize();
   evidence.exact_support_amplitudes = support_count;
   evidence.finite = finite;
-  evidence.export_elapsed_ns =
-      std::chrono::duration<double, std::nano>(export_end - export_start)
-          .count();
-  evidence.layout_restore_elapsed_ns =
-      std::chrono::duration<double, std::nano>(restore_end - restore_start)
-          .count();
   evidence.digest_elapsed_ns =
       std::chrono::duration<double, std::nano>(
           std::chrono::steady_clock::now() - digest_start)
           .count();
   evidence.state_amplitudes =
       static_cast<std::uint64_t>(state.size());
+  return evidence;
+}
+
+[[nodiscard]] FinalStateEvidence CollectFinalStateEvidence(
+    const sparseq::Backend& backend,
+    std::span<const std::uint32_t> logical_to_physical) {
+  const auto export_start = std::chrono::steady_clock::now();
+  std::vector<std::complex<double>> state = backend.ExportState();
+  const auto export_end = std::chrono::steady_clock::now();
+  const auto restore_start = export_end;
+  if (!IsIdentityWireLayout(logical_to_physical)) {
+    state = sparseq::PermuteStatePhysicalToLogical(
+        state, logical_to_physical);
+  }
+  const auto restore_end = std::chrono::steady_clock::now();
+  FinalStateEvidence evidence =
+      DigestCanonicalStateEvidence(state);
+  evidence.export_elapsed_ns =
+      std::chrono::duration<double, std::nano>(
+          export_end - export_start)
+          .count();
+  evidence.layout_restore_elapsed_ns =
+      std::chrono::duration<double, std::nano>(
+          restore_end - restore_start)
+          .count();
   return evidence;
 }
 
@@ -1347,6 +1482,10 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
       options.final_state_evidence = true;
     } else if (argument == "--no-final-state-evidence") {
       options.final_state_evidence = false;
+    } else if (argument == "--per-gate-state-digest-trace") {
+      options.per_gate_state_digest_trace = true;
+    } else if (argument == "--no-per-gate-state-digest-trace") {
+      options.per_gate_state_digest_trace = false;
     } else if (argument == "--numerical-contract") {
       options.numerical_contract = require_value();
     } else if (argument == "--accuracy-contract") {
@@ -1381,6 +1520,16 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
     } else if (argument == "--budgeted-projection-mode") {
       options.budgeted_projection_mode = require_value();
       options.budgeted_projection_mode_explicit = true;
+    } else if (argument == "--approximation-publication") {
+      options.approximation_publication = require_value();
+      options.approximation_publication_explicit = true;
+    } else if (argument == "--approximation-selection-witness") {
+      options.approximation_selection_witness = true;
+      options.approximation_selection_witness_explicit = true;
+    } else if (
+        argument == "--no-approximation-selection-witness") {
+      options.approximation_selection_witness = false;
+      options.approximation_selection_witness_explicit = true;
     } else if (
         argument == "--minimum-avoided-block-gate-uses") {
       options.minimum_avoided_block_gate_uses =
@@ -1452,6 +1601,8 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
              "--no-sorted-inverse-publication-fast-path] "
              "[--zero-estimator-shadow|--no-zero-estimator-shadow] "
              "[--final-state-evidence|--no-final-state-evidence] "
+             "[--per-gate-state-digest-trace|"
+             "--no-per-gate-state-digest-trace] "
              "[--numerical-contract strict|accumulated-v1] "
              "[--accuracy-contract exact|f9999|f99|f95|f90] "
              "[--approximation-policy retained-mass|block-l2] "
@@ -1460,6 +1611,9 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
              "[--approximation-interval N] "
              "[--budgeted-projection-mode "
              "legacy_fixed_retain|fixed_scoped|mass_epoch_scoped] "
+             "[--approximation-publication commit|shadow-no-delete] "
+             "[--approximation-selection-witness|"
+             "--no-approximation-selection-witness] "
              "[--minimum-avoided-block-gate-uses N] "
              "[--budgeted-signed-monomial-fast-path|"
              "--no-budgeted-signed-monomial-fast-path] "
@@ -1924,6 +2078,10 @@ LoadPortfolioCalibration(
         options.budgeted_support_only_fast_path;
     budgeted_config.projection_mode =
         CudaBudgetedProjectionModeFromOptions(options);
+    budgeted_config.publication_mode =
+        CudaBudgetedPublicationModeFromOptions(options);
+    budgeted_config.enable_approximation_selection_witness =
+        options.approximation_selection_witness;
     budgeted_config.projection_opportunities =
         options.planned_projection_opportunities;
     budgeted_config.minimum_avoided_block_gate_uses =
@@ -2888,6 +3046,76 @@ void FinalizeReferenceBlockMassConcentration(
   return object;
 }
 
+#ifdef SPARSEQ_HAS_CUDA
+[[nodiscard]] json_object* ApproximationSelectionWitnessJson(
+    const sparseq::ApproximationSelectionWitness& witness,
+    std::string_view policy_digest_algorithm) {
+  json_object* object = json_object_new_object();
+  json_object_object_add(
+      object, "schema_version",
+      json_object_new_uint64(witness.schema_version));
+  json_object_object_add(
+      object, "receipt_id",
+      json_object_new_uint64(witness.receipt_id));
+  json_object_object_add(
+      object, "gate_index",
+      json_object_new_uint64(witness.gate_index));
+  json_object_object_add(
+      object, "operation_index",
+      json_object_new_uint64(witness.operation_index));
+  json_object_object_add(
+      object, "pre_semantic_generation",
+      json_object_new_uint64(
+          witness.pre_semantic_generation));
+  const std::string policy_digest = PolicyDigestString(
+      witness.policy_digest, policy_digest_algorithm);
+  json_object_object_add(
+      object, "policy_digest",
+      json_object_new_string(policy_digest.c_str()));
+  json_object_object_add(
+      object, "policy_digest_algorithm",
+      json_object_new_string(
+          std::string(policy_digest_algorithm).c_str()));
+  json_object_object_add(
+      object, "approximately_deleted_logical_block_count",
+      json_object_new_uint64(
+          witness.approximately_deleted_logical_block_count));
+  const std::string selection_digest = PolicyDigestString(
+      witness.selection_digest, "sha256");
+  json_object_object_add(
+      object, "selection_digest",
+      json_object_new_string(selection_digest.c_str()));
+  json_object_object_add(
+      object, "selection_digest_algorithm",
+      json_object_new_string("sha256"));
+  json_object_object_add(
+      object, "selection_digest_scope",
+      json_object_new_string(
+          "domain_length_and_domain_then_count_then_strictly_increasing_"
+          "logical_block_ids_all_uint64_little_endian"));
+  const std::string binding_digest = PolicyDigestString(
+      witness.receipt_selection_binding_digest, "sha256");
+  json_object_object_add(
+      object, "receipt_selection_binding_digest",
+      json_object_new_string(binding_digest.c_str()));
+  json_object_object_add(
+      object, "receipt_selection_binding_digest_algorithm",
+      json_object_new_string("sha256"));
+  json_object_object_add(
+      object, "receipt_selection_binding_semantics",
+      json_object_new_string(
+          "receipt_coordinates_and_policy_digest_plus_selected_logical_"
+          "block_count_and_digest_not_full_receipt_numeric_fields"));
+  json_object_object_add(
+      object, "receipt_selection_binding_digest_scope",
+      json_object_new_string(
+          "domain_length_and_domain_then_receipt_id_gate_index_operation_"
+          "index_pre_semantic_generation_policy_digest_approximately_"
+          "deleted_count_and_selection_digest"));
+  return object;
+}
+#endif
+
 [[nodiscard]] json_object* ApproximationCountersJson(
     const sparseq::BudgetedApproximationCounters& counters) {
   json_object* object = json_object_new_object();
@@ -2974,6 +3202,49 @@ void FinalizeReferenceBlockMassConcentration(
   json_object_object_add(
       object, "approximation_commits",
       json_object_new_uint64(counters.approximation_commits));
+  json_object_object_add(
+      object, "shadow_projection_attempts",
+      json_object_new_uint64(counters.shadow_projection_attempts));
+  json_object_object_add(
+      object, "shadow_admissions",
+      json_object_new_uint64(counters.shadow_admissions));
+  json_object_object_add(
+      object, "shadow_publication_vetoes",
+      json_object_new_uint64(counters.shadow_publication_vetoes));
+  json_object_object_add(
+      object, "shadow_proposed_approximately_deleted_blocks",
+      json_object_new_uint64(
+          counters.shadow_proposed_approximately_deleted_blocks));
+  json_object_object_add(
+      object, "shadow_no_delete_exact_commits",
+      json_object_new_uint64(
+          counters.shadow_no_delete_exact_commits));
+  json_object_object_add(
+      object, "shadow_restore_passes",
+      json_object_new_uint64(counters.shadow_restore_passes));
+  json_object_object_add(
+      object, "shadow_restore_device_kernel_launches",
+      json_object_new_uint64(
+          counters.shadow_restore_device_kernel_launches));
+  json_object_object_add(
+      object, "shadow_restore_host_scalar_bytes",
+      json_object_new_uint64(
+          counters.shadow_restore_host_scalar_bytes));
+  json_object_object_add(
+      object, "shadow_restore_elapsed_ns",
+      json_object_new_double(counters.shadow_restore_elapsed_ns));
+  json_object_object_add(
+      object, "selection_witness_captures",
+      json_object_new_uint64(
+          counters.selection_witness_captures));
+  json_object_object_add(
+      object, "selection_witness_device_to_host_bytes",
+      json_object_new_uint64(
+          counters.selection_witness_device_to_host_bytes));
+  json_object_object_add(
+      object, "selection_witness_elapsed_ns",
+      json_object_new_double(
+          counters.selection_witness_elapsed_ns));
   json_object_object_add(
       object, "exact_commits",
       json_object_new_uint64(counters.exact_commits));
@@ -3271,12 +3542,15 @@ void WriteResult(const Options& options,
                  const sparseq::Circuit& execution_circuit,
                  const sparseq::WireLayoutPlan& layout_plan,
                  double layout_preprocessing_elapsed_ns,
-                 const sparseq::Backend& backend, double elapsed_ns,
+                 const sparseq::Backend& backend,
+                 const std::optional<double>& elapsed_ns,
                  const std::optional<Accuracy>& accuracy,
                  const std::optional<double>& achieved_final_fidelity,
                  const std::optional<FinalStateObservableAccuracy>&
                      final_state_observable_accuracy,
                  const std::optional<FinalStateEvidence>& final_state_evidence,
+                 std::span<const PerGateStateDigestEvidence>
+                     per_gate_state_digest_trace,
                  const std::optional<
                      ReferenceBlockMassConcentrationEvidence>&
                      reference_mass_concentration,
@@ -3284,7 +3558,59 @@ void WriteResult(const Options& options,
                  const NumericalBudget& numerical_budget,
                  const PlatformInfo& platform,
                  const std::string& status,
-                 const std::optional<std::string>& termination_reason) {
+                 const std::optional<std::string>& termination_reason,
+                 const std::optional<std::string>&
+                     failure_backend_fence_status) {
+  if ((status == "PASS") != !termination_reason.has_value() ||
+      (status == "PASS") != !failure_backend_fence_status.has_value()) {
+    throw std::logic_error(
+        "result status, termination reason, and failure fence evidence "
+        "are inconsistent");
+  }
+  if ((status == "PASS" && !elapsed_ns.has_value()) ||
+      (elapsed_ns.has_value() &&
+       (!std::isfinite(*elapsed_ns) || *elapsed_ns < 0.0))) {
+    throw std::logic_error(
+        "result timing availability or value is inconsistent");
+  }
+  if ((accuracy.has_value() &&
+       (!std::isfinite(accuracy->fidelity) ||
+        accuracy->fidelity < 0.0 || accuracy->fidelity > 1.0)) ||
+      (achieved_final_fidelity.has_value() &&
+       (!std::isfinite(*achieved_final_fidelity) ||
+        *achieved_final_fidelity < 0.0 ||
+        *achieved_final_fidelity > 1.0))) {
+    throw std::logic_error(
+        "validated measured squared fidelity is outside [0, 1]");
+  }
+  if ((!options.per_gate_state_digest_trace &&
+       !per_gate_state_digest_trace.empty()) ||
+      (status == "PASS" &&
+       options.per_gate_state_digest_trace &&
+       per_gate_state_digest_trace.size() !=
+           execution_circuit.gates.size())) {
+    throw std::logic_error(
+        "per-gate state digest trace request and evidence cardinality "
+        "are inconsistent");
+  }
+  for (std::size_t index = 0U;
+       index < per_gate_state_digest_trace.size(); ++index) {
+    if (per_gate_state_digest_trace[index].gate_index != index) {
+      throw std::logic_error(
+          "per-gate state digest trace is not a contiguous gate prefix");
+    }
+  }
+  if (failure_backend_fence_status.has_value() &&
+      *failure_backend_fence_status !=
+          "not_required_before_backend_gate_attempt" &&
+      *failure_backend_fence_status !=
+          "completed_before_failure_elapsed_measurement" &&
+      *failure_backend_fence_status !=
+          "already_completed_before_failure_elapsed_measurement") {
+    throw std::logic_error(
+        "failure evidence requires a completed or unnecessary backend "
+        "fence");
+  }
   constexpr std::string_view kPerGateAccuracyScope{
       "per_gate_cpu_dense_differential"};
   constexpr std::string_view kScheduledPerGateAndOriginalFinalAccuracyScope{
@@ -3323,6 +3649,10 @@ void WriteResult(const Options& options,
         "explicit finalization; final exports, digest, and comparison "
         "excluded; distribution and observable metrics are also performed "
         "after and excluded";
+  }
+  if (status != "PASS") {
+    timing_scope =
+        "not_comparable_failure_record_primary_timing_unavailable";
   }
   JsonOwner root(json_object_new_object());
   json_object_object_add(root.get(), "schema_version", json_object_new_int(1));
@@ -3518,7 +3848,22 @@ void WriteResult(const Options& options,
   json_object_object_add(
       root.get(), "execution_policy_digest_scope",
       json_object_new_string(
-          "complete_cli_backend_execution_policy_v1"));
+          "complete_cli_state_evolution_policy_v3_"
+          "observer_choices_excluded"));
+  const std::string observer_evidence_policy_digest =
+      ObserverEvidencePolicyDigest(options);
+  json_object_object_add(
+      root.get(), "observer_evidence_policy_digest",
+      json_object_new_string(
+          observer_evidence_policy_digest.c_str()));
+  json_object_object_add(
+      root.get(), "observer_evidence_policy_digest_algorithm",
+      json_object_new_string("sha256"));
+  json_object_object_add(
+      root.get(), "observer_evidence_policy_digest_scope",
+      json_object_new_string(
+          "complete_cli_observer_evidence_policy_v1_"
+          "sync_export_trace_choices"));
   json_object_object_add(
       root.get(), "gate_scratch_reuse",
       json_object_new_boolean(options.gate_scratch_reuse));
@@ -3633,22 +3978,50 @@ void WriteResult(const Options& options,
             static_cast<std::uint64_t>(device_properties.totalGlobalMem)));
   }
 #endif
-  json_object_object_add(root.get(), "elapsed_ns",
-                         json_object_new_double(elapsed_ns));
+  const bool primary_timing_comparable = status == "PASS";
+  json_object_object_add(
+      root.get(), "primary_timing_comparable",
+      json_object_new_boolean(primary_timing_comparable));
+  json_object_object_add(
+      root.get(), "elapsed_ns",
+      primary_timing_comparable
+          ? json_object_new_double(*elapsed_ns)
+          : nullptr);
   json_object_object_add(
       root.get(), "elapsed_ns_including_layout_preprocessing",
-      json_object_new_double(
-          elapsed_ns + layout_preprocessing_elapsed_ns));
+      primary_timing_comparable
+          ? json_object_new_double(
+                *elapsed_ns + layout_preprocessing_elapsed_ns)
+          : nullptr);
   json_object_object_add(
       root.get(), "transformation_preprocessing_elapsed_ns",
-      json_object_new_double(
-          schedule_plan.preprocessing_elapsed_ns +
-          layout_preprocessing_elapsed_ns));
+      primary_timing_comparable
+          ? json_object_new_double(
+                schedule_plan.preprocessing_elapsed_ns +
+                layout_preprocessing_elapsed_ns)
+          : nullptr);
   json_object_object_add(
       root.get(), "elapsed_ns_including_transformation_preprocessing",
-      json_object_new_double(
-          elapsed_ns + layout_preprocessing_elapsed_ns +
-          schedule_plan.preprocessing_elapsed_ns));
+      primary_timing_comparable
+          ? json_object_new_double(
+                *elapsed_ns + layout_preprocessing_elapsed_ns +
+                schedule_plan.preprocessing_elapsed_ns)
+          : nullptr);
+  json_object_object_add(
+      root.get(), "failure_wall_elapsed_ns",
+      !primary_timing_comparable && elapsed_ns.has_value()
+          ? json_object_new_double(*elapsed_ns)
+          : nullptr);
+  json_object_object_add(
+      root.get(), "failure_wall_elapsed_scope",
+      primary_timing_comparable
+          ? nullptr
+          : json_object_new_string(
+                elapsed_ns.has_value()
+                    ? "execution_start through exception and successful "
+                      "backend fence; may include partial observer/reference "
+                      "work"
+                    : "not_measured_execution_not_started"));
   json_object_object_add(root.get(), "accuracy_scope",
                          json_object_new_string(accuracy_scope.c_str()));
   json_object_object_add(root.get(), "numerical_contract",
@@ -3711,8 +4084,31 @@ void WriteResult(const Options& options,
           ? json_object_new_double(*achieved_final_fidelity)
           : nullptr);
   json_object_object_add(
+      root.get(), "achieved_final_fidelity_semantics",
+      json_object_new_string(
+          "final_normalized_squared_state_overlap"));
+  json_object_object_add(
+      root.get(), "fidelity_semantics",
+      json_object_new_string(
+          "minimum_normalized_squared_state_overlap_across_validated_"
+          "gate_prefixes_and_final_comparisons"));
+  json_object_object_add(
       root.get(), "fidelity_definition",
       json_object_new_string("normalized_squared_state_overlap"));
+  json_object_object_add(
+      root.get(), "measured_squared_fidelity_physical_minimum",
+      json_object_new_double(0.0));
+  json_object_object_add(
+      root.get(), "measured_squared_fidelity_physical_maximum",
+      json_object_new_double(1.0));
+  json_object_object_add(
+      root.get(), "measured_squared_fidelity_roundoff_policy",
+      json_object_new_string(
+          sparseq::kMeasuredSquaredFidelityRoundoffPolicy.data()));
+  json_object_object_add(
+      root.get(), "measured_squared_fidelity_roundoff_absolute_slack",
+      json_object_new_double(
+          sparseq::kMeasuredSquaredFidelityBoundarySlack));
   json_object_object_add(root.get(), "accuracy_validated",
                          json_object_new_boolean(accuracy.has_value()));
   if (accuracy.has_value()) {
@@ -3764,6 +4160,21 @@ void WriteResult(const Options& options,
       root.get(), "termination_reason",
       termination_reason.has_value()
           ? json_object_new_string(termination_reason->c_str())
+          : nullptr);
+  json_object_object_add(
+      root.get(), "failure_backend_fence_status",
+      failure_backend_fence_status.has_value()
+          ? json_object_new_string(
+                failure_backend_fence_status->c_str())
+          : nullptr);
+  json_object_object_add(
+      root.get(), "failure_elapsed_includes_backend_fence",
+      failure_backend_fence_status.has_value()
+          ? json_object_new_boolean(
+                *failure_backend_fence_status ==
+                    "completed_before_failure_elapsed_measurement" ||
+                *failure_backend_fence_status ==
+                    "already_completed_before_failure_elapsed_measurement")
           : nullptr);
   json_object_object_add(root.get(), "verified_each_gate",
                          json_object_new_boolean(verified_each_gate));
@@ -3889,6 +4300,82 @@ void WriteResult(const Options& options,
           ? json_object_new_double(
                 final_state_evidence->layout_restore_elapsed_ns)
           : nullptr);
+  json_object_object_add(
+      root.get(), "per_gate_state_digest_trace_requested",
+      json_object_new_boolean(
+          options.per_gate_state_digest_trace));
+  json_object_object_add(
+      root.get(), "per_gate_state_digest_trace_scope",
+      json_object_new_string(
+          options.per_gate_state_digest_trace
+              ? "correctness_only_post_gate_canonical_logical_state_"
+                "digest_outside_primary_backend_timing_claim"
+              : "not_requested"));
+  json_object_object_add(
+      root.get(), "per_gate_state_digest_trace_count",
+      json_object_new_uint64(
+          per_gate_state_digest_trace.size()));
+  json_object* per_gate_digests = json_object_new_array_ext(
+      JsonArrayCapacity(per_gate_state_digest_trace.size()));
+  double per_gate_digest_trace_elapsed_ns = 0.0;
+  for (const PerGateStateDigestEvidence& item :
+       per_gate_state_digest_trace) {
+    if (!std::isfinite(item.evidence_elapsed_ns) ||
+        item.evidence_elapsed_ns < 0.0 ||
+        !std::isfinite(item.state.digest_elapsed_ns) ||
+        item.state.digest_elapsed_ns < 0.0) {
+      throw std::logic_error(
+          "per-gate state digest trace has invalid timing evidence");
+    }
+    per_gate_digest_trace_elapsed_ns +=
+        item.evidence_elapsed_ns;
+    json_object* object = json_object_new_object();
+    json_object_object_add(
+        object, "gate_index",
+        json_object_new_uint64(item.gate_index));
+    json_object_object_add(
+        object, "final_state_digest",
+        json_object_new_string(
+            item.state.final_state_digest.c_str()));
+    json_object_object_add(
+        object, "final_state_semantic_digest",
+        json_object_new_string(
+            item.state.final_state_semantic_digest.c_str()));
+    json_object_object_add(
+        object, "exact_support_digest",
+        json_object_new_string(
+            item.state.exact_support_digest.c_str()));
+    json_object_object_add(
+        object, "exact_support_amplitudes",
+        json_object_new_uint64(
+            item.state.exact_support_amplitudes));
+    json_object_object_add(
+        object, "final_state_finite",
+        json_object_new_boolean(item.state.finite));
+    json_object_object_add(
+        object, "state_amplitudes",
+        json_object_new_uint64(
+            item.state.state_amplitudes));
+    json_object_object_add(
+        object, "digest_elapsed_ns",
+        json_object_new_double(
+            item.state.digest_elapsed_ns));
+    json_object_object_add(
+        object, "evidence_elapsed_ns",
+        json_object_new_double(item.evidence_elapsed_ns));
+    json_object_array_add(per_gate_digests, object);
+  }
+  json_object_object_add(
+      root.get(), "per_gate_state_digest_trace",
+      per_gate_digests);
+  json_object_object_add(
+      root.get(), "per_gate_state_digest_trace_elapsed_ns",
+      json_object_new_double(
+          per_gate_digest_trace_elapsed_ns));
+  json_object_object_add(
+      root.get(),
+      "per_gate_state_digest_trace_excluded_from_primary_timing",
+      json_object_new_boolean(true));
   const auto& stats = backend.stats();
   const auto* cpu_budgeted =
       dynamic_cast<const sparseq::BudgetedBlockSparseBackend*>(
@@ -3898,6 +4385,10 @@ void WriteResult(const Options& options,
       dynamic_cast<
           const sparseq::CudaBudgetedBlockSparseBackend*>(
           &backend);
+  const sparseq::AccuracyLedger* approximation_shadow_ledger =
+      cuda_budgeted != nullptr
+          ? cuda_budgeted->shadow_ledger()
+          : nullptr;
 #endif
   const sparseq::AccuracyLedger* approximation_ledger =
       cpu_budgeted != nullptr ? &cpu_budgeted->ledger() : nullptr;
@@ -3910,8 +4401,36 @@ void WriteResult(const Options& options,
     approximation_ledger = &cuda_budgeted->ledger();
     approximation_backend_role =
         "gpu_resident_retained_mass_performance_backend";
+    const bool shadow_requested =
+        options.approximation_publication == "shadow-no-delete";
+    if (shadow_requested !=
+        (approximation_shadow_ledger != nullptr)) {
+      throw std::logic_error(
+          "CUDA budgeted shadow ledger differs from CLI publication mode");
+    }
+    if (cuda_budgeted
+            ->approximation_selection_witness_enabled() !=
+            options.approximation_selection_witness ||
+        !cuda_budgeted
+             ->approximation_selection_witnesses_valid()) {
+      throw std::logic_error(
+          "CUDA approximation selection witness request, receipt "
+          "cardinality, identity, or binding digest is invalid");
+    }
   }
 #endif
+  json_object_object_add(
+      root.get(), "approximation_selection_witness_requested",
+      json_object_new_boolean(
+          options.approximation_selection_witness));
+  json_object_object_add(
+      root.get(), "approximation_selection_witness_scope",
+      json_object_new_string(
+          options.approximation_selection_witness
+              ? "correctness_only_pre_restoration_candidate_logical_ids_"
+                "and_approximate_keep_flags_device_to_host_sha256_"
+                "outside_timed_runs"
+              : "not_requested"));
   if (approximation_ledger != nullptr) {
     if (approximation_ledger->contract().id !=
         options.accuracy_contract) {
@@ -3927,10 +4446,89 @@ void WriteResult(const Options& options,
             "approximation receipt is not bound to the CLI policy");
       }
     }
+#ifdef SPARSEQ_HAS_CUDA
+    if (approximation_shadow_ledger != nullptr) {
+      if (approximation_shadow_ledger->contract().id !=
+          options.accuracy_contract) {
+        throw std::logic_error(
+            "shadow ledger contract differs from CLI policy");
+      }
+      for (const sparseq::ApproximationReceipt& receipt :
+           approximation_shadow_ledger->receipts()) {
+        if (receipt.policy_digest != expected_digest) {
+          throw std::logic_error(
+              "shadow approximation receipt is not bound to the CLI policy");
+        }
+      }
+      const sparseq::CudaBudgetedPruningCounters& counters =
+          cuda_budgeted->pruning_counters();
+      const std::uint64_t shadow_receipt_count =
+          static_cast<std::uint64_t>(
+              approximation_shadow_ledger->receipts().size());
+      const bool valid_shadow_restore_timing =
+          std::isfinite(counters.shadow_restore_elapsed_ns) &&
+          counters.shadow_restore_elapsed_ns >= 0.0;
+      const bool valid_shadow_restore_kernel_count =
+          counters.shadow_restore_passes <=
+                  std::numeric_limits<std::uint64_t>::max() / 2U &&
+          counters.shadow_restore_device_kernel_launches ==
+              counters.shadow_restore_passes * 2U;
+      if (approximation_ledger->cumulative_debit() != 0.0 ||
+          !approximation_ledger->receipts().empty() ||
+          approximation_shadow_ledger->semantic_generation() !=
+              approximation_ledger->semantic_generation() ||
+          counters.approximation_commits != 0U ||
+          counters.approximately_deleted_blocks != 0U ||
+          counters.device_renormalizations != 0U ||
+          counters.shadow_admissions != shadow_receipt_count ||
+          counters.shadow_publication_vetoes !=
+              counters.shadow_admissions ||
+          counters.shadow_restore_passes !=
+              counters.shadow_publication_vetoes ||
+          !valid_shadow_restore_kernel_count ||
+          (counters.shadow_restore_passes == 0U) !=
+              (counters.shadow_restore_host_scalar_bytes == 0U) ||
+          !valid_shadow_restore_timing) {
+        throw std::logic_error(
+            "shadow-no-delete mode violated the exact realized trajectory "
+            "or shadow-ledger/restoration synchronization");
+      }
+    }
+#endif
+    const char* deletion_authority =
+        options.accuracy_contract ==
+                sparseq::AccuracyContractId::kExact
+            ? "none_exact_contract"
+            : (options.approximation_publication ==
+                       "shadow-no-delete"
+                   ? "none_shadow_counterfactual_only"
+                   : "accuracy_ledger_commit");
     json_object_object_add(
         root.get(), "approximation_policy_name",
         json_object_new_string(
             ApproximationPolicyName(options.approximation_policy)));
+    json_object_object_add(
+        root.get(), "approximation_publication_mode",
+        json_object_new_string(
+            cpu_budgeted != nullptr
+                ? "commit"
+                : ApproximationPublicationModeName(options)));
+    json_object_object_add(
+        root.get(), "approximation_deletion_authority",
+        json_object_new_string(deletion_authority));
+    json_object_object_add(
+        root.get(), "shadow_trajectory_role",
+#ifdef SPARSEQ_HAS_CUDA
+        approximation_shadow_ledger != nullptr
+              ? json_object_new_string(
+                  "exact_state_counterfactual_decision_trace_plus_shadow_"
+                  "restoration_charged_proxy_not_pure_controller_and_not_"
+                  "realized_approximate_trajectory")
+            : nullptr
+#else
+        nullptr
+#endif
+    );
     json_object_object_add(
         root.get(), "approximation_backend_role",
         json_object_new_string(approximation_backend_role));
@@ -3968,6 +4566,12 @@ void WriteResult(const Options& options,
     json_object_object_add(
         policy_config, "approximation_interval",
         json_object_new_uint64(options.approximation_interval));
+    json_object_object_add(
+        policy_config, "approximation_publication_mode",
+        json_object_new_string(
+            cpu_budgeted != nullptr
+                ? "commit"
+                : ApproximationPublicationModeName(options)));
     json_object_object_add(
         policy_config, "gate_scratch_reuse",
         json_object_new_boolean(options.gate_scratch_reuse));
@@ -4062,12 +4666,18 @@ void WriteResult(const Options& options,
         root.get(), "approximation_policy_digest_scope",
         json_object_new_string(
             cpu_budgeted != nullptr
-                ? "complete_cli_policy_trace_v2_rational_budget_"
-                  "outward_rounding"
-                : "cuda_backend_contract_trigger_retained_mass_precision_"
-                  "geometry_signed_monomial_support_only_projection_mode_"
-                  "ordered_epoch_plan_roi_threshold_trace_v2_rational_"
-                  "budget_outward_rounding"));
+                ? "complete_cli_policy_publication_mode_trace_v3_"
+                  "rational_budget_outward_rounding"
+                : (UsesPublicationExecutionPolicyV2(options)
+                       ? "cuda_backend_contract_trigger_retained_mass_"
+                         "precision_geometry_signed_monomial_support_only_"
+                         "projection_mode_publication_mode_ordered_epoch_"
+                         "plan_roi_threshold_trace_v2_rational_budget_"
+                         "outward_rounding"
+                       : "cuda_backend_contract_trigger_retained_mass_"
+                         "precision_geometry_signed_monomial_support_only_"
+                         "projection_mode_ordered_epoch_plan_roi_threshold_"
+                         "trace_v2_rational_budget_outward_rounding")));
     json_object_object_add(
         root.get(), "approximation_cumulative_debit",
         json_object_new_double(
@@ -4076,6 +4686,64 @@ void WriteResult(const Options& options,
         root.get(), "approximation_semantic_generation",
         json_object_new_uint64(
             approximation_ledger->semantic_generation()));
+    json_object_object_add(
+        root.get(), "approximation_shadow_cumulative_debit",
+#ifdef SPARSEQ_HAS_CUDA
+        approximation_shadow_ledger != nullptr
+            ? json_object_new_double(
+                  approximation_shadow_ledger->cumulative_debit())
+            : nullptr
+#else
+        nullptr
+#endif
+    );
+    json_object_object_add(
+        root.get(), "approximation_shadow_receipt_count",
+#ifdef SPARSEQ_HAS_CUDA
+        approximation_shadow_ledger != nullptr
+            ? json_object_new_uint64(
+                  approximation_shadow_ledger->receipts().size())
+            : nullptr
+#else
+        nullptr
+#endif
+    );
+    json_object_object_add(
+        root.get(), "approximation_shadow_semantic_generation",
+#ifdef SPARSEQ_HAS_CUDA
+        approximation_shadow_ledger != nullptr
+            ? json_object_new_uint64(
+                  approximation_shadow_ledger->semantic_generation())
+            : nullptr
+#else
+        nullptr
+#endif
+    );
+    json_object_object_add(
+        root.get(), "approximation_shadow_receipts",
+#ifdef SPARSEQ_HAS_CUDA
+        approximation_shadow_ledger != nullptr
+            ? [&]() {
+                json_object* shadow_receipts =
+                    json_object_new_array_ext(
+                        JsonArrayCapacity(
+                            approximation_shadow_ledger
+                                ->receipts()
+                                .size()));
+                for (const sparseq::ApproximationReceipt& receipt :
+                     approximation_shadow_ledger->receipts()) {
+                  json_object_array_add(
+                      shadow_receipts,
+                      ApproximationReceiptJson(
+                          receipt, policy_digest_algorithm));
+                }
+                return shadow_receipts;
+              }()
+            : nullptr
+#else
+        nullptr
+#endif
+    );
     json_object* receipts = json_object_new_array_ext(
         JsonArrayCapacity(approximation_ledger->receipts().size()));
     for (const sparseq::ApproximationReceipt& receipt :
@@ -4091,6 +4759,83 @@ void WriteResult(const Options& options,
             approximation_ledger->receipts().size()));
     json_object_object_add(
         root.get(), "approximation_receipts", receipts);
+#ifdef SPARSEQ_HAS_CUDA
+    if (cuda_budgeted != nullptr) {
+      const auto& actual_selection_witnesses =
+          cuda_budgeted->approximation_selection_witnesses();
+      const auto& shadow_selection_witnesses =
+          cuda_budgeted
+              ->approximation_shadow_selection_witnesses();
+      json_object* actual_witnesses =
+          json_object_new_array_ext(
+              JsonArrayCapacity(
+                  actual_selection_witnesses.size()));
+      for (const sparseq::ApproximationSelectionWitness& witness :
+           actual_selection_witnesses) {
+        json_object_array_add(
+            actual_witnesses,
+            ApproximationSelectionWitnessJson(
+                witness, policy_digest_algorithm));
+      }
+      json_object* shadow_witnesses =
+          json_object_new_array_ext(
+              JsonArrayCapacity(
+                  shadow_selection_witnesses.size()));
+      for (const sparseq::ApproximationSelectionWitness& witness :
+           shadow_selection_witnesses) {
+        json_object_array_add(
+            shadow_witnesses,
+            ApproximationSelectionWitnessJson(
+                witness, policy_digest_algorithm));
+      }
+      json_object_object_add(
+          root.get(), "approximation_selection_witness_count",
+          json_object_new_uint64(
+              actual_selection_witnesses.size()));
+      json_object_object_add(
+          root.get(), "approximation_selection_witnesses",
+          actual_witnesses);
+      json_object_object_add(
+          root.get(),
+          "approximation_shadow_selection_witness_count",
+          json_object_new_uint64(
+              shadow_selection_witnesses.size()));
+      json_object_object_add(
+          root.get(),
+          "approximation_shadow_selection_witnesses",
+          shadow_witnesses);
+    } else {
+      json_object_object_add(
+          root.get(), "approximation_selection_witness_count",
+          nullptr);
+      json_object_object_add(
+          root.get(), "approximation_selection_witnesses",
+          nullptr);
+      json_object_object_add(
+          root.get(),
+          "approximation_shadow_selection_witness_count",
+          nullptr);
+      json_object_object_add(
+          root.get(),
+          "approximation_shadow_selection_witnesses",
+          nullptr);
+    }
+#else
+    json_object_object_add(
+        root.get(), "approximation_selection_witness_count",
+        nullptr);
+    json_object_object_add(
+        root.get(), "approximation_selection_witnesses",
+        nullptr);
+    json_object_object_add(
+        root.get(),
+        "approximation_shadow_selection_witness_count",
+        nullptr);
+    json_object_object_add(
+        root.get(),
+        "approximation_shadow_selection_witnesses",
+        nullptr);
+#endif
     if (cpu_budgeted != nullptr) {
       json_object_object_add(
           root.get(), "approximation_counters",
@@ -4167,6 +4912,12 @@ void WriteResult(const Options& options,
     json_object_object_add(
         root.get(), "approximation_policy_name", nullptr);
     json_object_object_add(
+        root.get(), "approximation_publication_mode", nullptr);
+    json_object_object_add(
+        root.get(), "approximation_deletion_authority", nullptr);
+    json_object_object_add(
+        root.get(), "shadow_trajectory_role", nullptr);
+    json_object_object_add(
         root.get(), "approximation_backend_role", nullptr);
     json_object_object_add(
         root.get(), "approximation_policy_config", nullptr);
@@ -4186,9 +4937,31 @@ void WriteResult(const Options& options,
     json_object_object_add(
         root.get(), "approximation_semantic_generation", nullptr);
     json_object_object_add(
+        root.get(), "approximation_shadow_cumulative_debit", nullptr);
+    json_object_object_add(
+        root.get(), "approximation_shadow_receipt_count", nullptr);
+    json_object_object_add(
+        root.get(), "approximation_shadow_semantic_generation", nullptr);
+    json_object_object_add(
+        root.get(), "approximation_shadow_receipts", nullptr);
+    json_object_object_add(
         root.get(), "approximation_receipt_count", nullptr);
     json_object_object_add(
         root.get(), "approximation_receipts", nullptr);
+    json_object_object_add(
+        root.get(), "approximation_selection_witness_count",
+        nullptr);
+    json_object_object_add(
+        root.get(), "approximation_selection_witnesses",
+        nullptr);
+    json_object_object_add(
+        root.get(),
+        "approximation_shadow_selection_witness_count",
+        nullptr);
+    json_object_object_add(
+        root.get(),
+        "approximation_shadow_selection_witnesses",
+        nullptr);
     json_object_object_add(
         root.get(), "approximation_counters", nullptr);
     json_object_object_add(
@@ -4579,7 +5352,13 @@ int main(int argc, char** argv) {
   std::optional<sparseq::WireLayoutPlan> layout_plan;
   std::unique_ptr<sparseq::Backend> backend;
   std::optional<std::chrono::steady_clock::time_point> execution_start;
+  bool backend_initialization_attempted = false;
+  bool backend_initialization_completed = false;
+  bool backend_gate_attempted = false;
+  bool backend_gate_attempt_requires_finalization = false;
   double layout_preprocessing_elapsed_ns = 0.0;
+  std::vector<PerGateStateDigestEvidence>
+      per_gate_state_digest_trace;
   NumericalBudget numerical_budget{};
   try {
     options = ParseArguments(argc, argv);
@@ -4639,7 +5418,16 @@ int main(int argc, char** argv) {
     options->gate_trace_reserve = circuit->gates.size();
     numerical_budget = MakeNumericalBudget(*options, circuit->gates.size());
     backend = MakeBackend(*options);
+    // Initialize may grow to contain asynchronous device work. If it throws,
+    // no generic Backend contract can prove that stats/export are safe, so
+    // the failure path suppresses machine-readable backend evidence.
+    backend_initialization_attempted = true;
     backend->Initialize(circuit->num_qubits);
+    backend_initialization_completed = true;
+    if (options->per_gate_state_digest_trace) {
+      per_gate_state_digest_trace.reserve(
+          circuit->gates.size());
+    }
 
     sparseq::BackendConfig reference_config;
     reference_config.precision = options->precision;
@@ -4692,11 +5480,20 @@ int main(int argc, char** argv) {
     std::optional<std::vector<std::complex<double>>>
         last_per_gate_reference_state;
     double reference_mass_concentration_elapsed_ns = 0.0;
+    double per_gate_state_digest_trace_elapsed_ns = 0.0;
     std::string accuracy_scope = "not_computed";
     execution_start = std::chrono::steady_clock::now();
     for (std::size_t gate_index = 0U;
          gate_index < circuit->gates.size(); ++gate_index) {
+      // Set this before entering ApplyGate: a throwing asynchronous backend
+      // may already have enqueued device work.  It remains set across later
+      // observer failures because successful ApplyGate does not itself imply
+      // host-visible completion.
+      backend_gate_attempted = true;
+      backend_gate_attempt_requires_finalization = true;
       backend->ApplyGate(execution_circuit->gates[gate_index]);
+      std::optional<std::vector<std::complex<double>>>
+          canonical_backend_state;
       if (reference) {
         reference->ApplyGate(
             options->verify_each_gate
@@ -4706,20 +5503,21 @@ int main(int argc, char** argv) {
         if (options->verify_each_gate) {
           std::vector<std::complex<double>> reference_state =
               reference->ExportState();
-          const Accuracy current =
+          canonical_backend_state =
+              CanonicalExportState(
+                  *backend, layout_plan->logical_to_physical);
+          Accuracy current =
               CompareStates(
-                  CanonicalExportState(
-                      *backend, layout_plan->logical_to_physical),
-                  reference_state);
+                  *canonical_backend_state, reference_state);
+          ValidateMeasuredAccuracy(
+              "per-gate differential", current, *options,
+              numerical_budget);
           worst_accuracy.relative_l2 =
               std::max(worst_accuracy.relative_l2, current.relative_l2);
           worst_accuracy.norm_drift =
               std::max(worst_accuracy.norm_drift, current.norm_drift);
           worst_accuracy.fidelity =
               std::min(worst_accuracy.fidelity, current.fidelity);
-          ValidateMeasuredAccuracy(
-              "per-gate differential", current, *options,
-              numerical_budget);
           if (!reference_mass_concentration.has_value()) {
             throw std::logic_error(
                 "per-gate reference mass concentration was not initialized");
@@ -4755,11 +5553,36 @@ int main(int argc, char** argv) {
         original_order_reference->ApplyGate(
             circuit->gates[gate_index]);
       }
+      if (options->per_gate_state_digest_trace) {
+        const auto evidence_start =
+            std::chrono::steady_clock::now();
+        if (!canonical_backend_state.has_value()) {
+          canonical_backend_state =
+              CanonicalExportState(
+                  *backend,
+                  layout_plan->logical_to_physical);
+        }
+        PerGateStateDigestEvidence evidence;
+        evidence.gate_index =
+            static_cast<std::uint64_t>(gate_index);
+        evidence.state = DigestCanonicalStateEvidence(
+            *canonical_backend_state);
+        evidence.evidence_elapsed_ns =
+            std::chrono::duration<double, std::nano>(
+                std::chrono::steady_clock::now() -
+                evidence_start)
+                .count();
+        per_gate_state_digest_trace_elapsed_ns +=
+            evidence.evidence_elapsed_ns;
+        per_gate_state_digest_trace.push_back(
+            std::move(evidence));
+      }
     }
     // A successful run may not leave logical gate work hidden in a host-side
     // queue. Include the backend's explicit materialization boundary in the
-    // reported end-to-end execution interval.
+    // reported charged gate-path interval.
     backend->Finalize();
+    backend_gate_attempt_requires_finalization = false;
     if (reference) {
       reference->Finalize();
     }
@@ -4778,7 +5601,8 @@ int main(int argc, char** argv) {
             .count();
     const double elapsed_ns = std::max(
         0.0, elapsed_ns_before_mass_exclusion -
-                 reference_mass_concentration_elapsed_ns);
+                 reference_mass_concentration_elapsed_ns -
+                 per_gate_state_digest_trace_elapsed_ns);
     if (reference_mass_concentration.has_value()) {
       const auto concentration_finalize_start =
           std::chrono::steady_clock::now();
@@ -4802,7 +5626,7 @@ int main(int argc, char** argv) {
       const std::vector<std::complex<double>>&
           scheduled_reference_state =
               *last_per_gate_reference_state;
-      const Accuracy final_accuracy =
+      Accuracy final_accuracy =
           CompareStates(canonical_state, scheduled_reference_state);
       ValidateMeasuredAccuracy(
           "final-state differential", final_accuracy, *options,
@@ -4821,7 +5645,7 @@ int main(int argc, char** argv) {
         const std::vector<std::complex<double>>
             original_order_reference_state =
                 original_order_reference->ExportState();
-        const Accuracy semantic_accuracy =
+        Accuracy semantic_accuracy =
             CompareStates(canonical_state,
                           original_order_reference_state);
         ValidateMeasuredAccuracy(
@@ -4859,7 +5683,7 @@ int main(int argc, char** argv) {
               *backend, layout_plan->logical_to_physical);
       const std::vector<std::complex<double>> reference_state =
           reference->ExportState();
-      const Accuracy current =
+      Accuracy current =
           CompareStates(canonical_state, reference_state);
       ValidateMeasuredAccuracy(
           "final-state differential", current, *options,
@@ -4873,7 +5697,7 @@ int main(int argc, char** argv) {
           "final_state_" + options->verification_backend + "_differential";
     } else if (options->verify_each_gate &&
                original_order_reference) {
-      const Accuracy current =
+      Accuracy current =
           CompareStates(
               CanonicalExportState(
                   *backend, layout_plan->logical_to_physical),
@@ -4902,33 +5726,79 @@ int main(int argc, char** argv) {
     }
     WriteResult(*options, *circuit, *schedule_plan,
                 *execution_circuit, *layout_plan,
-                layout_preprocessing_elapsed_ns, *backend, elapsed_ns,
+                layout_preprocessing_elapsed_ns, *backend,
+                std::optional<double>{elapsed_ns},
                 measured_accuracy, achieved_final_fidelity,
                 final_state_observable_accuracy, final_state_evidence,
+                per_gate_state_digest_trace,
                 reference_mass_concentration,
                 accuracy_scope, numerical_budget, *platform, "PASS",
-                std::nullopt);
+                std::nullopt, std::nullopt);
   } catch (const std::exception& error) {
     std::cerr << "sparseq-run: " << error.what() << '\n';
+    bool backend_is_safe_for_failure_evidence = true;
+    std::string failure_backend_fence_status =
+        backend_gate_attempted
+            ? "already_completed_before_failure_elapsed_measurement"
+            : "not_required_before_backend_gate_attempt";
+    if (backend != nullptr && backend_initialization_attempted &&
+        !backend_initialization_completed) {
+      backend_is_safe_for_failure_evidence = false;
+      std::cerr
+          << "sparseq-run: backend initialization did not complete; "
+             "suppressing potentially unfenced machine-readable backend "
+             "evidence\n";
+    }
+    if (backend != nullptr &&
+        backend_gate_attempt_requires_finalization &&
+        backend_is_safe_for_failure_evidence) {
+      try {
+        // Fence before reading stats or stopping the failure timer.  If this
+        // fails, the backend may still own in-flight work; preserve the
+        // original exception and deliberately emit no potentially unsafe
+        // machine-readable record.
+        backend->Finalize();
+        backend_gate_attempt_requires_finalization = false;
+        failure_backend_fence_status =
+            "completed_before_failure_elapsed_measurement";
+      } catch (const std::exception& fence_error) {
+        backend_is_safe_for_failure_evidence = false;
+        std::cerr
+            << "sparseq-run: could not fence failed execution; "
+               "preserving original exception and suppressing unsafe "
+               "failure evidence: "
+            << fence_error.what() << '\n';
+      } catch (...) {
+        backend_is_safe_for_failure_evidence = false;
+        std::cerr
+            << "sparseq-run: could not fence failed execution; "
+               "preserving original exception and suppressing unsafe "
+               "failure evidence: non-standard exception\n";
+      }
+    }
     if (options.has_value() && platform.has_value() && circuit.has_value() &&
         schedule_plan.has_value() && execution_circuit.has_value() &&
         layout_plan.has_value() &&
-        backend != nullptr) {
-      const double elapsed_ns = execution_start.has_value()
-                                    ? std::chrono::duration<double, std::nano>(
-                                          std::chrono::steady_clock::now() -
-                                          *execution_start)
-                                          .count()
-                                    : 0.0;
+        backend != nullptr && backend_is_safe_for_failure_evidence) {
+      const std::optional<double> elapsed_ns =
+          execution_start.has_value()
+              ? std::optional<double>(
+                    std::chrono::duration<double, std::nano>(
+                        std::chrono::steady_clock::now() -
+                        *execution_start)
+                        .count())
+              : std::nullopt;
       try {
         WriteResult(*options, *circuit, *schedule_plan,
                     *execution_circuit, *layout_plan,
                     layout_preprocessing_elapsed_ns, *backend, elapsed_ns,
                     std::nullopt, std::nullopt, std::nullopt,
-                    std::nullopt, std::nullopt,
+                    std::nullopt, per_gate_state_digest_trace,
+                    std::nullopt,
                     "failed_before_accuracy_validation",
                     numerical_budget, *platform, "FAIL",
-                    std::string{"exception"});
+                    std::string{"exception"},
+                    failure_backend_fence_status);
       } catch (const std::exception& write_error) {
         std::cerr << "sparseq-run: could not record failure: "
                   << write_error.what() << '\n';

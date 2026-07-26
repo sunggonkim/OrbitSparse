@@ -25,7 +25,7 @@
     \node[state] (input) {gate IR + controls\\sorted IDs + payload};
     \node[operation,right=of input] (dispatch) {certificate dispatcher\\
       proof gates omission};
-    \node[ablation,above=of dispatch] (estimator) {cost-only shadow\\
+    \node[ablation,above=of dispatch] (estimator) {cost-only estimator\\
       predict, never prune};
 
     \node[state,below=of dispatch] (frame) {pending coordinate frame\\

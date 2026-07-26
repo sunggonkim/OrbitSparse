@@ -27,8 +27,9 @@
 2. exact support가 충분히 작지 않을 때, 허용된 fidelity budget으로 어떤
    block/subtile/amplitude를 버려야 future compute와 memory가 가장 많이
    줄어드는가?
-3. `exact`, F99.99, F99, F95, F90에서 각 scheme의 end-to-end
-   time–peak-memory–accuracy Pareto frontier는 무엇인가?
+3. `exact`, F99.99, F99, F95, F90에서 각 scheme의 gate-path와
+   process-wall end-to-end time–peak-memory–accuracy Pareto frontier는
+   각각 무엇인가?
 4. wire/schedule/physical-slot/basis transform이 sparse lifetime을 늘리는가,
    아니면 transform·restore 비용 때문에 손해인가?
 5. density와 gate algebra를 보는 controller가 strongest fixed policy보다
@@ -135,7 +136,7 @@ raw와 normalized 값을 함께 기록한다. 서로 다른 qubit 수의 raw Ham
 | 등급 | 의미 | 논문 사용 |
 |---|---|---|
 | `exploratory` | dirty/unlocked/single-seed/smoke/mechanism isolation 중 하나 이상 | 설계 동기, 음성 결과, 다음 checkpoint 결정만 |
-| `artifact_qualified` | clean embedded SHA, immutable config/binary, fixed clocks·telemetry, complete manifest, independent processor, correctness join 통과 | 정확히 등록된 cell과 scope 안에서 measured result로 사용 |
+| `artifact_qualified` | clean embedded SHA, read-only copied·inode-pinned config/binary, fixed clocks·telemetry, complete hash manifest, independent processor, correctness join 통과 | 정확히 등록된 cell과 scope 안에서 measured result로 사용 |
 | `claim_promoted` | artifact-qualified + preregistered statistical count + held-out/natural coverage + strongest fair baseline + claim manifest | abstract/contribution/headline 및 제한된 일반화 |
 
 `artifact_qualified`가 자동으로 `claim_promoted`가 되지 않는다. path-isolation
@@ -293,12 +294,12 @@ future work로 남긴다. optional branch 실패가 core exact/retained-mass pap
 | CP0 | scope, literature, Previous Papers grammar | **PASS; submission refresh OPEN** | bounded ledger, intro table, A–D figure, paper build |
 | CP1 | clean source/baselines | **PASS at `e2d5c499`; production manifests ongoing** | strict build/tests, clean embedded SHA, versioned denominator |
 | CP2 | exact correctness authority | **IMPLEMENTED/PASS locally** | false-zero 0, q≤20 randomized/adversarial differential |
-| CP3 | density/cost/accuracy observability | **block-mass local + clean q8/q10 smoke PASS** | per-gate block \(K_F\)/density/AUC; amplitude \(k_F\), complete memory/byte accounting OPEN |
+| CP3 | density/cost/accuracy observability | **intrinsic/reference와 realized density 분리 구현; clean A0–A4 seal OPEN** | per-gate block \(K_F\)/density/AUC; amplitude \(k_F\), total-process/GPU memory와 metadata/DRAM byte accounting OPEN |
 | CP4 | production exact sparse engine | **PARTIAL** | natural favorable ≥1.5×; adverse auto overhead ≤10% |
 | CP5 | exact transforms | **R1 exploratory; R2/R4 one-shot KILL; R3 OPEN** | invariance + charged net Pareto improvement |
 | CP5D | exact payload sharing | **OPTIONAL OPEN** | collision-proof interning/COW or KILL dedup claim |
 | CP6 | prefix-safe approximation ledger | **IMPLEMENTED/PASS locally; production reseal OPEN** | rational/directed receipt, every-gate/final violation 0 |
-| CP7 | isolated approximate schemes | **PARTIAL** | each scheme isolated from controller and other schemes |
+| CP7 | isolated approximate schemes | **A0–A4 IMPLEMENTED/PASS locally; clean smoke seal OPEN** | A1↔A2 whole-engine, A2→A3 charged proxy, A3/A4 first-selection join |
 | CP8 | Jetson calibration | **one exact path artifact-qualified; full table OPEN** | held-out, planner-on, multi-gate, multi-q calibration |
 | CP9 | five-tier frontier | **current-schema q8/q10 smoke PASS; production OPEN** | q22 heavy-tail + q18 natural production, scheme-isolated |
 | CP10 | joint controller | **analytic exploratory; calibrated/learned OPEN** | numeric regret/overhead/OOD gates |
@@ -320,7 +321,7 @@ AI의 발전을 그대로 복제하지 않고 quantum-specific authority로 번�
 | SparseInfer/Grasp/SeerNet | cheap shadow predictor | cost-only attempt/ranking | 삭제 권한 없음 |
 | Spartan | density monitor와 format crossover | gate-signature calibration, sparse/dense switch | conversion 포함 |
 | ExTensor/SIGMA/SpArch/GAMMA | sparse join/merge locality | sorted active-ID complete-orbit join | actual index만 authority |
-| GMR/oFFN | static grouping/reordering | wire/index/physical-slot grouping | 일관된 bijection만 exact |
+| GMR/oFFN | static grouping/reordering | state·gate·control·I/O 전체에 전파한 wire/index/physical-slot bijection | \(U'=PUP^\dagger\)와 inverse map을 함께 적용할 때만 exact; 한쪽 row/column reorder는 다른 unitary |
 | DejaVu/ShadowLLM | async mask, global-vs-layer budget | horizon proposal, global-vs-gate ledger ablation | predicted mask로 state 삭제 금지 |
 | DAWS/WAS/Sparsing Law | multi-tier routing, sensitivity allocation, quality-floor curve | scheme portfolio, gate-aware debit allocation, \(k_F\) curve | task quality를 fidelity로 바꿔 부르지 않음 |
 | CATS/TEAL/WINA/LaRoSA | magnitude/rotation/top-\(k\) | fixed threshold, mass, basis ablation | unitary column-norm saliency는 magnitude로 퇴화 |
@@ -339,17 +340,33 @@ text에서 검증하지 못한 layout·restore·runtime-switch 세부를 추론�
 
 | Family | 이미 차지한 scope | sparseQ가 반드시 비교할 축 |
 |---|---|---|
-| qblaze, Jaques–Häner | sparse array, phase/permutation queue, cost policy | same-GPU queue/flush/materialization |
+| qblaze, Jaques–Häner | sparse array, phase/permutation queue; qblaze의 sampled support-change estimate에 따른 eager-flush 시점 선택 | same-GPU queue/flush/materialization; sample은 cost/schedule policy일 뿐 deletion authority가 아님 |
 | Q-GPU | zero chunk, qubit involvement, reorder, compression | structural interval vs runtime support |
 | GraFeyn/SparQSim/QPlayer | exact sparse/hybrid state simulation | common-circuit time, peak, gate coverage |
-| QuIDD/QMDD/MQT DDSIM/FlatDD/LIMDD | canonical sharing, variable order | payload interning/COW와 uniqueness cost |
+| QuIDD/QMDD/MQT DDSIM/FlatDD/LIMDD; BQSim | canonical sharing, variable order; circuit/gate-DD GPU batch task graph | payload interning/COW와 uniqueness cost; operator/circuit structure를 runtime state support와 분리 |
 | Lazy Qubit Reordering | dependency-preserving distributed reorder | Perlmutter communication baseline |
 | Ferreira/TruSTS | retained-mass/top-\(k\) sparse tensor | achieved-\(F\), sort/temp support |
 | Randomized truncation | deterministic pure-state top-\(k\)와 randomized mixed-state trace-distance bound | pure-state fidelity oracle와 mixed-state baseline을 분리 |
+| Schwarz–Van den Nest sparse-output theory | selected circuit family의 approximately sparse final measurement distribution promise | final output sparsity를 every-gate state-vector support/lifetime과 분리 |
 | BASS | local basis adaptation + top-\(k\) | RDM/conjugation/restore charged cost |
 | AALC/SC19/BMQSim | lossy state compression | iso-fidelity/iso-memory codec cost |
 | Maestro/affine tracker | support/backend prediction | cost-only selector regret |
 | cuStateVec/cuStateVec Ex | dense single/distributed GPU | fastest validated dense denominator |
+
+qblaze의 작은 state sample은 queued single-qubit work를 eager flush했을 때
+destructive interference로 support가 바뀔 가능성을 추정해 **flush timing**을
+선택한다. 이는 실행 비용을 고르는 sampled policy이며 amplitude/block 삭제,
+zero certification, approximation receipt 권한이 아니다. sparseQ predictor도
+같은 경계를 가져 proposal/attempt만 만들고 exact witness 또는 receipt만
+publication을 승인한다.
+
+가장 가까운 exact GPU sparse baseline인 qblaze와 approximate GPU
+retained-mass baseline인 qstvec/Ferreira는 이름만 related work에 두지 않는다.
+공개 저장소의 commit, submodule, compiler/CUDA, build flag, circuit 변환,
+gate coverage, output contract와 timing scope를 고정해 같은 GPU에서 실행한다.
+현재 parser/semantics와 공정하게 맞출 수 없으면 재현 가능한 build log와
+구체적 incompatibility를 남기고 해당 cell을 `excluded_with_reason`으로
+표시한다. published speedup을 sparseQ denominator로 복사하지 않는다.
 
 ### 4.3 Paper format
 
@@ -488,6 +505,10 @@ block에도 block mass를 정렬한 \(K_F^{(b)}(g)\), normalized
 \(\kappa_F^{(b)}=K_F^{(b)}/L\)를 정의한다. 반드시
 F99.99/F99/F95/F90의 curve를 모두 기록한다. `actual retained support`와
 `minimum support sufficient for retained mass`를 혼용하지 않는다.
+또한 CPU dense exact trajectory의 intrinsic reference density, 각 backend의
+realized representation density, A4의 post-projection approximate density를
+서로 다른 필드와 plot 축으로 유지한다. 특히 A0의 dense representation
+density 100%를 workload 자체가 dense하다는 근거로 사용하지 않는다.
 
 sparse lifetime은 한 시점의 density가 아니라 gate prefix 전체의 normalized
 area로 보고한다.
@@ -632,6 +653,17 @@ CP4 planner-on natural speedup으로 사용하지 않는다.
 
 ### 7.1 Reordering invariance table
 
+Hilbert-space wire/index transform은 단순한 배열 shuffle이 아니다. logical
+bijection \(\pi\)가 만드는 permutation \(P_\pi\)에 대해 transformed
+representation은 initial state \(P_\pi|\psi_0\rangle\), 각 gate
+\(U'_g=P_\pi U_gP_\pi^\dagger\), observable
+\(O'=P_\pi OP_\pi^\dagger\)를 일관되게 사용하고 final state/sample/export에는
+\(P_\pi^\dagger\)를 적용한다. target과 control qubit뿐 아니라 control value,
+classical output bit, registered observable의 wire도 같은 \(\pi\)로 rewrite한다.
+R3 physical-slot transform은 Hilbert-space operator를 바꾸지 않지만 모든
+logical-block lookup과 inverse directory가 같은 storage bijection을 사용해야
+한다.
+
 | Transform | exact invariance 조건 | 보존해야 할 것 | charge할 비용 | 현재 판정 |
 |---|---|---|---|---|
 | R0 original | identity | circuit/state/output | 없음 | denominator |
@@ -644,8 +676,26 @@ CP4 planner-on natural speedup으로 사용하지 않는다.
 | value-sorted amplitude reorder | gate operator 전체를 같은 permutation으로 변환 | full operator semantics | giant map/operator locality loss | mainline KILL |
 
 small 2×2/4×4 gate matrix만 임의 row/column reorder하면 다른 unitary다.
-oFFN식 아이디어의 quantum 대응은 weight-matrix reorder가 아니라 wire/index/
-physical-slot activity grouping이다.
+GMR이 이미 표현된 sparse matrix의 row/column layout을 함께 바꾸는 것과 달리,
+quantum gate의 한쪽 축만 바꾸거나 state map을 gate에 전파하지 않는 transform은
+exact가 아니다. oFFN식 아이디어의 quantum 대응은 weight-matrix reorder가
+아니라 위 일관된 wire/index/physical-slot activity grouping이다.
+
+CP5 correctness acceptance는 final vector 한 번의 우연한 equality로 닫지 않는다.
+각 transform artifact는 다음 mapping field와 검사를 모두 가져야 한다.
+
+- `state_index_map`, `inverse_state_index_map`, `physical_slot_map`과 digest
+- initial basis index 또는 전체 initial amplitudes의 forward map
+- 모든 gate의 target 순서, control qubit, control value, gate matrix convention
+- 매 gate 뒤 transformed state를 inverse-map한 dense differential
+- final state inverse map, sample bit order, exported amplitude index
+- 등록된 observable마다 \(O'=P_\pi OP_\pi^\dagger\), expectation과 output
+  distribution의 inverse-map differential
+- forward/inverse round trip, composition, repeated controls, target/control swap,
+  nonzero initial state, asymmetric observable를 포함한 adversarial test
+
+위 항목 중 하나라도 누락되면 density나 speed가 좋아도 R1/R3/R5의 exact
+acceptance는 FAIL이다.
 
 R1/R3/R5를 KEEP하려면 다음을 모두 만족한다.
 
@@ -684,8 +734,8 @@ frontier”가 아니다. 같은 block retained-mass backend/controller의 tier 
 |---|---|---|---|
 | A0 | dense cuStateVec exact | strongest dense denominator | implemented |
 | A1 | exact block sparse | exact sparse denominator | implemented |
-| A2 | budgeted backend + exact/no-delete | approximate machinery overhead isolation | OPEN production |
-| A3 | F-tier + no-delete | tier/controller overhead without deletion | OPEN |
+| A2 | budgeted backend + exact/no-delete | A3/A4와 같은 engine의 exact control; A2→A3 controller+shadow-restore charged proxy | implemented/tested locally; clean production OPEN |
+| A3 | F-tier + no-delete | tier decision+selection+shadow-restore charged proxy without deletion | implemented/tested locally; clean production OPEN |
 | A4 | block retained-mass + trace-v2 | current main approximate scheme | implemented, production OPEN |
 | A5 | block retained-mass + angle ledger | composition-rule isolation | OPEN optional |
 | A6 | global amplitude retained-mass top-\(k\) | granularity effect | CPU oracle only |
@@ -695,9 +745,53 @@ frontier”가 아니다. 같은 block retained-mass backend/controller의 tier 
 | A10 | lossy codec | memory/I/O iso-fidelity | optional PASS/KILL |
 | A11 | final-only offline oracle | prefix-safe conservatism upper bound | small-q only |
 
+CP7 registry는 variant 이름만 기록하지 않는다. config, raw JSONL, processed
+summary에 `scheme_id`, `source_precedent`, `deletion_authority`,
+`applicable_gate_classes`, `inapplicable_reason`, `charged_stages`,
+`accuracy_semantics`, `publication_mode`, `keep_kill_status`를 봉인한다. source
+precedent는 아이디어 출처이지 그 논문의 accuracy contract나 성능 수치를
+가져왔다는 뜻이 아니다.
+
+| ID | source precedent / 비교 이유 | deletion authority | applicable gate/epoch | 반드시 charge할 overhead | scheme-specific KILL |
+|---|---|---|---|---|---|
+| A0 | cuStateVec/custom dense | 없음 | backend가 지원하는 모든 unitary | init, workspace, gate sync, output contract | denominator 오류/coverage mismatch면 campaign FAIL |
+| A1 | qblaze, Jaques–Häner, GraFeyn, SparQSim | actual exact-zero witness만; nonzero deletion 없음 | exact kernel이 지원하는 gate, 나머지는 generic/dense | ID/orbit join, classify, allocate, compact, conversion | false-zero 1건 또는 strongest exact sparse로서 재현 불가 |
+| A2 | 내부 same-engine causal control | 없음; exact/no-delete 고정 | A3/A4와 동일한 gate/parser/backend scope | budget wrapper, ledger check, finalize, digest | A3 대비 actual state/semantic generation 불일치 1건 또는 비용 누락 |
+| A3 | qblaze cost prediction, SnaPEA/SeerNet식 proposal-vs-authority 분리 | 없음; F-tier proposal도 publish 금지 | complete finite post-gate candidate가 있는 A4-attempt scope; unsupported는 decline | mass/select, admission, controller, shadow restore와 sync | actual receipt/debit/delete 1건, exact state 변화, uncharged shadow restore |
+| A4 | Ferreira retained-mass, deterministic top-\(k\) | trace-v2 prefix receipt가 승인한 block만 | complete finite post-gate state; gate-class별 regrowth를 별도 기록 | mass, select/sort, temporary support, publication, renorm, receipt, compaction, downstream trajectory | target/receipt violation, same-\(F\) Pareto domination, adverse overhead gate 실패 |
+| A5 | trace-distance sum 대 Fubini–Study composition 비교 | 별도 angle-ledger receipt만 | A4와 같은 scope, ledger schema를 섞지 않음 | A4 비용 + angle/debit 계산 | trace-v2와 receipt 혼용 또는 유의한 frontier 개선 없음 |
+| A6 | deterministic pure-state top-\(k\), Ferreira | receipt-bound amplitude deletion | small-q complete state; GPU 구현 전 offline oracle | global sort/select, dense temporary, publish, renorm | timer/peak에서 oracle work 제외 또는 block/subtile 대비 무의미 |
+| A7 | flexible N:M, moderate SpMM의 regular-core/residual | receipt-bound subtile deletion | finite post-gate tile; arbitrary gate는 complete orbit 후 | segmented selection, residual metadata/kernel, compaction | false regularity, fidelity violation, A4/A6에 Pareto dominated |
+| A8 | CATS/TEAL류 threshold와 fixed-\(k\) baseline | actual mass를 재측정해 receipt가 승인할 때만 | registered finite gate output; prediction alone은 불가 | threshold scan, count/select, publish, renorm | threshold를 accuracy authority로 사용하거나 stronger simple baseline에 dominated |
+| A9 | BASS/LaRoSA basis-then-top-\(k\) | exact conjugation 뒤 receipt-bound truncation | 모든 후속 gate/control/observable을 conjugate하거나 restore 가능한 epoch | RDM, eigensolve, basis choice, gate conjugation, select, restore | CP5 mapping FAIL 또는 charged net Pareto improvement 없음 |
+| A10 | AALC/SC19/BMQSim codec | codec-specific measured error/receipt; exact row와 분리 | checkpoint/storage/materialization boundary | encode/decode, temporary peak, I/O, checksum, restore | target 위반, iso-fidelity/iso-memory 이득 없음 |
+| A11 | final-only oracle와 sparse-output theory | final-only; production deletion authority 없음 | q가 작은 complete circuit의 final state만 | dense reference, search/optimization, overlap 계산 | prefix-safe/production row로 오표기하면 즉시 KILL |
+
 각 scheme은 selection/sort/RDM/codec/temporary support/publication/conversion을
 timed scope와 peak에 포함한다. 한 scheme이 같은 achieved fidelity에서 speed와
 peak 모두 지면 KILL한다.
+
+A1은 별도 exact sparse engine이고 A2는 budgeted engine의 exact control이다.
+따라서 A1↔A2는 implementation 전체가 다른 **whole-engine comparison**일 뿐
+approximation machinery의 causal overhead가 아니다. 같은 engine의
+A2→A3는 같은 engine에서 controller+selection+shadow restoration이 추가된
+charged path를 비교하지만 allocator/cache/overlap과 측정 잡음 때문에
+순수 controller overhead나 수학적 upper bound로 부르지 않는다. A3→A4는
+correctness replay에서 첫 admission보다 **앞선** post-gate raw-state prefix와
+첫 receipt 수치·selected-ID 집합이 모두 같을 때만 local contrast다. admission이
+없으면 `not_exercised`이며 일치 성공으로 세지 않는다. 첫 실제 deletion 뒤
+full-run 차이는 서로 다른 downstream trajectory의 whole-policy effect다.
+
+causal join은 tolerance만으로 닫지 않는다. correctness replay에서 A2와 모든
+A3의 canonical raw-state digest가 **매 gate** 같아야 하며 final-state digest도
+같아야 한다. A3/A4의 첫 admitted selection은 receipt identity와 mass뿐 아니라
+삭제 대상으로 선택한 sorted logical-block ID 집합의 count와 SHA-256 digest가
+같아야 한다. 동일 removed mass나 fidelity/debit만으로는 equal-mass tie의 다른
+선택을 구별할 수 없으므로 shared selection 증거로 인정하지 않는다.
+selection binding digest는 receipt coordinate/policy와 selected-ID 집합을
+묶으며 receipt의 mass/debit 전체를 한 digest에 넣었다고 주장하지 않는다.
+processor가 canonical receipt 수치와 coordinate-bound selection을 각각
+검증한다.
 
 ### 8.2 Approximation allocation
 
@@ -866,6 +960,34 @@ reversible에는 stabilizer/DD scoped baseline을 별도로 붙인다.
 - 서로 다른 fidelity 정의, gate coverage, timing scope의 published speedup을
   denominator로 재사용 금지
 
+성능 artifact는 서로 바꿔 부를 수 없는 두 시간을 함께 기록한다.
+
+- `charged_gate_path_ns`: backend gate loop + explicit finalization +
+  scheme에 필요한 planner/selection/restore preprocessing. Backend
+  construction/initialize, process launch, final validation과 record write는 제외한다.
+- `process_wall_ns`: sealed runner process launch부터 JSONL write와 정상 종료까지.
+  parse, backend construction/initialize, workspace, gate path, record
+  materialization/write를 포함한다. correctness replay의 process wall은
+  per-gate observer/reference work가 추가되므로 timed record와 성능 비교하지 않는다.
+
+본문의 “end-to-end”는 두 번째 metric에만 사용한다. 첫 번째 metric은
+mechanism gate-path speedup으로만 부른다. output을 한 JSON record 안에서
+self-time한 값은 record write 완료를 포함할 수 없으므로 process parent의
+monotonic clock을 authority로 사용하고, child elapsed와 별도 필드·scope로
+봉인한다.
+
+timed run과 correctness replay는 동일 state-evolution policy digest와
+observer-neutral receipt/counter를 join하지만 correctness observer가 추가된
+별도 deterministic replay다. timed trajectory의 raw state나 selected-ID를
+직접 증명했다고 쓰지 않는다. paper-promoted accuracy linkage에는 charged
+device-side selection commitment 또는 별도 determinism proof가 필요하다.
+
+`peak_allocated_bytes` raw 값은 backend가 추적하는 explicit state,
+payload/metadata/workspace/transactional peak일 뿐 CUDA context, driver,
+library 내부 allocator, process RSS와 system memory를 포함하지 않는다.
+processed 필드는 `backend_reported_peak_allocated_bytes`로 부르고, 총 GPU
+memory 절감 claim에는 `cudaMemGetInfo`/NVML/process telemetry를 별도 join한다.
+
 ### 10.4 Statistical contract
 
 screening:
@@ -879,6 +1001,18 @@ production:
 - block/seed가 추론 단위이며 gate 반복을 independent sample로 세지 않음
 - paired geometric mean, hierarchical/crossed bootstrap 95% CI
 - family와 전체를 모두 보고 negative cell을 보존
+
+scheme-isolation smoke는 variant 수와 같은 \(11\times11\) 한 개의
+position-balanced square(총 121 launches, variant마다 각 실행 위치를 정확히
+한 번 점유)만 사용한다. 각 variant \(s\)의 primary speedup은 A0의 11개
+latency와 \(s\)의 11개 latency로 계산한 marginal
+\(\exp(\overline{\log T_{A0}}-\overline{\log T_s})\) 하나다. variant별
+P50/P90 latency는 기술 통계일 뿐이며 한 square에서 P90 speedup이나 bootstrap
+CI를 만들지 않는다. cyclic square는 launch position만 balance하고 predecessor
+cache/thermal carry-over는 balance하지 않으므로 smoke에는
+`first_order_carryover_balanced=false`, `statistical_inference=false`를
+기록한다. 통계적 추론에는 Williams/carry-over-balanced order와 독립
+seed/thermal block별 complete square 반복이 필요하다.
 
 tail:
 
@@ -908,8 +1042,48 @@ F99.99/F99/F95/F90을 같은 thermal block 안에 배치한다.
 - iso-memory achieved fidelity
 - Born TV, normalized \(Z\), normalized Hamming error
 - per-stage time, payload/metadata/DRAM byte
-- all memory accounting levels
+- backend-reported peak와 total GPU/process/system memory accounting levels
 - exact/no-delete/scheme/controller causal isolation
+
+### 10.6 Post-projection regrowth surface
+
+accuracy tier 하나의 final point만으로 projection이 compute를 얼마나 오래
+줄였는지 설명하지 않는다. A4의 각 destructive receipt 직후를 origin으로 잡고,
+뒤따르는 gate를 Section 6.2의 `diagonal`, `signed-monomial/permutation`,
+`block-internal`, `controlled split`, `external-1-target`,
+`external-2-target`, `interference-heavy` class로 tag한다. horizon
+\(h\in\{1,2,4,8,16\}\), 다음 projection, dense fallback까지 다음을 기록한다.
+
+\[
+R_b(h)=\frac{A_{g+h}^{\mathrm{A4}}}
+             {\max(1,A_{g^+}^{\mathrm{A4}})},\qquad
+S_o(h)=1-\frac{O_{g+h}^{\mathrm{A4}}}
+                 {\max(1,O_{g+h}^{\mathrm{A3}})}.
+\]
+
+\(R_b\)는 projection 뒤 active-block regrowth, \(S_o\)는 paired no-delete
+trajectory 대비 avoided-orbit fraction이다. amplitude/subtile/block support,
+\(\rho_b,\rho_a,\rho_{\mathrm{in}},\rho_o,\chi\), payload/DRAM byte에도 같은
+curve를 남긴다. `saved_orbit_lifetime`은 \(S_o>0\)가 연속 유지된 gate 수,
+`density_crossing_gate`는 calibrated sparse/dense crossover를 처음 넘은
+gate다.
+
+필수 acceptance:
+
+- tier `exact`, F99.99, F99, F95, F90 × pre-projection density bin × next-gate
+  class의 density–fidelity surface를 만들고 빈 cell은 0이 아니라
+  `not_measured`/`no_receipt`로 표시한다.
+- A3와 A4가 같은 pre-projection state/policy digest를 가진 첫 admission까지의
+  비교만 local publication causal contrast다. 첫 실제 deletion 뒤 전체
+  A4–A3 차이는 downstream policy-trajectory effect로 별도 표기한다.
+- control value, internal/external target, 1/2-target, diagonal/monomial/mixing을
+  합치지 않고 receipt count와 circuit/seed coverage를 공개한다.
+- per-class support-regrowth P50/P99, saved-orbit lifetime, avoided byte,
+  achieved fidelity/Born TV를 join한다. gate 하나의 일시적 support 감소를
+  지속 compute saving으로 부르지 않는다.
+- high-mixing class가 calibrated horizon 안에 이득을 지우면 controller의
+  class-transition exclusion rule을 추가한다. 제외 후에도 Section 8.3의
+  same-\(F\) KEEP gate를 못 넘으면 해당 projection scheme을 KILL한다.
 
 **현재 C9 상태는 pre-mass-trace q22-config와 natural-config q8 smoke 두 개가
 sealed PASS인 것뿐이다.** 두 artifact를 current mass schema로 재해석하지
@@ -985,12 +1159,20 @@ pipeline:
 
 ```text
 raw JSONL
-  → immutable inventory + SHA-256 manifest
-  → independently validated processed JSON/CSV
+  → hash-sealed inventory + SHA-256 manifest
+  → same-run fail-closed processed JSON/CSV validation
+  → portable same-run summary integrity manifest (`*.sha256.json`)
+  → separate-process independent verifier (production promotion only)
   → generated TeX macros/PGFPlots
-  → claim manifest
+  → externally retained claim manifest/anchor
   → paper PDF
 ```
+
+같은 runner가 쓰는 summary sidecar는 독립 검증이나 외부 anchor가 아니다.
+`independent_validation=false`, `external_anchor_present=false`를 명시하고
+summary, raw manifest, raw-hash manifest의 상대경로·크기·SHA-256만 보존한다.
+별도 verifier와 불변 저장소에 claim manifest를 적재하기 전에는
+`same-run integrity` 이상의 표현을 사용하지 않는다.
 
 claim manifest는 문장/표/그림마다 다음을 가진다.
 
@@ -1084,10 +1266,15 @@ MPI latency/bandwidth, conversion, HBM pressure로 분해한다.
    natural-config q10 four-block mass-curve smoke를 새 directory에 봉인했다.
    independent verify/summary, hardware, source, six-variant digest/boundary
    agreement가 PASS했고 paper promotion은 false다.
-6. q10 smoke에서 모든 fidelity tier가 같은 block curve이고 deletion/receipt가
-   0이었던 음성 결과를 기준으로 A2 exact/no-delete, A3 F-tier/no-delete,
-   A4 retained-mass를 같은 binary에서 scheme-isolated 구현·검증하고 새 clean
-   SHA/fresh build로 봉인한다.
+6. **DONE locally, clean seal OPEN:** A2 exact/no-delete, A3 F-tier/no-delete,
+   A4 retained-mass를 같은 binary에 구현했다. A2/A3 every-gate raw digest,
+   A3/A4 pre-admission state prefix·receipt·selected-ID join, intrinsic-reference
+   density/realized density 분리, failure/fidelity/timing/verification-state/final
+   density alias fail-closed와 11×11 estimator validator가 local tests를
+   통과했다. dirty-tree attestation probe에서 공격형 Python test 44개,
+   fresh CUDA/cuQuantum CTest 55/55(no skip), A0–A4 timed/correctness 실제
+   schema record 22/22를 통과했지만 이는 clean-source evidence가 아니다.
+   이제 같은 계약을 새 clean SHA에서 봉인한다.
 7. q22 every-gate CPU replay의 실제 operational cost를 측정해 production wall-time
    budget과 telemetry monitoring interval을 고정한다.
 8. A2/A3 isolation과 cost gate를 통과한 그 clean SHA에서
@@ -1103,6 +1290,30 @@ MPI latency/bandwidth, conversion, HBM pressure로 분해한다.
     build/test/visual/citation/secret audit를 다시 수행한다.
 13. local gates가 닫힌 뒤에만 Perlmutter 1-GPU A100 recalibration을 시작한다.
 
+sealed q10 build는 기존 CMake cache를 재사용하지 않는다. repository `build/`
+아래 존재하지 않는 새 directory만 받아 explicit Ninja/Release/CUDA
+architecture 110/CUDA+cuQuantum/tests+benchmarks ON으로 configure하고, cuStateVec
+root는 `SPARSEQ_CUSTATEVEC_ROOT` 환경 변수로 받는다. CMake/CTest/Ninja,
+C++/NVCC/host compiler, linker/ar/ranlib, Python, Git, pkg-config, ripgrep,
+`ldd`는 절대경로와 file hash/version을 build 전후에 고정한다. 부모 환경은
+상속하지 않고 CXX/CUDA/linker flags, launcher, toolchain file, IPO/LTO를
+명시적으로 pin/disable한다.
+
+모든 target build 뒤 preregistered name-set digest와 정확히 일치하는 55개
+CTest를 실행한다. JUnit의 failures/errors/skipped/disabled가 모두 0이고
+모든 testcase가 `status=run`이어야 한다. configure/build/inventory/CTest의
+stdout·stderr 원문, CMake cache, JUnit, build attestation을 raw
+`attested-inputs/build-evidence/`에 read-only로 복사한다. 이 build directory가
+이미 존재하거나 cache/도구/환경/test inventory가 다르면 campaign을
+시작하지 않는다.
+
+각 child는 secret 없는 최소 runtime environment만 받고 command/environment
+digest를 process-wall evidence에 결합한다. 실행할 descriptor에 대해 `ldd`가
+보고한 ELF loader의 direct+transitive `DT_NEEDED` closure와 interpreter를
+start/end에 path/size/SHA로 비교한다. 이는 `dlopen`으로 불러오는 CUDA driver,
+kernel/firmware/device state를 포함하지 않으므로 “complete runtime image가
+pin되었다”고 주장하지 않는다.
+
 ---
 
 ## 15. 보안과 claim boundary
@@ -1113,6 +1324,10 @@ MPI latency/bandwidth, conversion, HBM pressure로 분해한다.
   가설이다.
 - password/credential은 이 문서, source, script, config, shell history용
   command, artifact에 기록하지 않는다.
+- local seal은 read-only copy, `O_NOFOLLOW`, retained file descriptor,
+  path/inode/size/SHA-256 재검사로 accidental mutation과 pathname replacement를
+  탐지한다. 같은 Unix 사용자가 실행 중 열린 inode의 bytes를 고의로
+  덮어쓰는 공격까지 막는 cryptographic immutability는 주장하지 않는다.
 - 공개 전 secret scan을 실행하고 발견된 credential은 교체한다.
 - source가 없는 AURORA-Q component를 직접 통합했다고 주장하지 않는다.
 - oFFN full text에서 검증하지 못한 세부를 추론으로 채우지 않는다.

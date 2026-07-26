@@ -123,6 +123,208 @@ void SaturatingAccumulate(std::uint64_t increment,
   value = SaturatingAdd(value, increment);
 }
 
+class Sha256DigestBuilder {
+ public:
+  void UpdateByte(std::uint8_t value) noexcept {
+    buffer_[buffer_size_] = value;
+    ++buffer_size_;
+    ++total_bytes_;
+    if (buffer_size_ == buffer_.size()) {
+      Transform(buffer_);
+      buffer_size_ = 0U;
+    }
+  }
+
+  void UpdateBytes(std::span<const std::uint8_t> values) noexcept {
+    for (const std::uint8_t value : values) {
+      UpdateByte(value);
+    }
+  }
+
+  void UpdateString(std::string_view value) noexcept {
+    for (const char character : value) {
+      UpdateByte(static_cast<std::uint8_t>(
+          static_cast<unsigned char>(character)));
+    }
+  }
+
+  void UpdateUint64(std::uint64_t value) noexcept {
+    for (std::uint32_t byte = 0U; byte < 8U; ++byte) {
+      UpdateByte(static_cast<std::uint8_t>(value & 0xffU));
+      value >>= 8U;
+    }
+  }
+
+  [[nodiscard]] PolicyDigest Finalize() noexcept {
+    const std::uint64_t total_bits = total_bytes_ * 8U;
+    UpdateByte(0x80U);
+    while (buffer_size_ != 56U) {
+      UpdateByte(0U);
+    }
+    for (std::int32_t byte = 7; byte >= 0; --byte) {
+      const auto shift = static_cast<std::uint32_t>(byte) * 8U;
+      UpdateByte(
+          static_cast<std::uint8_t>((total_bits >> shift) & 0xffU));
+    }
+    PolicyDigest digest{};
+    for (std::size_t word = 0U; word < state_.size(); ++word) {
+      for (std::size_t byte = 0U; byte < 4U; ++byte) {
+        const std::size_t output = word * 4U + byte;
+        const std::uint32_t shift =
+            static_cast<std::uint32_t>(3U - byte) * 8U;
+        digest[output] =
+            static_cast<std::uint8_t>((state_[word] >> shift) & 0xffU);
+      }
+    }
+    return digest;
+  }
+
+ private:
+  static constexpr std::array<std::uint32_t, 64U> kRoundConstants{
+      0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
+      0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+      0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
+      0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+      0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
+      0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+      0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
+      0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+      0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
+      0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+      0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
+      0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+      0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
+      0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+      0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
+      0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U};
+
+  [[nodiscard]] static std::uint32_t RotateRight(
+      std::uint32_t value, std::uint32_t shift) noexcept {
+    return (value >> shift) | (value << (32U - shift));
+  }
+
+  void Transform(
+      const std::array<std::uint8_t, 64U>& block) noexcept {
+    std::array<std::uint32_t, 64U> schedule{};
+    for (std::size_t index = 0U; index < 16U; ++index) {
+      const std::size_t offset = index * 4U;
+      schedule[index] =
+          (static_cast<std::uint32_t>(block[offset]) << 24U) |
+          (static_cast<std::uint32_t>(block[offset + 1U]) << 16U) |
+          (static_cast<std::uint32_t>(block[offset + 2U]) << 8U) |
+          static_cast<std::uint32_t>(block[offset + 3U]);
+    }
+    for (std::size_t index = 16U; index < schedule.size(); ++index) {
+      const std::uint32_t x = schedule[index - 15U];
+      const std::uint32_t y = schedule[index - 2U];
+      const std::uint32_t small0 =
+          RotateRight(x, 7U) ^ RotateRight(x, 18U) ^ (x >> 3U);
+      const std::uint32_t small1 =
+          RotateRight(y, 17U) ^ RotateRight(y, 19U) ^ (y >> 10U);
+      schedule[index] =
+          schedule[index - 16U] + small0 +
+          schedule[index - 7U] + small1;
+    }
+
+    std::uint32_t a = state_[0U];
+    std::uint32_t b = state_[1U];
+    std::uint32_t c = state_[2U];
+    std::uint32_t d = state_[3U];
+    std::uint32_t e = state_[4U];
+    std::uint32_t f = state_[5U];
+    std::uint32_t g = state_[6U];
+    std::uint32_t h = state_[7U];
+    for (std::size_t index = 0U; index < schedule.size(); ++index) {
+      const std::uint32_t big1 =
+          RotateRight(e, 6U) ^ RotateRight(e, 11U) ^
+          RotateRight(e, 25U);
+      const std::uint32_t choose = (e & f) ^ ((~e) & g);
+      const std::uint32_t temporary1 =
+          h + big1 + choose + kRoundConstants[index] +
+          schedule[index];
+      const std::uint32_t big0 =
+          RotateRight(a, 2U) ^ RotateRight(a, 13U) ^
+          RotateRight(a, 22U);
+      const std::uint32_t majority =
+          (a & b) ^ (a & c) ^ (b & c);
+      const std::uint32_t temporary2 = big0 + majority;
+      h = g;
+      g = f;
+      f = e;
+      e = d + temporary1;
+      d = c;
+      c = b;
+      b = a;
+      a = temporary1 + temporary2;
+    }
+    state_[0U] += a;
+    state_[1U] += b;
+    state_[2U] += c;
+    state_[3U] += d;
+    state_[4U] += e;
+    state_[5U] += f;
+    state_[6U] += g;
+    state_[7U] += h;
+  }
+
+  std::array<std::uint32_t, 8U> state_{
+      0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+      0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
+  std::array<std::uint8_t, 64U> buffer_{};
+  std::size_t buffer_size_{};
+  std::uint64_t total_bytes_{};
+};
+
+void HashDomain(
+    Sha256DigestBuilder& digest, std::string_view domain) noexcept {
+  digest.UpdateUint64(
+      static_cast<std::uint64_t>(domain.size()));
+  digest.UpdateString(domain);
+}
+
+[[nodiscard]] PolicyDigest MakeSelectionDigest(
+    std::span<const std::uint64_t> sorted_logical_ids) noexcept {
+  Sha256DigestBuilder digest;
+  HashDomain(digest, kApproximationSelectionDigestDomain);
+  digest.UpdateUint64(
+      static_cast<std::uint64_t>(sorted_logical_ids.size()));
+  for (const std::uint64_t logical_id : sorted_logical_ids) {
+    digest.UpdateUint64(logical_id);
+  }
+  return digest.Finalize();
+}
+
+[[nodiscard]] PolicyDigest MakeSelectionBindingDigest(
+    const ApproximationSelectionWitness& witness) noexcept {
+  Sha256DigestBuilder digest;
+  HashDomain(digest, kApproximationSelectionBindingDigestDomain);
+  digest.UpdateUint64(witness.receipt_id);
+  digest.UpdateUint64(witness.gate_index);
+  digest.UpdateUint64(witness.operation_index);
+  digest.UpdateUint64(witness.pre_semantic_generation);
+  digest.UpdateBytes(witness.policy_digest);
+  digest.UpdateUint64(
+      witness.approximately_deleted_logical_block_count);
+  digest.UpdateBytes(witness.selection_digest);
+  return digest.Finalize();
+}
+
+[[nodiscard]] bool SelectionWitnessMatchesReceipt(
+    const ApproximationSelectionWitness& witness,
+    const ApproximationReceipt& receipt) noexcept {
+  return witness.schema_version ==
+             kApproximationSelectionWitnessSchemaVersion &&
+         witness.receipt_id == receipt.receipt_id &&
+         witness.gate_index == receipt.gate_index &&
+         witness.operation_index == receipt.operation_index &&
+         witness.pre_semantic_generation ==
+             receipt.pre_semantic_generation &&
+         witness.policy_digest == receipt.policy_digest &&
+         witness.approximately_deleted_logical_block_count != 0U &&
+         witness.receipt_selection_binding_digest ==
+             MakeSelectionBindingDigest(witness);
+}
+
 [[nodiscard]] unsigned int GridFor(std::uint64_t work_items) {
   if (work_items == 0U) {
     return 0U;
@@ -1362,7 +1564,7 @@ void HashPolicyString(std::uint64_t& hash,
 [[nodiscard]] PolicyDigest ComputeCudaBudgetedPolicyDigest(
     const CudaBudgetedBlockSparseConfig& config) {
   constexpr std::string_view kDomain =
-      "sparseq-cuda-budgeted-block-retained-mass-v5-trace-v2";
+      "sparseq-cuda-budgeted-block-retained-mass-v6-publication-v1";
   const AccuracyContract contract =
       MakeAccuracyContract(config.accuracy_contract);
   PolicyDigest digest{};
@@ -1406,6 +1608,8 @@ void HashPolicyString(std::uint64_t& hash,
         hash, config.enable_support_only_fast_path ? 1U : 0U);
     HashPolicyUint64(
         hash, static_cast<std::uint64_t>(config.projection_mode));
+    HashPolicyUint64(
+        hash, static_cast<std::uint64_t>(config.publication_mode));
     HashPolicyUint64(
         hash, config.minimum_avoided_block_gate_uses);
     HashPolicyUint64(
@@ -1474,6 +1678,14 @@ void ValidateConfiguration(
       }
       break;
     }
+  }
+  switch (config.publication_mode) {
+    case CudaBudgetedPublicationMode::kCommit:
+    case CudaBudgetedPublicationMode::kShadowNoDelete:
+      break;
+    default:
+      throw std::invalid_argument(
+          "unknown CUDA approximation publication mode");
   }
   if (config.accuracy_contract != AccuracyContractId::kExact) {
     if (config.backend.precision != Precision::kFp64) {
@@ -1602,6 +1814,16 @@ const char* ToString(CudaBudgetedProjectionMode mode) noexcept {
   return "unknown";
 }
 
+const char* ToString(CudaBudgetedPublicationMode mode) noexcept {
+  switch (mode) {
+    case CudaBudgetedPublicationMode::kCommit:
+      return "commit";
+    case CudaBudgetedPublicationMode::kShadowNoDelete:
+      return "shadow_no_delete";
+  }
+  return "unknown";
+}
+
 PolicyDigest MakeCudaBudgetedPolicyDigest(
     const CudaBudgetedBlockSparseConfig& config) {
   return ComputeCudaBudgetedPolicyDigest(config);
@@ -1611,12 +1833,22 @@ class CudaBudgetedBlockSparseBackend::Impl {
  public:
   explicit Impl(CudaBudgetedBlockSparseConfig config)
       : config_(std::move(config)),
-        ledger_(MakeAccuracyContract(config_.accuracy_contract)) {
+        ledger_(MakeAccuracyContract(config_.accuracy_contract)),
+        shadow_ledger_(
+            config_.publication_mode ==
+                    CudaBudgetedPublicationMode::kShadowNoDelete
+                ? std::optional<AccuracyLedger>(
+                      std::in_place,
+                      MakeAccuracyContract(config_.accuracy_contract))
+                : std::nullopt) {
     ValidateConfiguration(config_);
     static_assert(
         std::is_nothrow_move_assignable_v<AccuracyLedger>);
     static_assert(
         std::is_nothrow_move_assignable_v<BackendStats>);
+    static_assert(
+        std::is_nothrow_move_assignable_v<
+            std::optional<AccuracyLedger>>);
     stats_ = MakeInitialStats();
   }
 
@@ -1643,6 +1875,11 @@ class CudaBudgetedBlockSparseBackend::Impl {
         next_state_size / next_block_size;
     AccuracyLedger next_ledger(
         MakeAccuracyContract(config_.accuracy_contract));
+    std::optional<AccuracyLedger> next_shadow_ledger;
+    if (ShadowMode()) {
+      next_shadow_ledger.emplace(
+          MakeAccuracyContract(config_.accuracy_contract));
+    }
     BackendStats next_stats = MakeInitialStats();
 
     DeviceBuffer<std::uint64_t> next_ids(1U);
@@ -1686,11 +1923,22 @@ class CudaBudgetedBlockSparseBackend::Impl {
     single_support_index_ = 0U;
     initialized_ = true;
     ledger_ = std::move(next_ledger);
+    shadow_ledger_ = std::move(next_shadow_ledger);
     stats_ = std::move(next_stats);
     counters_ = {};
+    approximation_selection_witnesses_.clear();
+    approximation_shadow_selection_witnesses_.clear();
+    if (config_.enable_approximation_selection_witness) {
+      approximation_selection_witnesses_.reserve(
+          config_.backend.gate_trace_reserve);
+      approximation_shadow_selection_witnesses_.reserve(
+          config_.backend.gate_trace_reserve);
+    }
     next_receipt_id_ = 1U;
     next_operation_index_ = 0U;
     projection_schedule_disabled_ = false;
+    attempted_work_epoch_ = 0U;
+    finalized_work_epoch_ = 0U;
     stats_.peak_allocated_bytes = CurrentAllocatedBytes();
   }
 
@@ -1702,6 +1950,11 @@ class CudaBudgetedBlockSparseBackend::Impl {
     }
     AccuracyLedger next_ledger(
         MakeAccuracyContract(config_.accuracy_contract));
+    std::optional<AccuracyLedger> next_shadow_ledger;
+    if (ShadowMode()) {
+      next_shadow_ledger.emplace(
+          MakeAccuracyContract(config_.accuracy_contract));
+    }
     BackendStats next_stats = MakeInitialStats();
     if (config_.backend.precision == Precision::kFp32) {
       ImportTyped<float>(state);
@@ -1709,11 +1962,16 @@ class CudaBudgetedBlockSparseBackend::Impl {
       ImportTyped<double>(state);
     }
     ledger_ = std::move(next_ledger);
+    shadow_ledger_ = std::move(next_shadow_ledger);
     stats_ = std::move(next_stats);
     counters_ = {};
+    approximation_selection_witnesses_.clear();
+    approximation_shadow_selection_witnesses_.clear();
     next_receipt_id_ = 1U;
     next_operation_index_ = 0U;
     projection_schedule_disabled_ = false;
+    attempted_work_epoch_ = 0U;
+    finalized_work_epoch_ = 0U;
     stats_.peak_allocated_bytes = CurrentAllocatedBytes();
   }
 
@@ -1722,8 +1980,13 @@ class CudaBudgetedBlockSparseBackend::Impl {
     gate.Validate(num_qubits_);
     if (stats_.gates_applied ==
             std::numeric_limits<std::uint64_t>::max() ||
+        attempted_work_epoch_ ==
+            std::numeric_limits<std::uint64_t>::max() ||
         ledger_.semantic_generation() ==
-            std::numeric_limits<std::uint64_t>::max()) {
+            std::numeric_limits<std::uint64_t>::max() ||
+        (shadow_ledger_.has_value() &&
+         shadow_ledger_->semantic_generation() ==
+             std::numeric_limits<std::uint64_t>::max())) {
       throw std::overflow_error(
           "CUDA budgeted backend generation overflow");
     }
@@ -1743,11 +2006,21 @@ class CudaBudgetedBlockSparseBackend::Impl {
     trace.structural_zero_authority =
         StructuralZeroAuthority::kExactCandidatePayloadWitness;
 
+    // Keep failed attempts visible to Finalize. An ApplyGate failure can
+    // occur after cudaMallocAsync, a kernel launch, or another default-stream
+    // operation has been enqueued but before gates_applied is published.
+    // Rolling back logical state must not make that pending device work
+    // invisible to the terminal completion fence.
+    ++attempted_work_epoch_;
     const auto start = std::chrono::steady_clock::now();
     const CudaBudgetedPruningCounters counters_before = counters_;
     const std::uint64_t operation_index_before =
         next_operation_index_;
     const std::uint64_t receipt_id_before = next_receipt_id_;
+    const std::size_t selection_witness_count_before =
+        approximation_selection_witnesses_.size();
+    const std::size_t shadow_selection_witness_count_before =
+        approximation_shadow_selection_witnesses_.size();
     const bool projection_schedule_disabled_before =
         projection_schedule_disabled_;
     try {
@@ -1762,6 +2035,10 @@ class CudaBudgetedBlockSparseBackend::Impl {
       counters_ = counters_before;
       next_operation_index_ = operation_index_before;
       next_receipt_id_ = receipt_id_before;
+      approximation_selection_witnesses_.resize(
+          selection_witness_count_before);
+      approximation_shadow_selection_witnesses_.resize(
+          shadow_selection_witness_count_before);
       projection_schedule_disabled_ =
           projection_schedule_disabled_before;
       throw;
@@ -1776,6 +2053,29 @@ class CudaBudgetedBlockSparseBackend::Impl {
     stats_.gate_traces.push_back(std::move(trace));
     ++stats_.gates_applied;
     stats_.total_elapsed_ns += elapsed_ns;
+    stats_.peak_allocated_bytes =
+        std::max(stats_.peak_allocated_bytes, CurrentAllocatedBytes());
+  }
+
+  void Finalize() {
+    RequireInitialized("Finalize");
+    if (finalized_work_epoch_ == attempted_work_epoch_) {
+      return;
+    }
+    if (stats_.finalization_actions ==
+        std::numeric_limits<std::uint64_t>::max()) {
+      throw std::overflow_error(
+          "CUDA budgeted finalization action counter overflow");
+    }
+    const auto start = std::chrono::steady_clock::now();
+    publication_event_.Synchronize();
+    const auto stop = std::chrono::steady_clock::now();
+    const double elapsed_ns =
+        std::chrono::duration<double, std::nano>(stop - start).count();
+    ++stats_.finalization_actions;
+    stats_.finalization_elapsed_ns += elapsed_ns;
+    stats_.total_elapsed_ns += elapsed_ns;
+    finalized_work_epoch_ = attempted_work_epoch_;
     stats_.peak_allocated_bytes =
         std::max(stats_.peak_allocated_bytes, CurrentAllocatedBytes());
   }
@@ -1875,6 +2175,60 @@ class CudaBudgetedBlockSparseBackend::Impl {
 
   [[nodiscard]] const AccuracyLedger& ledger() const noexcept {
     return ledger_;
+  }
+
+  [[nodiscard]] const AccuracyLedger* shadow_ledger() const noexcept {
+    return shadow_ledger_.has_value()
+               ? std::addressof(*shadow_ledger_)
+               : nullptr;
+  }
+
+  [[nodiscard]] const std::vector<ApproximationSelectionWitness>&
+  approximation_selection_witnesses() const noexcept {
+    return approximation_selection_witnesses_;
+  }
+
+  [[nodiscard]] const std::vector<ApproximationSelectionWitness>&
+  approximation_shadow_selection_witnesses() const noexcept {
+    return approximation_shadow_selection_witnesses_;
+  }
+
+  [[nodiscard]] bool approximation_selection_witness_enabled()
+      const noexcept {
+    return config_.enable_approximation_selection_witness;
+  }
+
+  [[nodiscard]] bool approximation_selection_witnesses_valid()
+      const noexcept {
+    if (!config_.enable_approximation_selection_witness) {
+      return approximation_selection_witnesses_.empty() &&
+             approximation_shadow_selection_witnesses_.empty();
+    }
+    const auto matches =
+        [](const std::vector<ApproximationSelectionWitness>& witnesses,
+           const std::vector<ApproximationReceipt>& receipts) noexcept {
+          if (witnesses.size() != receipts.size()) {
+            return false;
+          }
+          for (std::size_t index = 0U; index < receipts.size(); ++index) {
+            if (!SelectionWitnessMatchesReceipt(
+                    witnesses[index], receipts[index])) {
+              return false;
+            }
+          }
+          return true;
+        };
+    if (ShadowMode()) {
+      return approximation_selection_witnesses_.empty() &&
+             ledger_.receipts().empty() &&
+             shadow_ledger_.has_value() &&
+             matches(approximation_shadow_selection_witnesses_,
+                     shadow_ledger_->receipts());
+    }
+    return approximation_shadow_selection_witnesses_.empty() &&
+           !shadow_ledger_.has_value() &&
+           matches(approximation_selection_witnesses_,
+                   ledger_.receipts());
   }
 
   [[nodiscard]] const CudaBudgetedPruningCounters& counters()
@@ -1989,6 +2343,31 @@ class CudaBudgetedBlockSparseBackend::Impl {
     }
   }
 
+  [[nodiscard]] bool ShadowMode() const noexcept {
+    return config_.publication_mode ==
+           CudaBudgetedPublicationMode::kShadowNoDelete;
+  }
+
+  [[nodiscard]] AccuracyLedger& DecisionLedger() noexcept {
+    return shadow_ledger_.has_value() ? *shadow_ledger_ : ledger_;
+  }
+
+  [[nodiscard]] const AccuracyLedger& DecisionLedger() const noexcept {
+    return shadow_ledger_.has_value() ? *shadow_ledger_ : ledger_;
+  }
+
+  void CommitExactPublication() {
+    const std::uint64_t actual_generation =
+        ledger_.semantic_generation();
+    ledger_.CommitExact(actual_generation);
+    if (shadow_ledger_.has_value()) {
+      shadow_ledger_->CommitExact(
+          shadow_ledger_->semantic_generation());
+      SaturatingIncrement(
+          counters_.shadow_no_delete_exact_commits);
+    }
+  }
+
   [[nodiscard]] bool ScopedProjectionMode() const noexcept {
     return config_.projection_mode !=
            CudaBudgetedProjectionMode::kLegacyFixedRetain;
@@ -2095,7 +2474,7 @@ class CudaBudgetedBlockSparseBackend::Impl {
 
   [[nodiscard]] ProjectionContext ResolveProjectionContext(
       const Gate& gate) {
-    if (!ledger_.contract().deliberate_deletion_allowed) {
+    if (!DecisionLedger().contract().deliberate_deletion_allowed) {
       return {};
     }
     if (config_.projection_mode !=
@@ -2229,7 +2608,7 @@ class CudaBudgetedBlockSparseBackend::Impl {
         phase, output_payload.data(), output_ids.data());
     SPARSEQ_BUDGET_CUDA_CHECK(cudaGetLastError());
 
-    ledger_.CommitExact(ledger_.semantic_generation());
+    CommitExactPublication();
     DeviceBuffer<DeviceComplex<Scalar>> previous_payload =
         std::move(current);
     DeviceBuffer<std::uint64_t> previous_ids =
@@ -2261,7 +2640,7 @@ class CudaBudgetedBlockSparseBackend::Impl {
     const std::uint64_t metadata_bytes =
         CheckedMultiply(active_blocks_, sizeof(std::uint64_t));
     if (amplitude_count == 0U) {
-      ledger_.CommitExact(ledger_.semantic_generation());
+      CommitExactPublication();
       RecordMonomialBypass(
           trace, 0U, 0U, 0U, false, false);
       return;
@@ -2324,7 +2703,7 @@ class CudaBudgetedBlockSparseBackend::Impl {
         output_payload.data());
     SPARSEQ_BUDGET_CUDA_CHECK(cudaGetLastError());
 
-    ledger_.CommitExact(ledger_.semantic_generation());
+    CommitExactPublication();
     DeviceBuffer<DeviceComplex<Scalar>> previous_payload =
         std::move(current);
     current = std::move(output_payload);
@@ -2529,19 +2908,71 @@ class CudaBudgetedBlockSparseBackend::Impl {
             .count();
     counters_.total_pruning_elapsed_ns += pruning_elapsed;
 
+    if (projection.selection_witness.has_value() &&
+        !projection.receipt.has_value()) {
+      throw std::logic_error(
+          "CUDA approximation selection witness has no receipt");
+    }
+    if (config_.enable_approximation_selection_witness &&
+        projection.receipt.has_value() &&
+        !projection.selection_witness.has_value()) {
+      throw std::logic_error(
+          "CUDA approximation receipt is missing its selection witness");
+    }
+    if (!config_.enable_approximation_selection_witness &&
+        projection.selection_witness.has_value()) {
+      throw std::logic_error(
+          "CUDA approximation selection witness was captured while disabled");
+    }
+
     if (projection.receipt.has_value()) {
-      if (!ledger_.CommitPrepared(*projection.receipt)) {
-        ledger_.CancelPrepared();
+      AccuracyLedger& decision_ledger = DecisionLedger();
+      std::vector<ApproximationSelectionWitness>* witness_vector =
+          ShadowMode()
+              ? std::addressof(
+                    approximation_shadow_selection_witnesses_)
+              : std::addressof(
+                    approximation_selection_witnesses_);
+      if (projection.selection_witness.has_value()) {
+        if (!SelectionWitnessMatchesReceipt(
+                *projection.selection_witness,
+                *projection.receipt)) {
+          throw std::logic_error(
+              "CUDA approximation selection witness identity differs from "
+              "its prepared receipt");
+        }
+        witness_vector->push_back(
+            *projection.selection_witness);
+      }
+      if (!decision_ledger.CommitPrepared(*projection.receipt)) {
+        if (projection.selection_witness.has_value()) {
+          witness_vector->pop_back();
+        }
+        decision_ledger.CancelPrepared();
         throw std::logic_error(
             "prepared CUDA approximation receipt could not commit");
       }
-      SaturatingIncrement(counters_.approximation_commits);
       ++next_receipt_id_;
-      stats_.representation_conversions =
-          SaturatingAdd(stats_.representation_conversions, 1U);
+      if (ShadowMode()) {
+        ledger_.CommitExact(ledger_.semantic_generation());
+        SaturatingIncrement(counters_.exact_commits);
+        SaturatingIncrement(counters_.shadow_admissions);
+        SaturatingIncrement(counters_.shadow_publication_vetoes);
+        SaturatingIncrement(
+            counters_.shadow_no_delete_exact_commits);
+      } else {
+        SaturatingIncrement(counters_.approximation_commits);
+        stats_.representation_conversions =
+            SaturatingAdd(stats_.representation_conversions, 1U);
+      }
     } else {
-      ledger_.CommitExact(ledger_.semantic_generation());
+      CommitExactPublication();
       SaturatingIncrement(counters_.exact_commits);
+    }
+    if (!approximation_selection_witnesses_valid()) {
+      throw std::logic_error(
+          "CUDA approximation selection witness/receipt cardinality or "
+          "identity invariant failed");
     }
 
     DeviceBuffer<DeviceComplex<Scalar>> previous_payload =
@@ -2587,7 +3018,122 @@ class CudaBudgetedBlockSparseBackend::Impl {
     std::uint64_t nonzero_amplitudes{};
     std::uint64_t peak_allocated_bytes{};
     std::optional<ApproximationReceipt> receipt;
+    std::optional<ApproximationSelectionWitness> selection_witness;
   };
+
+  [[nodiscard]] ApproximationSelectionWitness
+  CaptureApproximationSelectionWitness(
+      const ApproximationReceipt& receipt,
+      std::uint64_t candidate_blocks,
+      std::uint64_t expected_approximately_deleted) {
+    if (!config_.enable_approximation_selection_witness ||
+        expected_approximately_deleted == 0U) {
+      throw std::logic_error(
+          "invalid CUDA approximation selection witness request");
+    }
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<std::uint64_t> candidate_logical_ids(
+        CheckedElementCount(
+            candidate_blocks, sizeof(std::uint64_t)));
+    std::vector<std::uint64_t> pre_publication_keep_flags(
+        CheckedElementCount(
+            candidate_blocks, sizeof(std::uint64_t)));
+    std::vector<unsigned char> candidate_nonzero_flags(
+        CheckedElementCount(
+            candidate_blocks, sizeof(unsigned char)));
+    if (candidate_blocks != 0U) {
+      SPARSEQ_BUDGET_CUDA_CHECK(cudaMemcpy(
+          candidate_logical_ids.data(), candidate_ids_.data(),
+          candidate_logical_ids.size() *
+              sizeof(candidate_logical_ids[0]),
+          cudaMemcpyDeviceToHost));
+      SPARSEQ_BUDGET_CUDA_CHECK(cudaMemcpy(
+          pre_publication_keep_flags.data(), keep_flags_.data(),
+          pre_publication_keep_flags.size() *
+              sizeof(pre_publication_keep_flags[0]),
+          cudaMemcpyDeviceToHost));
+      SPARSEQ_BUDGET_CUDA_CHECK(cudaMemcpy(
+          candidate_nonzero_flags.data(), block_nonzero_.data(),
+          candidate_nonzero_flags.size() *
+              sizeof(candidate_nonzero_flags[0]),
+          cudaMemcpyDeviceToHost));
+    }
+
+    std::vector<std::uint64_t> approximately_deleted_logical_ids;
+    approximately_deleted_logical_ids.reserve(
+        CheckedElementCount(
+            expected_approximately_deleted,
+            sizeof(std::uint64_t)));
+    for (std::size_t slot = 0U;
+         slot < candidate_logical_ids.size(); ++slot) {
+      if (slot != 0U &&
+          candidate_logical_ids[slot - 1U] >=
+              candidate_logical_ids[slot]) {
+        throw std::logic_error(
+            "CUDA approximation witness candidate IDs are not strictly "
+            "increasing");
+      }
+      if (candidate_logical_ids[slot] >= logical_blocks_) {
+        throw std::logic_error(
+            "CUDA approximation witness candidate ID is out of range");
+      }
+      if (pre_publication_keep_flags[slot] > 1U ||
+          candidate_nonzero_flags[slot] > 1U) {
+        throw std::logic_error(
+            "CUDA approximation witness observed a non-Boolean selection "
+            "flag");
+      }
+      if (pre_publication_keep_flags[slot] == 0U &&
+          candidate_nonzero_flags[slot] != 0U) {
+        approximately_deleted_logical_ids.push_back(
+            candidate_logical_ids[slot]);
+      }
+    }
+    if (approximately_deleted_logical_ids.size() !=
+        expected_approximately_deleted) {
+      throw std::logic_error(
+          "CUDA approximation witness deletion count disagrees with the "
+          "device selection summary: expected=" +
+          std::to_string(expected_approximately_deleted) +
+          ", observed=" +
+          std::to_string(
+              approximately_deleted_logical_ids.size()));
+    }
+
+    ApproximationSelectionWitness witness;
+    witness.receipt_id = receipt.receipt_id;
+    witness.gate_index = receipt.gate_index;
+    witness.operation_index = receipt.operation_index;
+    witness.pre_semantic_generation =
+        receipt.pre_semantic_generation;
+    witness.policy_digest = receipt.policy_digest;
+    witness.approximately_deleted_logical_block_count =
+        expected_approximately_deleted;
+    witness.selection_digest =
+        MakeSelectionDigest(approximately_deleted_logical_ids);
+    witness.receipt_selection_binding_digest =
+        MakeSelectionBindingDigest(witness);
+    if (!SelectionWitnessMatchesReceipt(witness, receipt)) {
+      throw std::logic_error(
+          "CUDA approximation witness did not bind to its prepared receipt");
+    }
+
+    SaturatingIncrement(counters_.selection_witness_captures);
+    const std::uint64_t transferred_bytes = SaturatingAdd(
+        CheckedMultiply(candidate_blocks, sizeof(std::uint64_t)),
+        SaturatingAdd(
+            CheckedMultiply(candidate_blocks, sizeof(unsigned char)),
+            CheckedMultiply(candidate_blocks,
+                            sizeof(std::uint64_t))));
+    SaturatingAccumulate(
+        transferred_bytes,
+        counters_.selection_witness_device_to_host_bytes);
+    counters_.selection_witness_elapsed_ns +=
+        std::chrono::duration<double, std::nano>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    return witness;
+  }
 
   template <typename Scalar>
   [[nodiscard]] ProjectionResult<Scalar> PruneAndCompact(
@@ -2595,11 +3141,12 @@ class CudaBudgetedBlockSparseBackend::Impl {
       std::uint64_t candidate_blocks,
       const ProjectionContext& projection_context,
       GateTrace& trace) {
-    PreparedLedgerGuard ledger_guard(ledger_);
+    AccuracyLedger& decision_ledger = DecisionLedger();
+    PreparedLedgerGuard ledger_guard(decision_ledger);
     const bool projection_point =
         projection_context.projection_point;
     const bool approximate_contract =
-        ledger_.contract().deliberate_deletion_allowed;
+        decision_ledger.contract().deliberate_deletion_allowed;
     const std::uint64_t preflight_avoided_block_gate_uses =
         projection_context.mass_epoch
             ? SaturatingMultiply(
@@ -2614,12 +3161,15 @@ class CudaBudgetedBlockSparseBackend::Impl {
     const bool attempted_approximation =
         projection_point && approximate_contract &&
         !roi_preflight_veto;
+    if (ShadowMode() && attempted_approximation) {
+      SaturatingIncrement(counters_.shadow_projection_attempts);
+    }
     if (roi_preflight_veto) {
       SaturatingIncrement(counters_.roi_preflight_vetoes);
     }
     const double remaining_budget =
-        ledger_.contract().trace_distance_budget -
-        ledger_.cumulative_debit();
+        decision_ledger.contract().trace_distance_budget -
+        decision_ledger.cumulative_debit();
     const bool positive_removal_budget_possible =
         std::isfinite(remaining_budget) &&
         remaining_budget > 0.0 &&
@@ -2725,7 +3275,7 @@ class CudaBudgetedBlockSparseBackend::Impl {
     if (!support_only && attempted_approximation &&
         finite_state && arithmetic_valid) {
       removal_cap = RemovalMassCap(
-          ledger_, host_mass.total_norm2_lower,
+          decision_ledger, host_mass.total_norm2_lower,
           config_.minimum_retained_mass_fraction);
     }
 
@@ -2869,9 +3419,34 @@ class CudaBudgetedBlockSparseBackend::Impl {
       SaturatingAccumulate(sizeof(host_selection),
                            counters_.host_scalar_bytes);
     };
+    const auto restore_shadow_publication_selection = [&] {
+      const auto restore_start = std::chrono::steady_clock::now();
+      const std::uint64_t kernel_launches =
+          candidate_blocks == 0U ? 1U : 2U;
+      restore_exact_zero_selection();
+      const auto restore_stop = std::chrono::steady_clock::now();
+      SaturatingIncrement(counters_.shadow_restore_passes);
+      SaturatingAccumulate(
+          kernel_launches,
+          counters_.shadow_restore_device_kernel_launches);
+      SaturatingAccumulate(
+          sizeof(host_selection),
+          counters_.shadow_restore_host_scalar_bytes);
+      counters_.shadow_restore_elapsed_ns +=
+          std::chrono::duration<double, std::nano>(
+              restore_stop - restore_start)
+              .count();
+    };
 
     std::optional<ApproximationReceipt> receipt;
+    std::optional<ApproximationSelectionWitness> selection_witness;
     if (host_selection.approximately_deleted != 0U) {
+      if (ShadowMode()) {
+        SaturatingAccumulate(
+            host_selection.approximately_deleted,
+            counters_
+                .shadow_proposed_approximately_deleted_blocks);
+      }
       if (next_receipt_id_ ==
           std::numeric_limits<std::uint64_t>::max()) {
         throw std::overflow_error(
@@ -2914,17 +3489,23 @@ class CudaBudgetedBlockSparseBackend::Impl {
             next_receipt_id_,
             stats_.gates_applied,
             operation_index,
-            ledger_.semantic_generation(),
-            ledger_.contract().id,
+            decision_ledger.semantic_generation(),
+            decision_ledger.contract().id,
             ApproximationMethod::kBlockRetainedMass,
             host_mass.total_norm2_lower,
             host_selection.approximately_removed_norm2_upper,
             config_.policy_digest};
         const ProjectionAdmission admission =
-            ledger_.PrepareProjection(proposal);
+            decision_ledger.PrepareProjection(proposal);
         if (admission.decision == AdmissionDecision::kAdmit &&
             admission.receipt.has_value()) {
           receipt = admission.receipt;
+          if (config_.enable_approximation_selection_witness) {
+            selection_witness =
+                CaptureApproximationSelectionWitness(
+                    *receipt, candidate_blocks,
+                    host_selection.approximately_deleted);
+          }
           if (projection_context.mass_epoch) {
             SaturatingIncrement(counters_.roi_admissions);
           }
@@ -2934,6 +3515,15 @@ class CudaBudgetedBlockSparseBackend::Impl {
         }
       } else {
         SaturatingIncrement(counters_.no_prune_exact_commits);
+      }
+      if (ShadowMode() && receipt.has_value()) {
+        // The exact-state counterfactual receipt remains prepared on
+        // shadow_ledger_ and is committed only after the exact buffers are
+        // ready to publish. Restore the authoritative selection before
+        // compaction so neither approximate deletion nor renormalization can
+        // affect actual state. Later shadow decisions remain on this exact
+        // trajectory rather than reproducing commit mode after deletion.
+        restore_shadow_publication_selection();
       }
     } else if (attempted_approximation && finite_state &&
                arithmetic_valid) {
@@ -2969,6 +3559,8 @@ class CudaBudgetedBlockSparseBackend::Impl {
           CurrentAllocatedBytes(),
           SaturatingAdd(result.payload.bytes(),
                         result.logical_ids.bytes()));
+      result.receipt = receipt;
+      result.selection_witness = selection_witness;
       if (projection_point && approximate_contract) {
         ++next_operation_index_;
       }
@@ -2991,7 +3583,7 @@ class CudaBudgetedBlockSparseBackend::Impl {
 
     if (host_selection.kept > candidate_blocks) {
       if (receipt.has_value()) {
-        ledger_.CancelPrepared();
+        decision_ledger.CancelPrepared();
       }
       throw std::logic_error(
           "device compaction kept count exceeds candidate count");
@@ -3002,17 +3594,17 @@ class CudaBudgetedBlockSparseBackend::Impl {
     DeviceBuffer<std::uint64_t> output_ids =
         TakeIdSpare(host_selection.kept);
     double scale = 1.0;
-    if (receipt.has_value()) {
+    if (receipt.has_value() && !ShadowMode()) {
       const double retained =
           host_selection.retained_norm2_nearest;
       if (!std::isfinite(retained) || !(retained > 0.0)) {
-        ledger_.CancelPrepared();
+        decision_ledger.CancelPrepared();
         throw std::logic_error(
             "CUDA projection has invalid retained norm");
       }
       scale = 1.0 / std::sqrt(retained);
       if (!std::isfinite(scale) || !(scale > 0.0)) {
-        ledger_.CancelPrepared();
+        decision_ledger.CancelPrepared();
         throw std::logic_error(
             "CUDA projection renormalization is invalid");
       }
@@ -3063,6 +3655,7 @@ class CudaBudgetedBlockSparseBackend::Impl {
                       SaturatingAdd(result.payload.bytes(),
                                     result.logical_ids.bytes())));
     result.receipt = receipt;
+    result.selection_witness = selection_witness;
     if (projection_point && approximate_contract) {
       ++next_operation_index_;
     }
@@ -3217,6 +3810,11 @@ class CudaBudgetedBlockSparseBackend::Impl {
   CudaBudgetedBlockSparseConfig config_;
   PublicationEvent publication_event_;
   AccuracyLedger ledger_;
+  std::optional<AccuracyLedger> shadow_ledger_;
+  std::vector<ApproximationSelectionWitness>
+      approximation_selection_witnesses_;
+  std::vector<ApproximationSelectionWitness>
+      approximation_shadow_selection_witnesses_;
   BackendStats stats_;
   CudaBudgetedPruningCounters counters_;
 
@@ -3230,6 +3828,8 @@ class CudaBudgetedBlockSparseBackend::Impl {
   std::optional<std::uint64_t> single_support_index_;
   std::uint64_t next_receipt_id_{1U};
   std::uint64_t next_operation_index_{};
+  std::uint64_t attempted_work_epoch_{};
+  std::uint64_t finalized_work_epoch_{};
   bool projection_schedule_disabled_{};
   bool initialized_{false};
 
@@ -3337,7 +3937,13 @@ void CudaBudgetedBlockSparseBackend::ApplyGate(const Gate& gate) {
   impl_->ApplyGate(gate);
 }
 
-void CudaBudgetedBlockSparseBackend::Finalize() {}
+void CudaBudgetedBlockSparseBackend::Finalize() {
+  if (impl_ == nullptr) {
+    throw std::logic_error(
+        "cannot Finalize a moved-from CUDA budgeted backend");
+  }
+  impl_->Finalize();
+}
 
 std::complex<double> CudaBudgetedBlockSparseBackend::Amplitude(
     std::uint64_t index) const {
@@ -3378,6 +3984,41 @@ CudaBudgetedBlockSparseBackend::ledger() const noexcept {
   static const AccuracyLedger kMovedFromLedger(
       MakeAccuracyContract(AccuracyContractId::kExact));
   return impl_ == nullptr ? kMovedFromLedger : impl_->ledger();
+}
+
+const AccuracyLedger*
+CudaBudgetedBlockSparseBackend::shadow_ledger() const noexcept {
+  return impl_ == nullptr ? nullptr : impl_->shadow_ledger();
+}
+
+const std::vector<ApproximationSelectionWitness>&
+CudaBudgetedBlockSparseBackend::
+    approximation_selection_witnesses() const noexcept {
+  static const std::vector<ApproximationSelectionWitness> kEmpty;
+  return impl_ == nullptr
+             ? kEmpty
+             : impl_->approximation_selection_witnesses();
+}
+
+const std::vector<ApproximationSelectionWitness>&
+CudaBudgetedBlockSparseBackend::
+    approximation_shadow_selection_witnesses() const noexcept {
+  static const std::vector<ApproximationSelectionWitness> kEmpty;
+  return impl_ == nullptr
+             ? kEmpty
+             : impl_->approximation_shadow_selection_witnesses();
+}
+
+bool CudaBudgetedBlockSparseBackend::
+    approximation_selection_witness_enabled() const noexcept {
+  return impl_ != nullptr &&
+         impl_->approximation_selection_witness_enabled();
+}
+
+bool CudaBudgetedBlockSparseBackend::
+    approximation_selection_witnesses_valid() const noexcept {
+  return impl_ != nullptr &&
+         impl_->approximation_selection_witnesses_valid();
 }
 
 const CudaBudgetedPruningCounters&

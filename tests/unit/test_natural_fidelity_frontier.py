@@ -223,6 +223,12 @@ class NaturalFidelityFrontierTest(unittest.TestCase):
             self.assertIn("mass_epoch_scoped", command)
             self.assertIn("--minimum-avoided-block-gate-uses", command)
             self.assertIn("256", command)
+            self.assertEqual(
+                command[
+                    command.index("--approximation-publication") + 1
+                ],
+                runner.APPROXIMATION_PUBLICATION_COMMIT,
+            )
             self.assertIn("--no-verify-final-state", command)
 
     def test_hardened_contract_and_geometry_mutations_fail_closed(

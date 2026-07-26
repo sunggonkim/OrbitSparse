@@ -105,6 +105,48 @@ void TestContracts() {
       "unknown contract must fail");
 }
 
+void TestMeasuredSquaredFidelityPhysicalRange() {
+  Check(sparseq::kMeasuredSquaredFidelityBoundarySlack == 2.0e-12,
+        "measured squared-fidelity boundary slack is registered");
+  Check(sparseq::kMeasuredSquaredFidelityRoundoffPolicy ==
+            "finite_absolute_boundary_slack_then_endpoint_normalization_v1",
+        "measured squared-fidelity roundoff policy is evidence-visible");
+  Check(sparseq::NormalizeMeasuredSquaredFidelity(0.0) == 0.0 &&
+            sparseq::NormalizeMeasuredSquaredFidelity(0.25) == 0.25 &&
+            sparseq::NormalizeMeasuredSquaredFidelity(1.0) == 1.0,
+        "physical measured squared fidelities are unchanged");
+
+  const double slight_negative =
+      -sparseq::kMeasuredSquaredFidelityBoundarySlack;
+  const double slight_overshoot =
+      1.0 + sparseq::kMeasuredSquaredFidelityBoundarySlack;
+  Check(sparseq::NormalizeMeasuredSquaredFidelity(slight_negative) == 0.0 &&
+            !std::signbit(
+                sparseq::NormalizeMeasuredSquaredFidelity(-0.0)),
+        "finite lower-bound roundoff normalizes to positive zero");
+  Check(sparseq::NormalizeMeasuredSquaredFidelity(slight_overshoot) == 1.0,
+        "finite upper-bound roundoff normalizes to one");
+
+  const double below_envelope =
+      std::nextafter(slight_negative,
+                     -std::numeric_limits<double>::infinity());
+  const double above_envelope =
+      std::nextafter(slight_overshoot,
+                     std::numeric_limits<double>::infinity());
+  for (const double invalid : {
+           below_envelope, above_envelope,
+           -std::numeric_limits<double>::infinity(),
+           std::numeric_limits<double>::infinity(),
+           std::numeric_limits<double>::quiet_NaN()}) {
+    ExpectThrows<std::domain_error>(
+        [invalid] {
+          static_cast<void>(
+              sparseq::NormalizeMeasuredSquaredFidelity(invalid));
+        },
+        "nonphysical measured squared fidelity must fail closed");
+  }
+}
+
 void TestCanonicalContractValidation() {
   const sparseq::AccuracyContract canonical =
       sparseq::MakeAccuracyContract(sparseq::AccuracyContractId::kF99);
@@ -432,6 +474,7 @@ void TestPendingAndStaleGuards() {
 
 int main() {
   TestContracts();
+  TestMeasuredSquaredFidelityPhysicalRange();
   TestCanonicalContractValidation();
   TestProjectionBounds();
   TestRationalAdmissionBoundaries();

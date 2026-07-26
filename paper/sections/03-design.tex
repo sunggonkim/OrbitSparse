@@ -113,8 +113,9 @@ Payload-stationary epochs launch no payload kernel.  The ordered boundary
 costs $O(AE)$ for $E\le B=1024$ actions; the compiled boundary evaluates
 Eq.~\ref{eq:affine-phase} in $O(Am)$ and $O(m^2)$ space, after up to
 $O(Em^2)$ host compilation.  We claim payload-byte avoidance, not
-$O(A+E)$ end-to-end time or a new normal form.  Work is charged at an
-incompatible gate or \code{Backend::Finalize}; canonical export is separate.
+$O(A+E)$ total-run latency or a new normal form.  The charged gate-path scope
+ends at \code{Backend::Finalize}; initialization, canonical export, and record
+I/O are separate.
 
 \subsubsection{Sound materialization}
 
@@ -174,6 +175,12 @@ Amplitude top-$k$, basis truncation, and lossy coding remain dashed.  Their
 controller must charge selection, collision reduction, support, conjugation,
 codec, and conversion; codecs can save bytes without arithmetic, requiring
 both iso-fidelity and iso-memory frontiers.
+
+For causal evaluation, A0/A1 are vendor/separate-sparse exact engines; A2 is
+the budgeted engine in exact mode, A3 decides then restores, and A4 deletes.
+Thus A1--A2 is whole-engine; A2--A3 is a charged decision/restore proxy, not a
+bound; A3--A4 joins only the pre-admission correctness prefix and first
+receipt/selected-ID set.
 
 \subsection{Density- and accuracy-aware controller}
 \label{sec:design-controller}

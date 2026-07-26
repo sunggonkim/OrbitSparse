@@ -29,8 +29,8 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 import run_fidelity_frontier as runner  # noqa: E402
 
 
-SUMMARY_SCHEMA_VERSION = 3
-SUMMARY_POLICY = "sparseq-fidelity-frontier-summary-v3"
+SUMMARY_SCHEMA_VERSION = 4
+SUMMARY_POLICY = "sparseq-fidelity-frontier-summary-v4-charged-time"
 MEMORY_SCOPE = (
     "backend_owned_requested_capacity_excluding_cuda_allocator_pool_"
     "reservation"
@@ -448,10 +448,87 @@ def _validate_compact_item(
         f"{role}: compact item identity or policy differs",
     )
     runner.validate_checkpoint_projection(item)
+    variant = variants[str(item["variant"])]
+    record = item["record"]
+    budgeted = variant["backend"] == runner.BUDGETED_SPARSE_BACKEND
+    expected_scope = (
+        runner.EXECUTION_POLICY_DIGEST_SCOPE_V2
+        if budgeted
+        else runner.EXECUTION_POLICY_DIGEST_SCOPE_V1
+    )
+    require(
+        record.get("execution_policy_digest_scope") == expected_scope,
+        f"{role}: compact execution policy scope differs",
+    )
+    if budgeted:
+        require(
+            record.get("approximation_publication_mode")
+            == variant["approximation_publication"]
+            == runner.APPROXIMATION_PUBLICATION_COMMIT
+            and record.get("approximation_deletion_authority")
+            == runner.APPROXIMATION_DELETION_AUTHORITY_COMMIT,
+            f"{role}: compact approximation publication authority differs",
+        )
+    else:
+        require(
+            record.get("approximation_publication_mode") is None
+            and record.get("approximation_deletion_authority") is None,
+            f"{role}: compact nonbudgeted publication evidence differs",
+        )
     metrics = item.get("metrics")
     require(
         isinstance(metrics, dict),
         f"{role}: compact metrics are absent",
+    )
+    execution_elapsed = finite(
+        metrics.get(runner.EXECUTION_TIME_FIELD),
+        f"{role}: compact execution elapsed",
+    )
+    preprocessing_elapsed = finite(
+        metrics.get(runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD),
+        f"{role}: compact preprocessing elapsed",
+    )
+    charged_elapsed = finite(
+        metrics.get(runner.PRIMARY_CHARGED_TIME_FIELD),
+        f"{role}: compact charged elapsed",
+    )
+    expected_timing_scope = (
+        runner.CORRECTNESS_EXECUTION_TIMING_SCOPE
+        if role == runner.CORRECTNESS_ROLE
+        else runner.TIMED_EXECUTION_TIMING_SCOPE
+    )
+    finalization_actions = runner.integer(
+        metrics.get("finalization_actions"),
+        f"{role}: compact finalization actions",
+    )
+    finalization_elapsed = finite(
+        metrics.get("finalization_elapsed_ns"),
+        f"{role}: compact finalization elapsed",
+    )
+    backend_timed_region = finite(
+        metrics.get("backend_timed_region_ns"),
+        f"{role}: compact backend elapsed",
+    )
+    require(
+        math.isclose(
+            charged_elapsed,
+            execution_elapsed + preprocessing_elapsed,
+            rel_tol=1.0e-12,
+            abs_tol=1.0,
+        )
+        and metrics.get("timing_scope") == expected_timing_scope
+        and metrics.get("backend_timed_region_scope")
+        == runner.BACKEND_TIMED_REGION_SCOPE
+        and (
+            not budgeted
+            or (
+                finalization_actions == 1
+                and finalization_elapsed >= 0.0
+                and finalization_elapsed <= backend_timed_region + 1.0
+                and backend_timed_region <= execution_elapsed + 1.0
+            )
+        ),
+        f"{role}: compact charged timing or finalization authority differs",
     )
     return metrics
 
@@ -785,8 +862,17 @@ def _seed_block_summaries(
                 "instance_seed": seed,
                 "thermal_block": block,
                 "timed_repetitions": len(ordered),
-                "elapsed_ns": distribution(
-                    item["elapsed_ns"] for item in ordered
+                runner.PRIMARY_CHARGED_TIME_FIELD: distribution(
+                    item[runner.PRIMARY_CHARGED_TIME_FIELD]
+                    for item in ordered
+                ),
+                runner.EXECUTION_TIME_FIELD: distribution(
+                    item[runner.EXECUTION_TIME_FIELD]
+                    for item in ordered
+                ),
+                runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD: distribution(
+                    item[runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD]
+                    for item in ordered
                 ),
                 "paired_vendor_speedup": distribution(
                     item["speedup"] for item in ordered
@@ -1116,18 +1202,18 @@ def summarize(
         raise ValueError(
             f"sealed run verifier rejected campaign: {sealed_error}"
         ) from sealed_error
-    strict_v3 = sealed_verification is not None
+    strict_v4 = sealed_verification is not None
     config = runner.load_config(config_path)
-    if not strict_v3:
+    if not strict_v4:
         require(
             allow_legacy_unsealed
             and config.get("workload_suite")
             not in runner.HARDENED_WORKLOAD_SUITES,
-            "C9 schema-v3 artifacts require the sealed run verifier",
+            "C9 schema-v4 artifacts require the sealed run verifier",
         )
     raw_hash = (
         runner.verify_raw_hash_manifest_local(input_dir)
-        if strict_v3
+        if strict_v4
         else verify_raw_hash_manifest(input_dir)
     )
     effective_path = input_dir / "effective-config.json"
@@ -1146,7 +1232,7 @@ def summarize(
         == sha256(config_path),
         "effective frontier config differs",
     )
-    if strict_v3:
+    if strict_v4:
         require(
             effective.get("budgeted_projection_mode")
             == config["budgeted_projection_mode"]
@@ -1169,7 +1255,7 @@ def summarize(
     expected_effective_axes = runner.effective_axes(
         config, production=production
     )
-    if strict_v3:
+    if strict_v4:
         require(
             all(
                 effective.get(name) == value
@@ -1199,11 +1285,11 @@ def summarize(
         manifest.get("status") == "complete",
         "campaign is not complete",
     )
-    if strict_v3:
+    if strict_v4:
         require(
             manifest.get("sealed") is True
             and manifest.get("inventory_complete") is True,
-            "schema-v3 campaign is not sealed with a complete inventory",
+            "schema-v4 campaign is not sealed with a complete inventory",
         )
     require(
         manifest.get("source_config_sha256") == sha256(config_path),
@@ -1224,8 +1310,16 @@ def summarize(
             "minimum_avoided_block_gate_uses",
             config["minimum_avoided_block_gate_uses"],
         )
-        == config["minimum_avoided_block_gate_uses"],
-        "campaign controller evidence differs",
+        == config["minimum_avoided_block_gate_uses"]
+        and manifest.get("minimum_retained_mass")
+        == config["minimum_retained_mass"]
+        and manifest.get("approximation_interval")
+        == config["approximation_interval"]
+        and manifest.get("budgeted_approximation_publication")
+        == effective["budgeted_approximation_publication"]
+        and manifest.get("primary_charged_time_field")
+        == runner.PRIMARY_CHARGED_TIME_FIELD,
+        "campaign controller, publication, or charged-time evidence differs",
     )
     records = runner.read_json(input_dir / "records.json")
     require(
@@ -1247,7 +1341,7 @@ def summarize(
         "timed or correctness records are missing",
     )
     compact_evidence = bool(
-        strict_v3
+        strict_v4
         and all(
             isinstance(item, dict)
             and isinstance(item.get("checkpoint_projection"), dict)
@@ -1265,7 +1359,7 @@ def summarize(
     )
     effective_workload_values = (
         effective.get("effective_workloads")
-        if strict_v3
+        if strict_v4
         else config["workloads"]
     )
     require(
@@ -1273,7 +1367,7 @@ def summarize(
         and effective_workload_values,
         "effective workload inventory is absent",
     )
-    if strict_v3:
+    if strict_v4:
         require(
             effective_workload_values
             == runner.effective_workloads(
@@ -1373,17 +1467,17 @@ def summarize(
     )
     axis_instance_seeds = (
         list(effective["instance_seeds"])
-        if strict_v3
+        if strict_v4
         else list(manifest["instance_seeds"])
     )
     axis_thermal_blocks = (
         list(effective["thermal_blocks"])
-        if strict_v3
+        if strict_v4
         else list(manifest["thermal_blocks"])
     )
     axis_measured_repetitions = int(
         effective["measured_repetitions"]
-        if strict_v3
+        if strict_v4
         else manifest["measured_repetitions"]
     )
     expected_pairs = _expected_pair_count(
@@ -1404,7 +1498,7 @@ def summarize(
         len(correctness_by_cell) == expected_correctness,
         "correctness replay cardinality differs",
     )
-    if strict_v3:
+    if strict_v4:
         expected_timed = expected_pairs * len(variants)
         require(
             manifest.get("repetition_scope") == repetition_scope
@@ -1456,8 +1550,12 @@ def summarize(
         for variant_id, item in members.items():
             metrics = item["metrics"]
             speedup = finite(
-                dense_metrics["elapsed_ns"], "dense elapsed"
-            ) / finite(metrics["elapsed_ns"], "variant elapsed")
+                dense_metrics[runner.PRIMARY_CHARGED_TIME_FIELD],
+                "dense charged elapsed",
+            ) / finite(
+                metrics[runner.PRIMARY_CHARGED_TIME_FIELD],
+                "variant charged elapsed",
+            )
             peak_reduction = finite(
                 dense_metrics["peak_allocated_bytes"], "dense peak bytes"
             ) / max(
@@ -1506,8 +1604,27 @@ def summarize(
                     "speedup": speedup,
                     "peak_reduction": peak_reduction,
                     "persistent_reduction": persistent_reduction,
-                    "elapsed_ns": finite(
-                        metrics["elapsed_ns"], "elapsed ns"
+                    runner.PRIMARY_CHARGED_TIME_FIELD: finite(
+                        metrics[runner.PRIMARY_CHARGED_TIME_FIELD],
+                        "charged elapsed ns",
+                    ),
+                    runner.EXECUTION_TIME_FIELD: finite(
+                        metrics[runner.EXECUTION_TIME_FIELD],
+                        "execution elapsed ns",
+                    ),
+                    runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD: finite(
+                        metrics[
+                            runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD
+                        ],
+                        "transformation preprocessing elapsed ns",
+                    ),
+                    "finalization_elapsed_ns": finite(
+                        metrics["finalization_elapsed_ns"],
+                        "finalization elapsed ns",
+                    ),
+                    "finalization_actions": runner.integer(
+                        metrics["finalization_actions"],
+                        "finalization actions",
                     ),
                     "current_requested_capacity_bytes": current_bytes,
                     "peak_requested_capacity_bytes": peak_bytes,
@@ -1519,13 +1636,13 @@ def summarize(
     bootstrap_config = config["bootstrap"]
     confidence = float(bootstrap_config["confidence_level"])
     resamples = int(bootstrap_config["resamples"])
-    if strict_v3:
+    if strict_v4:
         require(
             math.isclose(
                 confidence, 0.95, rel_tol=0.0, abs_tol=1.0e-15
             )
             and resamples >= 1_000,
-            "schema-v3 summary requires deterministic 95% bootstrap",
+            "schema-v4 summary requires deterministic 95% bootstrap",
         )
     group_summaries: list[dict[str, Any]] = []
     pareto_by_workload: dict[str, list[dict[str, Any]]] = {}
@@ -1696,7 +1813,11 @@ def summarize(
                     for item in group
                 )
                 for key_name in (
-                    "elapsed_ns",
+                    runner.PRIMARY_CHARGED_TIME_FIELD,
+                    runner.EXECUTION_TIME_FIELD,
+                    runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD,
+                    "finalization_elapsed_ns",
+                    "finalization_actions",
                     "backend_timed_region_ns",
                     "pruning_elapsed_ns",
                     "post_prune_block_density",
@@ -1850,7 +1971,7 @@ def summarize(
     source_cleanliness: dict[str, Any] | None = None
     promotion_decision: dict[str, Any] | None = None
     evidence_bindings: dict[str, Any] | None = None
-    if strict_v3:
+    if strict_v4:
         source_cleanliness = runner.read_json(
             input_dir / "source-cleanliness.json"
         )
@@ -1997,7 +2118,7 @@ def summarize(
     )
     claim_qualification = (
         str(manifest["qualification"])
-        if strict_v3
+        if strict_v4
         else (
             "claim_qualified"
             if not promotion_reasons
@@ -2006,11 +2127,11 @@ def summarize(
     )
     result = {
         "schema_version": (
-            SUMMARY_SCHEMA_VERSION if strict_v3 else 1
+            SUMMARY_SCHEMA_VERSION if strict_v4 else 1
         ),
         "record_type": (
-            "sparseq_fidelity_frontier_summary_v3"
-            if strict_v3
+            "sparseq_fidelity_frontier_summary_v4"
+            if strict_v4
             else "sparseq_fidelity_frontier_summary_v1"
         ),
         "experiment": config["experiment"],
@@ -2029,6 +2150,41 @@ def summarize(
         "minimum_avoided_block_gate_uses": config[
             "minimum_avoided_block_gate_uses"
         ],
+        "minimum_retained_mass": config["minimum_retained_mass"],
+        "approximation_interval": config["approximation_interval"],
+        "budgeted_approximation_publication": {
+            str(variant["id"]): str(
+                variant["approximation_publication"]
+            )
+            for variant in config["variants"]
+            if variant["backend"] == runner.BUDGETED_SPARSE_BACKEND
+        },
+        "timing_charge_authority": {
+            "primary_time_field": runner.PRIMARY_CHARGED_TIME_FIELD,
+            "execution_time_field": runner.EXECUTION_TIME_FIELD,
+            "preprocessing_time_field":
+                runner.TRANSFORMATION_PREPROCESSING_TIME_FIELD,
+            "charged_time_equation": (
+                "execution_elapsed_ns_plus_gate_schedule_wire_layout_"
+                "circuit_transformation_and_mass_epoch_projection_plan_"
+                "preprocessing_elapsed_ns"
+            ),
+            "primary_charged_time_boundary":
+                runner.PRIMARY_CHARGED_TIME_BOUNDARY,
+            "primary_charged_time_excludes":
+                list(runner.PRIMARY_CHARGED_TIME_EXCLUSIONS),
+            "timed_execution_scope":
+                runner.TIMED_EXECUTION_TIMING_SCOPE,
+            "correctness_execution_scope":
+                runner.CORRECTNESS_EXECUTION_TIMING_SCOPE,
+            "backend_timed_region_scope":
+                runner.BACKEND_TIMED_REGION_SCOPE,
+            "budgeted_finalization_requirement":
+                "one_explicit_queued_tail_completion_fence_per_nonempty_"
+                "invocation",
+            "speedup_uses_primary_charged_time": True,
+            "preprocessing_is_never_amortized_or_excluded": True,
+        },
         "claim_qualification": claim_qualification,
         "promotion_reasons": promotion_reasons,
         "raw_hash_aggregate_sha256": raw_hash["aggregate_sha256"],
@@ -2044,7 +2200,10 @@ def summarize(
         ),
         "statistics": {
             "latency_percentiles": ["p50", "p99", "p99_9"],
-            "speedup_estimator": "paired_geometric_mean",
+            "speedup_estimator": (
+                "paired_geometric_mean_of_dense_over_variant_"
+                "elapsed_ns_including_transformation_preprocessing"
+            ),
             "confidence_interval": (
                 "crossed_instance_seed_and_thermal_block_cluster_bootstrap"
             ),
@@ -2061,13 +2220,13 @@ def summarize(
         "negative_results_preserved": negative_results,
         "failure_records_preserved": failures,
     }
-    if strict_v3:
+    if strict_v4:
         require(
             sealed_verification is not None
             and source_cleanliness is not None
             and promotion_decision is not None
             and evidence_bindings is not None,
-            "sealed schema-v3 evidence context is incomplete",
+            "sealed schema-v4 evidence context is incomplete",
         )
         result.update(
             {

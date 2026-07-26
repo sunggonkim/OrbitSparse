@@ -15,6 +15,16 @@ inline constexpr std::string_view kAccuracyCompositionRule =
     "pure_state_trace_distance_sum_v2";
 inline constexpr std::string_view kAccuracyRoundingPolicy =
     "rational_target_budget_down_projection_interval_outward_v2";
+inline constexpr double kMeasuredSquaredFidelityBoundarySlack = 2.0e-12;
+inline constexpr std::string_view
+    kMeasuredSquaredFidelityRoundoffPolicy =
+        "finite_absolute_boundary_slack_then_endpoint_normalization_v1";
+
+// Validates the physical [0, 1] range of a measured normalized squared state
+// overlap. A finite value may cross either endpoint only by the registered
+// absolute roundoff slack, in which case it is normalized to that endpoint.
+// Non-finite values and larger excursions fail closed.
+[[nodiscard]] double NormalizeMeasuredSquaredFidelity(double value);
 
 enum class AccuracyContractId {
   kExact,
