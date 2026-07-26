@@ -199,14 +199,54 @@ artifact는 해당 path의 mechanism claim만 가능하며 full-system claim으�
    또한 두 artifact는
    `reference_block_mass_concentration_trace`와 그 validator/processor
    contract가 들어오기 **전**에 봉인됐다. 현재 validator로 재해석하거나
-   CP3 mass-concentration evidence로 사용하는 것을 금지한다. current schema의
-   clean SHA에서 q22-config q8와 현재 natural-config q10 smoke를 모두 새
-   directory로 reseal해야 한다. q22 q8은 \(b=8\)에서 logical block이 하나라
-   schema 검증용이고, natural q10의 네 logical block 곡선이 최소한의
-   mass-concentration 점검을 담당한다. q22 heavy-tail production과 q18
-   natural production도 모두 **OPEN**이다.
+   CP3 mass-concentration evidence로 사용하는 것을 금지한다.
 
-4. **Exploratory mechanism evidence**
+4. **C9 current-mass-schema clean sealed smoke**
+   clean commit `e2d5c499d4a8ea5e3666bf12de23703e7e91a6d6`의 fresh
+   CUDA 13/cuQuantum build에서 다음 두 campaign을 완료했다.
+
+   - q22 config의 q8/\(b=8\) schema smoke:
+     raw
+     `data/raw/jetson/fidelity-frontier/20260726T175610Z-e2d5c499-mass-schema-v1-c9-q22-smoke`,
+     processed
+     `data/processed/jetson/fidelity_frontier_20260726T175610Z_e2d5c499_mass_schema_v1_c9_q22_smoke.json`.
+     6 timed + 6 correctness, 40-file raw inventory,
+     raw aggregate SHA-256
+     `220071ee4bcb64cb4bde52bf5189abeb9e352ef4f2815819b8b778028cc31c34`,
+     processed SHA-256
+     `552fc3740608436f4ab059ddb9e52c5ec9d43ec5857c8d02d582d816ae0f51b8`다.
+     logical block이 하나뿐이므로 모든 gate/tier의 \(K_F^{(b)}=1\)이고,
+     이 결과는 schema와 certificate/digest pipeline 검증 외의 density
+     결론에 사용하지 않는다.
+
+   - natural config의 q10/\(b=8\), four-logical-block smoke:
+     raw
+     `data/raw/jetson/fidelity-frontier/20260726T175610Z-e2d5c499-mass-schema-v1-c9-natural-smoke`,
+     processed
+     `data/processed/jetson/fidelity_frontier_20260726T175610Z_e2d5c499_mass_schema_v1_c9_natural_smoke.json`.
+     18 timed + 18 correctness, 40-file raw inventory,
+     raw aggregate SHA-256
+     `e2609fadbcec3fddb25f8863b1dceb9e60f3ca25196f38433b43bb3238168655`,
+     processed SHA-256
+     `090b260a356b10b29cabd87b38eafe539e176f07dd8f2af12414a9cc4626a848`다.
+     one-step exact-reference mean
+     \((K_F^{(b)},\kappa_F^{(b)})\)는 fixed-Hamming
+     \((1.353,0.338)\), QAOA \((3.48,0.87)\), QFT
+     \((1.303,0.326)\)이다. 이 작은 \(L=4\) geometry에서는 exact부터
+     F90까지 다섯 curve가 모두 동일했고 timed approximate variant도
+     deleted block/receipt가 0이었다. 따라서 이는 “낮은 fidelity가
+     빨라진다”는 결과가 아니라 coarse block granularity와 no-delete
+     overhead isolation이 다음 핵심 변수라는 음성 결과다.
+
+   두 campaign 모두 independent `--verify-run`, processor,
+   six-variant reference payload digest/boundary agreement, hardware
+   qualification, clean-source binding이 PASS다. 그러나 smoke
+   `production=false`, single seed/repetition이고
+   `paper_promotion_eligible=false`이므로 증거 등급은 exploratory다. q22
+   heavy-tail production과 q18 natural production은 A2/A3 no-delete isolation
+   및 operational-cost gate 전까지 **OPEN**이다.
+
+5. **Exploratory mechanism evidence**
    exact q18–q26 bounded-support scaling, sorted inverse, direct publication,
    support-only classifier, mass-epoch controller, R0/R1/R2/R4 transform
    결과는 구현 선택과 KILL 결정을 위한 exploratory evidence로 보존한다.
@@ -251,16 +291,16 @@ future work로 남긴다. optional branch 실패가 core exact/retained-mass pap
 | CP | 산출물 | 상태 (2026-07-27) | pass/kill 요약 |
 |---|---|---|---|
 | CP0 | scope, literature, Previous Papers grammar | **PASS; submission refresh OPEN** | bounded ledger, intro table, A–D figure, paper build |
-| CP1 | clean source/baselines | **PASS at `da18381`; production manifests ongoing** | strict build/tests, clean embedded SHA, versioned denominator |
+| CP1 | clean source/baselines | **PASS at `e2d5c499`; production manifests ongoing** | strict build/tests, clean embedded SHA, versioned denominator |
 | CP2 | exact correctness authority | **IMPLEMENTED/PASS locally** | false-zero 0, q≤20 randomized/adversarial differential |
-| CP3 | density/cost/accuracy observability | **block-mass trace+validator+processor LOCAL PASS; clean seal OPEN** | per-gate block \(K_F\)/density/AUC; amplitude \(k_F\), complete memory/byte accounting OPEN |
+| CP3 | density/cost/accuracy observability | **block-mass local + clean q8/q10 smoke PASS** | per-gate block \(K_F\)/density/AUC; amplitude \(k_F\), complete memory/byte accounting OPEN |
 | CP4 | production exact sparse engine | **PARTIAL** | natural favorable ≥1.5×; adverse auto overhead ≤10% |
 | CP5 | exact transforms | **R1 exploratory; R2/R4 one-shot KILL; R3 OPEN** | invariance + charged net Pareto improvement |
 | CP5D | exact payload sharing | **OPTIONAL OPEN** | collision-proof interning/COW or KILL dedup claim |
 | CP6 | prefix-safe approximation ledger | **IMPLEMENTED/PASS locally; production reseal OPEN** | rational/directed receipt, every-gate/final violation 0 |
 | CP7 | isolated approximate schemes | **PARTIAL** | each scheme isolated from controller and other schemes |
 | CP8 | Jetson calibration | **one exact path artifact-qualified; full table OPEN** | held-out, planner-on, multi-gate, multi-q calibration |
-| CP9 | five-tier frontier | **current-schema q8/q10 reseal OPEN; production OPEN** | q22 heavy-tail + q18 natural production, scheme-isolated |
+| CP9 | five-tier frontier | **current-schema q8/q10 smoke PASS; production OPEN** | q22 heavy-tail + q18 natural production, scheme-isolated |
 | CP10 | joint controller | **analytic exploratory; calibrated/learned OPEN** | numeric regret/overhead/OOD gates |
 | CP11 | paper artifact freeze | **DRAFT STRICT BUILD PASS; promoted-result freeze OPEN** | every claim→hash, visual/citation/page audit |
 | CP12 | Perlmutter | **GATED** | A100 recalibration, 1→4→16→64 GPU scaling gates |
@@ -1038,19 +1078,21 @@ MPI latency/bandwidth, conversion, HBM pressure로 분해한다.
 3. **DONE, pre-mass-trace smoke only:** natural config의 q8 trace-v2 three-workload
    six-variant smoke를 별도 directory에서 완료했고 summary endpoint,
    normalized observable bound, sealed manifest를 재검증했다.
-4. **DONE locally, clean seal OPEN:** mass-concentration runner, validator,
+4. **DONE at clean `e2d5c499`:** mass-concentration runner, validator,
    processor와 timed-absence/correctness-schema/cross-variant tests를 통과했다.
-5. current source를 clean SHA로 봉인한 뒤 q22-config q8와 natural-config q10
-   smoke를 모두 새 directory에서 재실행한다. q22 q8은 one-logical-block
-   schema check, natural q10은 four-logical-block mass-curve check다. current
-   mass schema, validator/processor summary, timed absence, six-variant
-   same-seed agreement가 모두 PASS하기 전에는 production을 시작하지 않는다.
-6. q22 every-gate CPU replay의 실제 operational cost를 측정해 production wall-time
+5. **DONE at clean `e2d5c499`:** q22-config q8 one-block schema smoke와
+   natural-config q10 four-block mass-curve smoke를 새 directory에 봉인했다.
+   independent verify/summary, hardware, source, six-variant digest/boundary
+   agreement가 PASS했고 paper promotion은 false다.
+6. q10 smoke에서 모든 fidelity tier가 같은 block curve이고 deletion/receipt가
+   0이었던 음성 결과를 기준으로 A2 exact/no-delete, A3 F-tier/no-delete,
+   A4 retained-mass를 같은 binary에서 scheme-isolated 구현·검증하고 새 clean
+   SHA/fresh build로 봉인한다.
+7. q22 every-gate CPU replay의 실제 operational cost를 측정해 production wall-time
    budget과 telemetry monitoring interval을 고정한다.
-7. source를 수정하지 않은 같은 clean SHA에서 q22 heavy-tail production을
-   실행한다.
-8. 같은 SHA에서 q18 natural favorable/transitional/adverse production을 실행한다.
-9. A2/A3 no-delete와 A4 retained-mass를 먼저 scheme-isolated 처리하고,
+8. A2/A3 isolation과 cost gate를 통과한 그 clean SHA에서
+   q22 heavy-tail production을 실행한다.
+9. 같은 SHA에서 q18 natural favorable/transitional/adverse production을 실행한다.
    구현되지 않은 A5–A10을 현재 frontier처럼 보이지 않게 유지한다.
 10. processed artifact에 \(k_F/K_F\), density/orbit/lifetime AUC, full memory
    accounting이 없으면 CP3/CP9를 닫지 않고 schema를 새 clean campaign 전에
