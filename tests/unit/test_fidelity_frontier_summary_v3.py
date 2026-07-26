@@ -22,9 +22,10 @@ from tests.unit.test_fidelity_frontier import fake_execution  # noqa: E402
 
 
 CURRENT_POLICY_SCOPE = (
-    "cuda_backend_contract_trigger_retained_mass_precision_geometry_"
-    "signed_monomial_support_only_projection_mode_ordered_epoch_plan_"
-    "roi_threshold"
+    "cuda_backend_contract_trigger_retained_mass_precision_"
+    "geometry_signed_monomial_support_only_projection_mode_"
+    "ordered_epoch_plan_roi_threshold_trace_v2_rational_budget_"
+    "outward_rounding"
 )
 
 
@@ -32,7 +33,7 @@ def _adapt_c9_record(
     record: dict[str, Any], *, correctness: bool
 ) -> dict[str, Any]:
     if correctness:
-        record["verification_backend"] = "dense_cuquantum"
+        record["verification_backend"] = "cpu_reference"
     policy = record.get("approximation_policy_config")
     if isinstance(policy, dict):
         policy.update(
@@ -294,7 +295,8 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
             "expected_correctness_records": len(correctness),
             "failure_records": 0,
             "timer_accuracy_separation": (
-                "timed_no_export_then_one_timer_external_full_state_replay"
+                "timed_unverified_then_timer_external_per_gate_cpu_dense_"
+                "and_final_distribution_observable_replay"
             ),
         }
         runner.atomic_write_json(root / "manifest.json", manifest)

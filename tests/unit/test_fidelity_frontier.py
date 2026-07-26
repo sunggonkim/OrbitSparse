@@ -70,10 +70,6 @@ def minimal_checkpoint_item(
     }
 
 
-def trace_budget(target: float) -> float:
-    return math.sqrt(max(0.0, 1.0 - target))
-
-
 def fake_execution(
     config: dict[str, Any],
     workload: dict[str, Any],
@@ -94,15 +90,45 @@ def fake_execution(
     )
     verified = role == runner.CORRECTNESS_ROLE
     target = float(variant["target_squared_fidelity"])
+    target_numerator, target_denominator, budget_lower = (
+        runner.ACCURACY_CONTRACT_AUTHORITY[
+            str(variant["accuracy_contract"])
+        ]
+    )
     approximate = variant["accuracy_contract"] != "exact"
-    debit = 0.005 if approximate else 0.0
+    removed_upper = 0.000025
+    removed_fraction_upper = math.nextafter(
+        removed_upper / 1.0, math.inf
+    )
+    fidelity_lower = math.nextafter(
+        1.0 - removed_fraction_upper, 0.0
+    )
+    overlap_lower = math.nextafter(math.sqrt(fidelity_lower), 0.0)
+    debit = (
+        math.nextafter(math.sqrt(removed_fraction_upper), math.inf)
+        if approximate
+        else 0.0
+    )
     receipts = (
         [
             {
+                "schema_version":
+                    runner.ACCURACY_RECEIPT_SCHEMA_VERSION,
                 "receipt_id": 1,
+                "gate_index": 0,
+                "operation_index": 0,
+                "pre_semantic_generation": 0,
+                "post_semantic_generation": 1,
                 "contract_id": variant["accuracy_contract"],
+                "method": "block_retained_mass",
                 "policy_digest": DIGEST_E,
                 "policy_digest_algorithm": "fnv1a64x4-v1",
+                "candidate_pre_norm2_lower": 1.0,
+                "removed_norm2_upper": removed_upper,
+                "removed_mass_fraction_upper": removed_fraction_upper,
+                "local_overlap_abs_lower": overlap_lower,
+                "local_fidelity_squared_lower": fidelity_lower,
+                "trace_distance_debit_upper": debit,
                 "cumulative_debit_before": 0.0,
                 "cumulative_debit_after": debit,
             }
@@ -129,8 +155,17 @@ def fake_execution(
         "numerical_contract": config["numerical_contract"],
         "circuit_semantic_digest": circuit_digest,
         "accuracy_contract_id": variant["accuracy_contract"],
+        "accuracy_receipt_schema_version":
+            runner.ACCURACY_RECEIPT_SCHEMA_VERSION,
+        "accuracy_composition_rule": runner.ACCURACY_COMPOSITION_RULE,
         "accuracy_contract_target_squared_fidelity": target,
-        "accuracy_contract_trace_distance_budget": trace_budget(target),
+        "accuracy_contract_target_squared_fidelity_numerator":
+            target_numerator,
+        "accuracy_contract_target_squared_fidelity_denominator":
+            target_denominator,
+        "accuracy_contract_trace_distance_budget": budget_lower,
+        "accuracy_contract_rounding_policy":
+            runner.ACCURACY_ROUNDING_POLICY,
         "gates_applied": 1,
         "finalization_actions": 0,
         "structural_zero_authority": authority,
@@ -174,11 +209,48 @@ def fake_execution(
         "peak_allocated_bytes": peak_bytes,
         "verification_requested": verified,
         "final_state_evidence_requested": verified,
+        "final_state_verification_requested": verified,
+        "verification_mode": (
+            runner.CORRECTNESS_VERIFICATION_MODE if verified else "none"
+        ),
+        "verified_each_gate": verified,
+        "verified_gate_count": 1 if verified else 0,
+        "verified_final_state": verified,
+        "accuracy_scope": (
+            "per_gate_cpu_dense_differential"
+            if verified
+            else "not_computed"
+        ),
+        "accuracy_validated": verified,
+        "final_state_observables_validated": verified,
+        "final_state_observable_comparison_scope": (
+            "post_timer_normalized_computational_basis_probabilities"
+            if verified
+            else "not_computed"
+        ),
+        "timing_scope": (
+            "backend gate application plus CPU per-gate differential "
+            "verification and explicit backend finalization; final-state "
+            "exports, comparison, distribution, and observable metrics "
+            "are performed after and excluded from this timer"
+            if verified
+            else "backend gate application; final validation excluded"
+        ),
         "approximation_policy_name": (
             "retained-mass" if budgeted else None
         ),
         "approximation_policy_config": (
             {
+                "accuracy_receipt_schema_version":
+                    runner.ACCURACY_RECEIPT_SCHEMA_VERSION,
+                "accuracy_composition_rule":
+                    runner.ACCURACY_COMPOSITION_RULE,
+                "accuracy_contract_target_squared_fidelity_numerator":
+                    target_numerator,
+                "accuracy_contract_target_squared_fidelity_denominator":
+                    target_denominator,
+                "accuracy_contract_rounding_policy":
+                    runner.ACCURACY_ROUNDING_POLICY,
                 "minimum_retained_mass": config[
                     "minimum_retained_mass"
                 ],
@@ -210,8 +282,10 @@ def fake_execution(
             "sha256" if budgeted else None
         ),
         "approximation_policy_digest_scope": (
-            "cuda_backend_contract_interval_retained_mass_precision_"
-            "geometry_signed_monomial_fast_path_support_only_fast_path"
+            "cuda_backend_contract_trigger_retained_mass_precision_"
+            "geometry_signed_monomial_support_only_projection_mode_"
+            "ordered_epoch_plan_roi_threshold_trace_v2_rational_budget_"
+            "outward_rounding"
             if budgeted
             else None
         ),
@@ -247,6 +321,10 @@ def fake_execution(
                 "relative_l2": None,
                 "norm_drift": None,
                 "final_state_digest": None,
+                "computational_basis_probability_total_variation_distance":
+                    None,
+                "max_single_qubit_z_expectation_error": None,
+                "hamming_weight_expectation_error": None,
             }
         )
         return record
@@ -256,16 +334,24 @@ def fake_execution(
         {
             "accuracy_validated": True,
             "verified_final_state": True,
-            "verification_backend": "dense_cuda",
+            "verified_each_gate": True,
+            "verification_backend": "cpu_reference",
             "final_state_finite": True,
             "fidelity_definition": "normalized_squared_state_overlap",
             "achieved_final_fidelity_squared": achieved,
+            "fidelity": achieved,
             "relative_l2": 0.0 if target == 1.0 else math.sqrt(1.0 - achieved),
             "norm_drift": 1.0e-14,
             "norm_drift_tolerance": 1.0e-12,
             "final_state_digest": DIGEST_B,
             "final_state_semantic_digest": DIGEST_C,
             "exact_support_digest": DIGEST_D,
+            "computational_basis_probability_total_variation_distance":
+                0.0 if target == 1.0 else math.sqrt(1.0 - achieved),
+            "max_single_qubit_z_expectation_error":
+                0.0 if target == 1.0 else math.sqrt(1.0 - achieved),
+            "hamming_weight_expectation_error":
+                0.0 if target == 1.0 else math.sqrt(1.0 - achieved),
         }
     )
     return record
@@ -294,6 +380,18 @@ class FidelityFrontierTest(unittest.TestCase):
         self.assertGreaterEqual(len(axes["thermal_blocks"]), 5)
         self.assertEqual(axes["warmup_iterations"], 10)
         self.assertEqual(axes["measured_repetitions"], 100)
+        self.assertEqual(
+            self.config["accuracy_receipt_schema_version"],
+            runner.ACCURACY_RECEIPT_SCHEMA_VERSION,
+        )
+        self.assertEqual(
+            self.config["accuracy_composition_rule"],
+            runner.ACCURACY_COMPOSITION_RULE,
+        )
+        self.assertEqual(
+            self.config["accuracy_contract_rounding_policy"],
+            runner.ACCURACY_ROUNDING_POLICY,
+        )
         self.assertEqual(
             set(self.variants),
             {
@@ -330,6 +428,52 @@ class FidelityFrontierTest(unittest.TestCase):
                 ],
                 True,
             )
+
+    def test_config_rejects_missing_or_trace_v1_accuracy_rule(self) -> None:
+        for replacement in (None, "pure_state_trace_distance_sum_v1"):
+            config = json.loads(self.config_path.read_text(encoding="utf-8"))
+            if replacement is None:
+                del config["accuracy_composition_rule"]
+            else:
+                config["accuracy_composition_rule"] = replacement
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "campaign.json"
+                path.write_text(json.dumps(config), encoding="utf-8")
+                with self.assertRaisesRegex(
+                    ValueError, "trace-v2 rational accuracy contract"
+                ):
+                    runner.load_config(path)
+
+    def test_config_locks_per_gate_cpu_replay_and_qubit_ceiling(self) -> None:
+        for mutate, message in (
+            (
+                lambda config: config["correctness_replay"].update(
+                    {"verify_each_gate": False}
+                ),
+                "correctness replay contract differs",
+            ),
+            (
+                lambda config: config["correctness_replay"].update(
+                    {"verification_backend": "dense_cuda"}
+                ),
+                "correctness replay contract differs",
+            ),
+            (
+                lambda config: config["workloads"][0].update(
+                    {"qubits": 25}
+                ),
+                "per-gate CPU replay is limited to 24 qubits",
+            ),
+        ):
+            config = json.loads(
+                self.config_path.read_text(encoding="utf-8")
+            )
+            mutate(config)
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "campaign.json"
+                path.write_text(json.dumps(config), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    runner.load_config(path)
 
     def test_schedule_is_pair_complete_and_pair_contiguous(self) -> None:
         schedule = runner.build_schedule(self.config)
@@ -378,9 +522,15 @@ class FidelityFrontierTest(unittest.TestCase):
             output=Path("/tmp/replay.jsonl"),
         )
         self.assertIn("--no-verify-final-state", timed)
+        self.assertIn("--no-verify-each-gate", timed)
         self.assertIn("--no-final-state-evidence", timed)
         self.assertIn("--verify-final-state", replay)
+        self.assertIn("--verify-each-gate", replay)
         self.assertIn("--final-state-evidence", replay)
+        self.assertEqual(
+            replay[replay.index("--verification-backend") + 1],
+            "cpu_reference",
+        )
         self.assertEqual(
             timed[timed.index("--accuracy-contract") + 1], "f99"
         )
@@ -460,8 +610,154 @@ class FidelityFrontierTest(unittest.TestCase):
             "elapsed_ns",
             "backend_timed_region_ns",
             "pruning_elapsed_ns",
+            "computational_basis_probability_total_variation_distance",
+            "max_single_qubit_z_expectation_error",
+            "hamming_weight_expectation_error",
+            "verification_mode",
         ):
             self.assertIn(key, metrics)
+
+    def test_trace_v2_authority_and_receipt_schema_are_mandatory(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        for field, replacement in (
+            ("accuracy_composition_rule", "pure_state_trace_distance_sum_v1"),
+            (
+                "accuracy_contract_target_squared_fidelity_numerator",
+                9_901,
+            ),
+            ("accuracy_receipt_schema_version", 1),
+        ):
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+            record[field] = replacement
+            with self.assertRaisesRegex(
+                ValueError, "trace-v2 accuracy authority differs"
+            ):
+                runner.validate_execution_record(
+                    record,
+                    self.config,
+                    workload,
+                    variant,
+                    task,
+                    role=runner.CORRECTNESS_ROLE,
+                )
+
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        record["approximation_receipts"][0]["schema_version"] = 1
+        with self.assertRaisesRegex(
+            ValueError, "trace-v2 receipt identity differs"
+        ):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+
+    def test_trace_v2_budget_comparison_has_no_ulp_slack(self) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        budget = record["accuracy_contract_trace_distance_budget"]
+        above = math.nextafter(budget, math.inf)
+        record["approximation_cumulative_debit"] = above
+        receipt = record["approximation_receipts"][0]
+        receipt["trace_distance_debit_upper"] = above
+        receipt["cumulative_debit_after"] = above
+        with self.assertRaisesRegex(ValueError, "exceeds contract"):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+
+    def test_trace_v2_receipt_math_and_semantic_chain_are_fail_closed(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        mutations = (
+            (
+                "removed_mass_fraction_upper",
+                0.9,
+                "directed bounds are not conservative",
+            ),
+            (
+                "trace_distance_debit_upper",
+                1.0e-9,
+                "directed bounds are not conservative",
+            ),
+            (
+                "method",
+                "lossy_codec",
+                "trace-v2 receipt identity differs",
+            ),
+            (
+                "post_semantic_generation",
+                2,
+                "receipt post-semantic generation is invalid",
+            ),
+        )
+        for field, replacement, message in mutations:
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+            record["approximation_receipts"][0][field] = replacement
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ValueError, message):
+                    runner.validate_execution_record(
+                        record,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=runner.CORRECTNESS_ROLE,
+                    )
 
     def test_timed_replay_join_binds_signed_monomial_policy(self) -> None:
         task = next(
@@ -540,6 +836,102 @@ class FidelityFrontierTest(unittest.TestCase):
                 self.variants[task["variant"]],
                 task,
                 role=runner.TIMED_ROLE,
+            )
+
+    def test_replay_rejects_mode_or_observable_metric_tampering(self) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        for field, value, message in (
+            (
+                "verification_mode",
+                "final_state_differential",
+                "per-gate CPU/full-state differential evidence",
+            ),
+            (
+                "verified_each_gate",
+                False,
+                "per-gate CPU/full-state differential evidence",
+            ),
+            (
+                "max_single_qubit_z_expectation_error",
+                1.0,
+                "distribution/observable metric bounds",
+            ),
+        ):
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+            record[field] = value
+            with self.assertRaisesRegex(ValueError, message):
+                runner.validate_execution_record(
+                    record,
+                    self.config,
+                    workload,
+                    variant,
+                    task,
+                    role=runner.CORRECTNESS_ROLE,
+                )
+
+    def test_replay_rejects_worst_gate_or_tv_fidelity_inconsistency(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+
+        low_gate = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        low_gate["fidelity"] = 0.5
+        with self.assertRaisesRegex(ValueError, "violates contract"):
+            runner.validate_execution_record(
+                low_gate,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+
+        inconsistent_tv = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        inconsistent_tv[
+            "computational_basis_probability_total_variation_distance"
+        ] = 0.5
+        inconsistent_tv["max_single_qubit_z_expectation_error"] = 0.0
+        inconsistent_tv["hamming_weight_expectation_error"] = 0.0
+        with self.assertRaisesRegex(
+            ValueError, "distribution/observable metric bounds"
+        ):
+            runner.validate_execution_record(
+                inconsistent_tv,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
             )
 
     def test_budgeted_record_requires_independent_witness_evidence(self) -> None:
@@ -1423,7 +1815,8 @@ class FidelityFrontierTest(unittest.TestCase):
                 "correctness_records": 36,
                 "failure_records": 0,
                 "timer_accuracy_separation": (
-                    "timed_no_export_then_one_timer_external_full_state_replay"
+                    "timed_unverified_then_timer_external_per_gate_cpu_dense_"
+                    "and_final_distribution_observable_replay"
                 ),
             },
         )
@@ -1437,6 +1830,20 @@ class FidelityFrontierTest(unittest.TestCase):
             self.assertEqual(result["status"], "PASS")
             self.assertEqual(result["claim_qualification"], "exploratory_only")
             self.assertEqual(len(result["groups"]), 36)
+            for group in result["groups"]:
+                for field in (
+                    "computational_basis_probability_total_variation_distance",
+                    "max_single_qubit_z_expectation_error",
+                    "hamming_weight_expectation_error",
+                ):
+                    self.assertEqual(
+                        group[field]["samples"],
+                        len(
+                            runner.effective_axes(
+                                self.config, production=False
+                            )["instance_seeds"]
+                        ),
+                    )
             tex_generator.validate_evidence(result, root)
             rendered = tex_generator.render(result)
             self.assertIn(
@@ -1676,7 +2083,14 @@ class FidelityFrontierTest(unittest.TestCase):
         )
         self.assertEqual(
             config["correctness_replay"]["verification_backend"],
-            "dense_cuquantum",
+            "cpu_reference",
+        )
+        self.assertIs(
+            config["correctness_replay"]["verify_each_gate"], True
+        )
+        self.assertEqual(
+            config["correctness_replay"]["verification_mode"],
+            runner.CORRECTNESS_VERIFICATION_MODE,
         )
         self.assertEqual(
             config["budgeted_projection_mode"],

@@ -17,6 +17,7 @@ paper/
 │   ├── fidelity-summary-table.tex # 본문용 6-workload 핵심 요약
 │   ├── fidelity-tier-matrix-artifact.tex # 전체 6×5 tier artifact
 │   ├── crossover-current.tex   # current mass-epoch Introduction teaser 값
+│   ├── c8-exact.tex            # hash-bound qualified C8 single-cell 값
 │   ├── projection-controller.tex # same-binary 3-policy A/B에서 생성
 │   ├── direct-publication.tex  # sealed direct A/B와 profile pair에서 생성
 │   ├── support-only-ab.tex     # sealed same-binary A/B에서 생성
@@ -34,6 +35,9 @@ paper/
 ├── figures/
 │   ├── strategy-overview.tex   # Previous Papers식 4-panel 연구 구조
 │   ├── architecture.tex        # exact lane 확대 TikZ 논리 구조도
+│   ├── state-layout.tex        # planner-on packed state 확대도
+│   ├── reordering.tex          # wire/schedule transform 확대도
+│   ├── accuracy-controller.tex # receipt/controller 확대도
 │   ├── orbit-safety.tex        # complete-orbit pruning 불변식
 │   ├── crossover.tex           # measured mass-epoch density/fidelity teaser
 │   └── confirmation.tex        # current locked crossed-CI 결과
@@ -72,17 +76,28 @@ artifact는 측정 계약상 `claim_eligible`이지만 hybrid median이 사전 1
 system gate에 미달하고 나머지 family가 모두 손실이므로 broad success로
 서술하지 않는다. 두 generated 파일 모두 직접 수정하지 않는다.
 
-`generated/fidelity-smoke.tex`의 현재 정본은 Jetson q18 FP64,
+`generated/fidelity-smoke.tex`의 현재 탐색 정본은 Jetson q18 FP64,
 block-bits 8의 `mass_epoch_scoped`/ROI-v2 run이다. dense cuStateVec을 동일
 circuit digest/seed/block geometry/repetition/thermal block의 분모로 사용하며,
 6 workload × 6 variant × 2 timed record 72개와 timer-external full-state
 replay 36개를 포함한다. 단 하나의 seed/thermal block과 두 timed repeat,
-unlocked clocks이므로 `exploratory_only`다. 네 floor의 최소 achieved squared
+unlocked clocks이고 trace-v1 receipt이므로 `exploratory_only`다. 여기서
+ROI-v2는 controller version이지 trace-v2 accuracy contract가 아니다. 네
+floor의 최소 achieved squared
 fidelity는 0.999900/0.990035/0.950195/0.900391이고 false event/veto는 0이다.
 Affine의 F99.99/F99/F95/F90 speedup은
 3.7011/3.9975/3.9651/3.7054×지만 모두 \(F=1\), approximate deletion 0건이다.
 따라서 accuracy relaxation의 인과 효과가 아니라 projection materialization을
 사전 veto한 controller 효과로만 해석한다.
+
+Production C9 evidence contract는 구현되었지만 결과는 아직 `OPEN`이다.
+Timed trial은 verification과 state export를 모두 끈다. 별도 correctness
+trial은 \(q\le24\)에서 모든 gate를 CPU dense와 differential replay하고,
+최종 상태를 다시 독립 비교한다. Timer 밖에서 정규화한 computational-basis
+Born distribution의 total-variation distance, 최대 single-qubit \(Z\)
+expectation error, Hamming-weight expectation error를 계산한다. 이는 export한
+전체 상태에서 계산한 exact distribution metric이며 empirical sampling
+실험이 아니다. Sampling accuracy validation은 아직 구현되지 않았다.
 
 현재 mass-epoch timed+replay budgeted records는 86,202개 structural-zero
 decision을 독립 payload witness로 검증하고, witness 353,083,392 byte,
@@ -143,17 +158,14 @@ file set/size/hash와 config digest를 확인하고, 같은 circuit/build/hardwa
 서로 다른 on/off policy digest, 독립 witness 및 mechanism counter를 다시
 검증한다.
 
-Diagonal support의 현재 finite-precondition 정본은 q22/FP32,
-block-bits 12, external RZ의 `v3-auditable-exploratory` artifact다. 다섯
-crossed launch block에서 context당 10 warm-up/100 sample과 별도 full-state
-replay를 봉인하며, raw manifest/processed SHA-256은 각각
-`04dcf376a235af16085d6f888d49ff2337e72c2f0939d0dc1e10462984ef6d81`,
-`ff0ffed0fcce428ddf2e1bf3aeaf95e2f650d62b7a1e83489d074c6eb184dd92`다.
-processor는 44개 raw file, launch argv/order/timestamp, 8,000개 timed row,
-40개 differential, allocation/candidate/support counter를 다시 검증한다.
-그러나 launch-joined telemetry와 clean source가 없고 한 gate/precision만
-측정했으므로 본문은 이 artifact를 crossover-pipeline 검증으로만 언급하며
-수치 macro나 headline speedup에는 사용하지 않는다.
+Diagonal support의 qualified 정본은 q22/FP32, block-bits 12, external RZ의
+clean-source C8 V4 production artifact다. 다섯 crossed launch block,
+10 warm-up/100 sample, timer-external replay, trusted telemetry와 source
+cleanliness를 봉인한다. 모든 launch가
+`--active-id-orbit-planner off`이므로 본문과 generated macro는 이 결과를
+planner-off diagonal-path isolation로만 사용한다. Planner-on sparse-inverse
+system이나 multi-gate calibration의 성능 증거가 아니다. 선행
+`v3-auditable-exploratory`는 pipeline 역사로만 보존한다.
 
 Makefile은 fidelity macro를 만들 때 raw run 디렉터리를 생성기에 전달한다.
 생성기는 `raw-hash-manifest.json`에 열거된 모든 regular file의 byte 수와
@@ -202,6 +214,8 @@ raw-to-processed 경로를 검증하기 위한 artifact다.
 - `../data/processed/jetson/support_only_ab_20260726T_same_binary_v2_paired.json`
 - `../data/raw/jetson/diagonal-support-ab/20260726T193900Z-v3-auditable-exploratory/`
 - `../data/processed/jetson/diagonal-support-ab/20260726T193900Z-v3-auditable-exploratory-summary-v1.json`
+- `../data/raw/jetson/diagonal-support-ab/20260726-3ee7720-c8-v4-production/`
+- `../data/processed/jetson/diagonal_support_ab_20260726_3ee7720_c8_v4_production.json`
 - `../data/raw/jetson/gate-algebra/20260725T-fixed-prestate-v1/SEALED.json`
 - `../data/processed/jetson/gate_algebra_20260725T_fixed_prestate_v1.json`
 - `../data/raw/jetson/gate-algebra/20260725T-warp-classifier-v1/SEALED.json`

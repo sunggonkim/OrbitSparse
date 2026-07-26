@@ -1,36 +1,28 @@
 \begin{abstract}
-State-vector simulation stores \(2^n\) complex amplitudes even when
-computational-basis support is sparse.  GPU sparsification is difficult:
-mixing gates can populate empty blocks, output sparsity is known only after
-execution, and index/selection/compaction costs can exceed skipped payload.
+State-vector simulation allocates \(2^n\) complex amplitudes even when a
+circuit occupies little computational-basis support, yet naively skipping a
+zero block is unsound because a mixing gate can populate it and sparse
+metadata can cost more than the work avoided.
 
-We present \system, a GPU block-sparse simulator that separates correctness
-authority from cost prediction.  Its exact lane skips only complete zero gate
-orbits, maintains a device-resident sparse inverse, defers certified
-affine/phase operations, and transactionally publishes payload checked by a
-false-zero witness.  Four retained-mass contracts require achieved squared
-state fidelity of at least 0.9999, 0.99, 0.95, or 0.90 and commit measured
-block mass to an immutable ledger; prediction may rank paths but never delete
-state.  A gate-semantic mass-epoch controller vetoes projection when a
-conservative future-work bound cannot repay selection, and an exact controller
-charges sparse-to-cuStateVec conversion.
+We present \system, a GPU block-sparse simulator that separates deletion
+authority from cost prediction: exact complete-orbit certificates and a
+generation-bound payload witness authorize lossless omission, while a packed
+GPU state, affine--phase frame, deterministic compaction, and charged
+cuStateVec conversion determine whether that omission is profitable.
 
-On Jetson AGX Thor, dense differential and fault-injected false-zero tests
-pass, while a qualified planner-off campaign misses its 1.5\(\times\) gate.
-Three same-binary q18 FP64 controller campaigns contain 432 tasks.  An
-independent second pass finds no false zero, and every fidelity floor is met.
-Against fixed-scoped projection, mass-epoch control improves favorable
-runtime and peak memory by 1.689\(\times\)/1.570\(\times\), and adverse
-runtime by 1.070\(\times\); random runtime and heavy-tail persistent memory
-remain negative cells.  Affine reaches
-\FidelitySmokeAffineApproxSpeedupMin--%
-\FidelitySmokeAffineApproxSpeedupMax\(\times\) over cuStateVec with
-zero deletion and \(F=1\), isolating avoided controller overhead rather than
-an accuracy-relaxation gain.  A separate exact q18--q26
-diagnostic preserves three q18 losses (0.491--0.723\(\times\)), first observes
-median wins at q20, and reaches 43.457--142.671\(\times\) at q26.  Both
-planner-on campaigns are single-seed/block and clock-unqualified, precluding
-a general claim.  GPU amplitude/subtile top-\(k\), basis adaptation, coding,
-collision-verified payload sharing, and calibrated joint selection remain
-future work.
+For deliberate approximation, \system defines exact rational squared-fidelity
+floors of 0.9999, 0.99, 0.95, and 0.90; measured removed-mass intervals debit
+an immutable trace-distance ledger with outward-rounded costs and
+downward-rounded budgets, whereas predictors may only rank legal choices.
+
+On Jetson AGX Thor, a sealed q22 planner-off external-diagonal isolation has
+zero false deletions and at most \(3.53\times10^{-8}\) relative-\(L_2\) error:
+at 1.5625\% block density, the isolated path is 4.22\(\times\) faster than
+cuStateVec and reduces current and peak requested memory by 98.41\% and
+96.85\%; at full density it falls to 0.352\(\times\) and peak memory doubles;
+therefore we treat it as a density opportunity rather than a planner-on
+system result, exclude an interrupted fidelity campaign after detecting a
+few-ULP contract-boundary defect, and require a fresh trace-v2 campaign before
+making approximate performance claims; planner-on and strong-baseline gates
+remain open.
 \end{abstract}

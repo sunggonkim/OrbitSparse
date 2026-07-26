@@ -106,7 +106,14 @@ def production_group(
         "persistent_memory_reduction_vs_dense",
     ):
         set_distribution_samples(group[field], 2_500)
-    for field in ("achieved_squared_fidelity", "relative_l2", "norm_drift"):
+    for field in (
+        "achieved_squared_fidelity",
+        "relative_l2",
+        "norm_drift",
+        "computational_basis_probability_total_variation_distance",
+        "max_single_qubit_z_expectation_error",
+        "hamming_weight_expectation_error",
+    ):
         set_distribution_samples(group[field], 5)
     memory = group["backend_owned_requested_capacity_bytes"]
     set_distribution_samples(memory["current"], 2_500)
@@ -379,6 +386,18 @@ class FidelityFrontierTexV3Test(unittest.TestCase):
                 r"\FidelityCNineHeavyTailNinetyFinalDensityPercent",
                 macros,
             )
+            self.assertIn(
+                r"\FidelityCNineHeavyTailVendorDenseMaximumBornTV",
+                macros,
+            )
+            self.assertIn(
+                r"\FidelityCNineHeavyTailExactMaximumZExpectationError",
+                macros,
+            )
+            self.assertIn(
+                r"\FidelityCNineHeavyTailFourNinesMaximumHammingWeightError",
+                macros,
+            )
             self.assertNotIn(r"\FidelitySmoke", macros)
             self.assertIn(
                 r"\label{tab:fidelity-c9-heavy-tail}",
@@ -409,6 +428,10 @@ class FidelityFrontierTexV3Test(unittest.TestCase):
                     rf"\FidelityCNineNatural{suffix}NinetyFiveMinimumFidelity",
                     macros,
                 )
+                self.assertIn(
+                    rf"\FidelityCNineNatural{suffix}NinetyFiveMaximumBornTV",
+                    macros,
+                )
             self.assertIn(
                 r"\label{tab:fidelity-c9-natural}",
                 table,
@@ -416,6 +439,11 @@ class FidelityFrontierTexV3Test(unittest.TestCase):
             self.assertIn("Fixed-Ham.", table)
             self.assertIn("QAOA ring", table)
             self.assertIn("QFT", artifact)
+            self.assertIn(r"Max. TV/\(Z\)/HW", artifact)
+            self.assertIn(
+                "maximum Born-TV/\\(Z\\)-expectation/Hamming-weight",
+                artifact,
+            )
             self.assertNotIn(r"\FidelitySmoke", macros)
 
     def test_production_cardinality_mutation_is_rejected(self) -> None:

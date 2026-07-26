@@ -12,6 +12,10 @@ rotations~\cite{phase2_2026}; compilation/fusion amortizes traversal
 compresses expanded sparse gates and Hadamard regularity~\cite{mera2024}.  These optimize a dense
 state or sparse \emph{operator}, not runtime state zeros.  Maestro predicts a backend
 ~\cite{maestro2025}; \system additionally audits conversion, OOD fallback, and contract acceptance.
+Lazy Qubit Reordering dependency-preservingly delays dense distributed
+communication~\cite{lazyqubit2025}.  It is the correct reordering baseline
+for the later Perlmutter stage, but it neither packs runtime support nor
+authorizes sparse gate omission.
 
 \paragraph{Exact sparse quantum-state execution.} Prior work queues phase/permutation functions
 ~\cite{jaques2022}, tracks realized CPU/OpenMP states~\cite{qplayer2023}, stores sorted
@@ -29,7 +33,10 @@ GPU/charged-vendor denominator.  Their current joint evaluation is
 exploratory rather than a production-qualified frontier.
 
 Q-GPU legally reorders to extend a structurally zero interval~\cite{qgpu2022}, not predict
-post-interference zeros.  Ferreira separates sparse and truncated modes~\cite{qstvec2026};
+post-interference zeros.  Ferreira combines a GPU-resident
+index--amplitude state, retained-mass/top-\(k\) truncation, and legal gate
+reordering/fusion~\cite{qstvec2026}; it is the closest approximate sparse-state
+baseline, not evidence that the same mechanism is new here.
 Sparse VQE exploits chemistry support, while Hyperion separates exact SpMSpV from approximate
 SV--MPS~\cite{sparsevqe2024,hyperion2026}; Qrack likewise separates representations
 ~\cite{qrack2023}.  Fair comparison therefore fixes one circuit and disjoint contracts.
@@ -58,9 +65,8 @@ truncates a chemistry state after UCC factors~\cite{swcs2025}.  Because retained
 quality, overlap, and normalized squared fidelity differ, current records
 report achieved
 $F=|\langle\psi|\phi\rangle|^2/(\lVert\psi\rVert_2^2\lVert\phi\rVert_2^2)$ at
-0.9999/0.99/0.95/0.90 together with norm and state-vector error.  Sampling
-and observable errors remain required production metrics but are absent from
-the current smoke; exact and approximate records remain separate.
+0.9999/0.99/0.95/0.90 together with norm and state-vector error; exact and
+approximate records stay separate.
 
 \subsection{Sparse AI}
 
@@ -84,6 +90,16 @@ inter-/intra-block budgets~\cite{wisparse2026}; and SVD predictors calibrate a s
 ~\cite{svdcontext2026}.  \system transfers granularity, calibration, accounting, and audits---not
 tiny-gate approximation or predictor authority.
 
+DAWS routes high-importance values through dense execution, medium values
+through sparse weights, and low values to omission~\cite{daws2026}; WAS
+allocates nonuniform activation sparsity under a constrained optimizer
+~\cite{was2025}; and Sparsing Law conditions useful density on a model-quality
+target~\cite{sparsinglaw2025}.  Their transferable ideas are a route
+portfolio, global-versus-local budget allocation, and reporting density at
+each quality floor.  Their task metrics cannot authorize a quantum deletion:
+\system must measure fractional removed squared mass and charge it to a
+circuit-level fidelity ledger.
+
 DejaVu predicts masks asynchronously; ShadowLLM compares global and per-layer
 allocation~\cite{dejavu2023,shadowllm2024}.  CATS/TEAL threshold activations,
 WINA weights them by next-matrix column norm, and LaRoSA rotates before top-$k$
@@ -100,6 +116,14 @@ merge, and imbalance costs for irregular products~\cite{sigma2020,sparch2020,gam
 GMR permutes sparse rows/columns to increase fixed-crossbar utilization
 ~\cite{gmr2020}.  They motivate charged conversion, regular-core/residual execution, and
 layout accounting, but matrix annihilation cannot prove a support-expanding unitary orbit zero.
+
+MInference assigns attention heads to a portfolio of sparse patterns and
+constructs runtime indices~\cite{minference2024}; SpAtten cascades token and
+head pruning with progressive precision~\cite{spatten2021}.  A quantum
+planner can likewise specialize by gate algebra and prune in stages only in
+budgeted mode.  Unlike attention masks, however, a later mixing gate can
+repopulate an omitted amplitude; every nonzero cascade step therefore needs
+a receipt, and exact mode must use a complete-orbit certificate.
 
 SparseInfer/Grasp use training-free predictors~\cite{sparseinfer2025,grasp2025}; oFFN performs
 static activity/outlier-aware FFN reordering, not runtime switching~\cite{offn2026}.  Moderate
@@ -120,14 +144,11 @@ state-zero authority.
 
 \subsection{Positioning}
 
-Prior work covers each ingredient; \system studies their charged conjunction:
-avoided complete-orbit arithmetic/payload, movement across four
-squared-fidelity floors, and the point where mapping or vendor-dense fallback
-wins.  Current exploratory evidence exposes gate algebra, selected
-amplitude/block/orbit density, candidate expansion, transform/conversion cost,
-and achieved fidelity; production-qualified coverage and selector regret
-remain open.
-Decision-diagram sharing remains a required baseline and a future packed-block
-scheme.  The present contribution is the architecture, evidence contract, and
-exploratory speed--memory--fidelity frontier, not any mechanism alone or a
-qualified broad speedup.
+Prior work owns the individual mechanisms; \system's distinction is their
+joint charged packed-block contract, which gives proof, cost prediction, and
+receipts disjoint authority across exact execution and four fidelity floors.
+Qualified C8 is planner-off isolation; common trace-v2 C9 remains open.
+C9 will report fidelity, density, bytes, and time under
+Section~\ref{sec:implementation}'s evidence contract.  Decision-diagram
+sharing is required; slot regularization, basis adaptation, and codecs remain
+open.

@@ -5,6 +5,9 @@
   "campaign_seed": 2026072609,
   "precision": "fp64",
   "numerical_contract": "accumulated-v1",
+  "accuracy_receipt_schema_version": 2,
+  "accuracy_composition_rule": "pure_state_trace_distance_sum_v2",
+  "accuracy_contract_rounding_policy": "rational_target_budget_down_projection_interval_outward_v2",
   "block_bits": 8,
   "wire_layout": "identity",
   "gate_schedule": "identity",
@@ -39,8 +42,11 @@
     "post_block_settle_samples": 3
   },
   "correctness_replay": {
-    "verification_backend": "dense_cuquantum",
-    "verify_each_gate": false,
+    "verification_backend": "cpu_reference",
+    "verification_mode": "per_gate_cpu_dense_and_final_state_differential",
+    "verify_each_gate": true,
+    "verify_final_state": true,
+    "maximum_qubits": 24,
     "final_state_evidence": true,
     "frequency": "once_per_workload_seed_variant_after_all_timed_tasks"
   },
@@ -118,7 +124,7 @@
     }
   ],
   "hardened_evidence": {
-    "contract": "jetson-c9-hardened-evidence-v1",
+    "contract": "jetson-c9-hardened-evidence-v2",
     "collector_executable": "/usr/bin/tegrastats",
     "telemetry_interval_ms": 200,
     "sysfs_root": "/sys",
@@ -133,6 +139,8 @@
     "same_circuit_digest_seed_and_block_geometry_across_variants": true,
     "timed_runs_disable_state_export_and_correctness": true,
     "correctness_replay_is_timer_external": true,
+    "correctness_replay_verifies_every_gate_against_cpu_dense": true,
+    "correctness_replay_reports_final_distribution_and_observables": true,
     "require_structural_false_zero_events": 0,
     "preserve_all_negative_and_dominated_results": true,
     "pareto_objectives": [

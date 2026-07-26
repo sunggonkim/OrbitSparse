@@ -8,63 +8,52 @@
         width=\linewidth,
         height=3.95cm,
         xmode=log,
-        xmin=0.055,xmax=140,
-        ymin=0.20,ymax=1.08,
-        xtick={0.1,1,10,100},
-        xticklabels={0.1,1,10,100},
-        ytick={0.3,0.5,0.7,0.9,1},
-        xlabel={Final blocks (\%)},
-        ylabel={Speedup},
-        title={\textbf{(a) Exact density/capacity}},
+        xmin=1.2,xmax=125,
+        ymin=0.15,ymax=4.75,
+        xtick={1.5625,6.25,25,100},
+        xticklabels={1.56,6.25,25,100},
+        ytick={0.5,1,2,3,4},
+        xlabel={Active blocks, $\rho_b$ (\%)},
+        ylabel={cuStateVec / exact sparse},
+        title={\textbf{(a) Qualified exact crossover}},
         title style={font=\footnotesize,yshift=-1mm},
         grid=major,
         clip=false,
         tick label style={font=\footnotesize},
         label style={font=\footnotesize},
         every axis plot/.append style={line width=0.7pt}]
-        \addplot[black,densely dotted,domain=0.055:140,samples=2] {1};
-
-        \addplot[only marks,blue!70!black,mark=*,
-          mark size=\TeaserExactAffineMarker pt]
-          coordinates {(\TeaserExactAffineDensity,
-                         \TeaserExactAffineSpeedup)};
+        \addplot[black,densely dotted,domain=1.2:125,samples=2] {1};
+        \addplot[blue!70!black,solid,mark=*] coordinates {
+          (\CExactOneSixtyFourthDensityPercent,
+           \CExactOneSixtyFourthSpeedup)
+          (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthSpeedup)
+          (\CExactOneFourthDensityPercent,\CExactOneFourthSpeedup)
+          (\CExactFullDensityPercent,\CExactFullSpeedup)};
+        \addplot[blue!70!black] coordinates {
+          (\CExactOneSixtyFourthDensityPercent,\CExactOneSixtyFourthCiLow)
+          (\CExactOneSixtyFourthDensityPercent,\CExactOneSixtyFourthCiHigh)};
+        \addplot[blue!70!black] coordinates {
+          (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthCiLow)
+          (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthCiHigh)};
+        \addplot[blue!70!black] coordinates {
+          (\CExactOneFourthDensityPercent,\CExactOneFourthCiLow)
+          (\CExactOneFourthDensityPercent,\CExactOneFourthCiHigh)};
+        \addplot[blue!70!black] coordinates {
+          (\CExactFullDensityPercent,\CExactFullCiLow)
+          (\CExactFullDensityPercent,\CExactFullCiHigh)};
         \node[anchor=south west,font=\footnotesize,inner sep=0.5pt]
-          at (axis cs:\TeaserExactAffineDensity,
-                      \TeaserExactAffineSpeedup)
-          {AR};
-
-        \addplot[only marks,blue!70!black,mark=*,
-          mark size=\TeaserExactFixedHammingMarker pt]
-          coordinates {(\TeaserExactFixedHammingDensity,
-                         \TeaserExactFixedHammingSpeedup)};
+          at (axis cs:\CExactOneSixtyFourthDensityPercent,
+                      \CExactOneSixtyFourthSpeedup) {98.4/96.8\%};
         \node[anchor=south west,font=\footnotesize,inner sep=0.5pt]
-          at (axis cs:\TeaserExactFixedHammingDensity,
-                      \TeaserExactFixedHammingSpeedup)
-          {FH};
-
-        \addplot[only marks,blue!70!black,mark=*,
-          mark size=\TeaserExactHeavyTailMarker pt]
-          coordinates {(\TeaserExactHeavyTailDensity,
-                         \TeaserExactHeavyTailSpeedup)};
-        \node[anchor=north east,font=\footnotesize,inner sep=0.5pt]
-          at (axis cs:\TeaserExactHeavyTailDensity,
-                      \TeaserExactHeavyTailSpeedup)
-          {HT};
-
-        \addplot[only marks,black,mark=square,
-          mark size=\TeaserExactQftMarker pt]
-          coordinates {(\TeaserExactQftDensity,
-                         \TeaserExactQftSpeedup)};
-
-        \addplot[only marks,black,mark=triangle,
-          mark size=\TeaserExactQaoaMarker pt]
-          coordinates {(\TeaserExactQaoaDensity,
-                         \TeaserExactQaoaSpeedup)};
-
-        \addplot[only marks,black,mark=diamond,
-          mark size=\TeaserExactRandomMarker pt]
-          coordinates {(\TeaserExactRandomDensity,
-                         \TeaserExactRandomSpeedup)};
+          at (axis cs:\CExactOneSixteenthDensityPercent,
+                      \CExactOneSixteenthSpeedup) {93.7/87.5\%};
+        \node[anchor=south west,font=\footnotesize,inner sep=0.5pt]
+          at (axis cs:\CExactOneFourthDensityPercent,
+                      \CExactOneFourthSpeedup) {74.9/49.9\%};
+        \node[anchor=south east,font=\footnotesize,inner sep=0.5pt,
+              yshift=1.0pt]
+          at (axis cs:\CExactFullDensityPercent,
+                      \CExactFullSpeedup) {$-0.3/-100.3$\%};
       \end{axis}
     \end{tikzpicture}
   \end{minipage}\hfill
@@ -74,14 +63,14 @@
       \begin{axis}[
         width=\linewidth,
         height=3.95cm,
-        xmin=0.90,xmax=1.003,
+        xmin=0.90,xmax=1.015,
         ymin=0.20,ymax=4.30,
         xtick={0.90,0.95,0.99,1.00},
         xticklabels={.90,.95,.99,1},
         ytick={0.5,1,2,3,4},
         xlabel={Achieved $F$},
         ylabel={Speedup},
-        title={\textbf{(b) Budgeted frontier}},
+        title={\textbf{(b) Exploratory legacy frontier}},
         title style={font=\footnotesize,yshift=-1mm},
         grid=major,
         clip=false,
@@ -157,31 +146,30 @@
           coordinates {(\TeaserRandomNinetyFidelity,
                          \TeaserRandomNinetySpeedup)};
 
-        \node[anchor=south east,font=\footnotesize,inner sep=1pt]
+        \node[anchor=north east,font=\footnotesize,inner sep=1pt,
+              xshift=-1.0pt]
           at (axis cs:\TeaserFixedHammingNinetyFidelity,
                       \TeaserFixedHammingNinetySpeedup) {FH};
-        \node[anchor=south,font=\footnotesize,inner sep=1pt]
+        \node[anchor=south west,font=\footnotesize,inner sep=1pt,
+              xshift=1.0pt]
           at (axis cs:\TeaserRandomNinetyFidelity,
                       \TeaserRandomNinetySpeedup) {Rnd};
-        \node[anchor=north east,font=\footnotesize,inner sep=1pt]
+        \node[anchor=south east,font=\footnotesize,inner sep=1pt,
+              xshift=-1.0pt]
           at (axis cs:\TeaserAffineNinetyNineFidelity,
                       \TeaserAffineNinetyNineSpeedup) {AR};
       \end{axis}
     \end{tikzpicture}
   \end{minipage}
-  \caption{Sealed exploratory Jetson q\TeaserCurrentQubits{} FP64
-  mass-epoch/ROI-v2 teaser:
-  one seed, one thermal block, and two timed repeats/cell; no confidence
-  inference.  Dotted lines denote cuStateVec parity.  (a) Exact final-block
-  density versus speedup; marker radius encodes dense/sparse
-  persistent-memory reduction $M$ (AR \TeaserExactAffinePersistent\(\times\),
-  FH \TeaserExactFixedHammingPersistent\(\times\), HT
-  \TeaserExactHeavyTailPersistent\(\times\)); square/triangle/diamond at
-  100\% denote QFT/QAOA/random.  AR runs only
-  \TeaserExactAffineSpeedup\(\times\).  (b) Achieved fidelity versus speedup
-  for AR, fixed-Hamming (FH), and random; circle/square/triangle/diamond denotes
-  99.99/99/95/90.  All four AR points are above parity but remain at \(F=1\)
-  with zero approximate deletions, so approximation did not cause their
-  speedup.}
+  \caption{Jetson density and accuracy frontiers.  (a) Qualified C8 q22 FP32
+  external-\(R_z\) planner-off diagonal-path isolation, five crossed blocks;
+  bars are 95\% intervals and labels
+  are current/peak memory reduction.  (b) Exploratory q18 FP64 legacy
+  trace-v1/controller-v2 mass epoch: one seed, one thermal block, and two
+  repeats, hence no
+  confidence inference.  Curves show affine-reversible (AR), fixed-Hamming
+  (FH), and random; marker shapes denote F99.99/F99/F95/F90.  All AR points
+  delete nothing and remain at \(F=1\), so their speed is not caused by
+  approximation.  Dotted lines denote cuStateVec parity.}
   \label{fig:crossover}
 \end{figure*}

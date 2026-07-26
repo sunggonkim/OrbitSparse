@@ -2,81 +2,78 @@
   \centering
   \begin{tikzpicture}[
       font=\footnotesize,
-      panel/.style={draw,rounded corners,very thick,minimum height=42mm,
-                    text width=0.195\textwidth,align=center,inner sep=2.5mm},
+      panel/.style={draw=black!75,line width=0.45pt,rounded corners=1.2mm,
+                    minimum height=38mm,text width=0.198\textwidth,
+                    align=center,inner sep=2.2mm},
       paneltitle/.style={font=\bfseries,align=center,
-                        text width=0.175\textwidth,anchor=north},
-      item/.style={draw,rounded corners,align=center,minimum height=6.5mm,
-                   text width=0.155\textwidth,fill=black!4},
-      planned/.style={draw,densely dashed,rounded corners,align=center,
-                      minimum height=6.5mm,text width=0.155\textwidth},
-      flow/.style={-{Latex[length=1.8mm]},thick},
-      control/.style={-{Latex[length=1.8mm]},densely dashed,thick},
-      stepnum/.style={circle,draw,fill=black,text=white,inner sep=1.1pt,
-                   minimum size=4.5mm}]
-    \node[panel] (contract) {};
-    \node[paneltitle] at
-      ([yshift=-1.2mm]contract.north)
-      {A. Contract + Sparse\\State};
+                        text width=0.180\textwidth,anchor=north},
+      item/.style={draw=black!70,line width=0.4pt,rounded corners=0.8mm,
+                   align=center,minimum height=6.4mm,
+                   text width=0.160\textwidth,fill=white},
+      planned/.style={draw=black!70,line width=0.4pt,densely dashed,
+                      rounded corners=0.8mm,align=center,
+                      minimum height=6.4mm,text width=0.160\textwidth,
+                      fill=white},
+      data/.style={-{Latex[length=1.8mm]},line width=0.65pt,
+                   draw=black!80},
+      proof/.style={-{Latex[length=1.8mm]},densely dashed,
+                    line width=0.6pt,draw=black!80},
+      stepnum/.style={circle,draw=black,fill=black,text=white,
+                      inner sep=0.9pt,minimum size=4.5mm,
+                      font=\footnotesize\bfseries}]
+    \node[panel,fill=blue!7] (contract) {};
+    \node[paneltitle] at ([yshift=-1.2mm]contract.north)
+      {A. Contract + Sparse State\\(\S\ref{sec:design-state})};
     \node[item,anchor=north] (targets) at
-      ([yshift=-10.5mm]contract.north)
-      {five tiers: exact--90\%\\immutable ledger/receipt};
-    \node[item,below=1.8mm of targets] (state)
-      {IDs + packed payload\\exact index + phase};
+      ([yshift=-10.0mm]contract.north)
+      {exact rational tier\\immutable ledger};
+    \node[item,below=1.5mm of targets] (state)
+      {active IDs + sparse inverse\\packed payload slots};
 
-    \node[panel,right=1.5mm of contract] (planner) {};
-    \node[paneltitle] at
-      ([yshift=-1.2mm]planner.north)
-      {B. Gate-Semantic\\Transformation Planner};
+    \node[panel,fill=green!8,right=1.6mm of contract] (planner) {};
+    \node[paneltitle] at ([yshift=-1.2mm]planner.north)
+      {B. Semantic Transform\\(\S\ref{sec:design-transform})};
     \node[item,anchor=north] (profile) at
-      ([yshift=-10.5mm]planner.north)
-      {gate algebra + controls\\target locality + density};
-    \node[item,below=1.8mm of profile] (transform)
-      {legal wire/gate reorder\\block layout + frame};
+      ([yshift=-10.0mm]planner.north)
+      {gate algebra + controls\\target locality};
+    \node[item,below=1.5mm of profile] (transform)
+      {proved wire/schedule map\\charged restoration};
 
-    \node[panel,right=1.5mm of planner] (portfolio) {};
-    \node[paneltitle] at
-      ([yshift=-1.2mm]portfolio.north)
-      {C. Sparse Execution\\Portfolio};
+    \node[panel,fill=orange!10,right=1.6mm of planner] (portfolio) {};
+    \node[paneltitle] at ([yshift=-1.2mm]portfolio.north)
+      {C. Sparse Execution\\(\S\ref{sec:design-execution})};
     \node[item,anchor=north] (exact) at
-      ([yshift=-10.5mm]portfolio.north)
-      {certificate skip + orbit\\kernel + compaction};
-    \node[item,below=1.4mm of exact] (blockapprox)
-      {block retained mass\\actual norm + receipt};
-    \node[planned,below=1.4mm of blockapprox] (approx)
-      {top-$k$/basis/codec\\future candidates};
+      ([yshift=-10.0mm]portfolio.north)
+      {certificate skip + complete\\orbit + compaction};
+    \node[item,below=1.2mm of exact] (blockapprox)
+      {measured retained mass\\receipt-bound projection};
+    \node[planned,below=1.2mm of blockapprox] (approx)
+      {top-$k$/basis/codec\\future mechanisms};
 
-    \node[panel,right=1.5mm of portfolio] (controller) {};
-    \node[paneltitle] at
-      ([yshift=-1.2mm]controller.north)
-      {D. Density/Accuracy\\Control};
+    \node[panel,fill=purple!8,right=1.6mm of portfolio] (controller) {};
+    \node[paneltitle] at ([yshift=-1.2mm]controller.north)
+      {D. Charged Control\\(\S\ref{sec:design-controller})};
     \node[item,anchor=north] (select) at
-      ([yshift=-10.5mm]controller.north)
-      {multi-signature exact auto\\sparse/transform/dense};
-    \node[item,below=1.4mm of select] (ledger)
-      {mass epoch + ROI veto\\actual mass authorizes};
-    \node[planned,below=1.4mm of ledger] (learned)
-      {calibrated/learned/oracle\\regret comparison};
+      ([yshift=-10.0mm]controller.north)
+      {cost-only ranking\\sparse/approx/dense};
+    \node[item,below=1.2mm of select] (ledger)
+      {proof or receipt gates\\atomic publication};
+    \node[planned,below=1.2mm of ledger] (learned)
+      {learned/oracle selector\\future comparison};
 
     \node[stepnum] at (contract.north west) {1};
     \node[stepnum] at (planner.north west) {2};
     \node[stepnum] at (portfolio.north west) {3};
     \node[stepnum] at (controller.north west) {4};
 
-    \draw[flow] (contract) -- (planner);
-    \draw[flow] (planner) -- (portfolio);
-    \draw[flow] (portfolio) -- (controller);
-    \draw[control] (controller.south) -- ++(0,-3mm) -|
-      node[pos=0.25,below,align=center]{fallback, rollback,\\and next-gate policy}
+    \draw[data] (contract) -- (planner);
+    \draw[data] (planner) -- (portfolio);
+    \draw[data] (portfolio) -- (controller);
+    \draw[proof] (controller.south) -- ++(0,-2.6mm) -|
+      node[pos=0.25,below,align=center]{veto, fallback, and\\next-gate policy}
       (planner.south);
   \end{tikzpicture}
-  \caption{Research architecture and its one-to-one Design organization,
-  following the panel grammar of our prior systems papers.  Solid boxes are
-  implemented, including GPU block-retained-mass projection and the exact
-  multi-signature dense portfolio plus analytic mass-epoch ROI control.
-  Dashed boxes contain calibrated/learned/oracle selection, amplitude
-  top-$k$, basis truncation, and coding.  Prediction may choose cost actions,
-  but only an exact
-  certificate or a charged approximation receipt can authorize omission.}
+  \caption{Four Design panels map contracts, semantic transforms, sparse
+  execution, and charged control directly to Sections~\ref{sec:design-state}--\ref{sec:design-controller}.}
   \label{fig:strategy-overview}
 \end{figure*}

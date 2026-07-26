@@ -60,6 +60,14 @@ policy and build digests to timing role, gate/density trace, logical memory,
 transfer bytes, accuracy fields, receipts, authority, and termination status.
 The shadow zero estimator remains default-off and \code{cost\_only}.
 
+C9 separates unverified, state-export-free timed trials from \(q\le24\)
+timer-external correctness trials: every gate is replayed against CPU dense,
+then the final states are independently compared.  Exported states yield
+normalized computational-basis Born-distribution total variation, maximum
+single-qubit \(Z\)-expectation error, and Hamming-weight expectation error.
+These exact distribution metrics are not empirical samples; sample-accuracy
+validation remains unimplemented.
+
 Schema-v3 calibration records additionally bind
 \code{finiteness\_precondition}.  Finite-insensitive paths use \code{none};
 finite-sensitive diagonal paths use either a live

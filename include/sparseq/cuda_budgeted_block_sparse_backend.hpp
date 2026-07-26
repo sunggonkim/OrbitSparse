@@ -70,7 +70,7 @@ struct CudaBudgetedBlockSparseConfig {
 // Approximate configurations must carry exactly this digest; arbitrary
 // nonzero digests fail closed.
 [[nodiscard]] PolicyDigest MakeCudaBudgetedPolicyDigest(
-    const CudaBudgetedBlockSparseConfig& config) noexcept;
+    const CudaBudgetedBlockSparseConfig& config);
 
 struct CudaBudgetedPruningCounters {
   std::uint64_t mass_measurements{};

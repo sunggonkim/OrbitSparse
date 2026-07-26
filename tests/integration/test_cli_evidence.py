@@ -104,6 +104,22 @@ def main() -> int:
             require(first_record["status"] == "PASS", f"{builtin} did not pass")
             require(
                 first_record["accuracy_contract_id"] == "exact"
+                and first_record["accuracy_receipt_schema_version"] == 2
+                and first_record["accuracy_composition_rule"]
+                == "pure_state_trace_distance_sum_v2"
+                and first_record[
+                    "accuracy_contract_target_squared_fidelity_numerator"
+                ]
+                == 10_000
+                and first_record[
+                    "accuracy_contract_target_squared_fidelity_denominator"
+                ]
+                == 10_000
+                and first_record["accuracy_contract_rounding_policy"]
+                == (
+                    "rational_target_budget_down_projection_interval_"
+                    "outward_v2"
+                )
                 and first_record[
                     "accuracy_contract_target_squared_fidelity"
                 ]
@@ -383,6 +399,13 @@ def main() -> int:
             "f95": 0.95,
             "f90": 0.90,
         }
+        contract_rationals = {
+            "exact": (10_000, 10_000),
+            "f9999": (9_999, 10_000),
+            "f99": (9_900, 10_000),
+            "f95": (9_500, 10_000),
+            "f90": (9_000, 10_000),
+        }
         policy_digests: set[str] = set()
         contract_policy_digests: dict[str, str] = {}
         for contract_id, target in contract_targets.items():
@@ -424,6 +447,23 @@ def main() -> int:
             )
             require(
                 record["accuracy_contract_id"] == contract_id
+                and record["accuracy_receipt_schema_version"] == 2
+                and record["accuracy_composition_rule"]
+                == "pure_state_trace_distance_sum_v2"
+                and (
+                    record[
+                        "accuracy_contract_target_squared_fidelity_numerator"
+                    ],
+                    record[
+                        "accuracy_contract_target_squared_fidelity_denominator"
+                    ],
+                )
+                == contract_rationals[contract_id]
+                and record["accuracy_contract_rounding_policy"]
+                == (
+                    "rational_target_budget_down_projection_interval_"
+                    "outward_v2"
+                )
                 and abs(
                     record[
                         "accuracy_contract_target_squared_fidelity"
@@ -484,6 +524,10 @@ def main() -> int:
                         "approximation_commits"
                     ]
                     == 1
+                    and record["approximation_receipts"][0][
+                        "schema_version"
+                    ]
+                    == 2
                     and record["approximation_receipts"][0][
                         "policy_digest"
                     ]
@@ -879,7 +923,8 @@ def main() -> int:
             expected_scope = (
                 "cuda_backend_contract_trigger_retained_mass_precision_"
                 "geometry_signed_monomial_support_only_projection_mode_"
-                "ordered_epoch_plan_roi_threshold"
+                "ordered_epoch_plan_roi_threshold_trace_v2_rational_"
+                "budget_outward_rounding"
             )
             require(
                 fast_record["approximation_policy_config"][
@@ -1182,7 +1227,20 @@ def main() -> int:
                 "original_order_final_differential"
             )
             and scheduled_record["verified_each_gate"] is True
+            and scheduled_record["verified_gate_count"]
+            == scheduled_record["gates_applied"]
             and scheduled_record["verified_final_state"] is True
+            and scheduled_record["final_state_observables_validated"] is True
+            and scheduled_record[
+                "computational_basis_probability_total_variation_distance"
+            ]
+            <= 1.0e-12
+            and scheduled_record[
+                "max_single_qubit_z_expectation_error"
+            ]
+            <= 1.0e-12
+            and scheduled_record["hamming_weight_expectation_error"]
+            <= 1.0e-12
             and scheduled_record["relative_l2"] <= 1.0e-12
             and scheduled_record[
                 "elapsed_ns_including_transformation_preprocessing"
@@ -1198,8 +1256,9 @@ def main() -> int:
                 in scheduled_record["timing_scope"]
             )
             and (
-                "original-order final-state exports and comparisons are "
-                "performed after and excluded from this timer"
+                "original-order final-state exports and comparisons, "
+                "distribution, and observable metrics are performed after "
+                "and excluded from this timer"
                 in scheduled_record["timing_scope"]
             ),
             "scheduled verification timing scope is ambiguous",
@@ -1349,8 +1408,21 @@ def main() -> int:
         require(
             verified_record["accuracy_validated"] is True
             and verified_record["verified_final_state"] is True
+            and verified_record["final_state_observables_validated"] is True
             and verified_record["accuracy_scope"]
             == "final_state_cpu_reference_differential"
+            and verified_record["verification_mode"]
+            == "final_state_differential"
+            and verified_record[
+                "computational_basis_probability_total_variation_distance"
+            ]
+            <= 1.0e-12
+            and verified_record[
+                "max_single_qubit_z_expectation_error"
+            ]
+            <= 1.0e-12
+            and verified_record["hamming_weight_expectation_error"]
+            <= 1.0e-12
             and verified_record["relative_l2"] <= 1.0e-12,
             "timer-external final-state differential was not validated",
         )
@@ -1358,6 +1430,51 @@ def main() -> int:
             "final exports, digest, and comparison excluded"
             in verified_record["timing_scope"],
             "final-state verification scope is ambiguous",
+        )
+        per_gate_replay = run(
+            evidence_command
+            + [
+                "--backend",
+                "block_sparse",
+                "--verify-each-gate",
+                "--verify-final-state",
+                "--verification-backend",
+                "cpu_reference",
+            ],
+            environment=environment,
+        )
+        require(per_gate_replay.returncode == 0, per_gate_replay.stderr)
+        per_gate_record = json.loads(per_gate_replay.stdout)
+        require(
+            per_gate_record["accuracy_scope"]
+            == "per_gate_cpu_dense_differential"
+            and per_gate_record["verification_mode"]
+            == "per_gate_cpu_dense_and_final_state_differential"
+            and per_gate_record["verified_each_gate"] is True
+            and per_gate_record["verified_gate_count"]
+            == per_gate_record["gates_applied"]
+            and per_gate_record["verified_final_state"] is True
+            and per_gate_record["final_state_observables_validated"] is True
+            and per_gate_record[
+                "final_state_observable_comparison_scope"
+            ]
+            == "post_timer_normalized_computational_basis_probabilities"
+            and per_gate_record[
+                "computational_basis_probability_total_variation_distance"
+            ]
+            <= 1.0e-12
+            and per_gate_record[
+                "max_single_qubit_z_expectation_error"
+            ]
+            <= 1.0e-12
+            and per_gate_record["hamming_weight_expectation_error"]
+            <= 1.0e-12,
+            "per-gate CPU replay omitted final-state/observable evidence",
+        )
+        require(
+            "distribution, and observable metrics are performed after"
+            in per_gate_record["timing_scope"],
+            "per-gate replay did not exclude final metrics from its timer",
         )
 
         block_builtin_cases = (

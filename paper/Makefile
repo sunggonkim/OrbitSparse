@@ -18,6 +18,9 @@ FIDELITY_TEX := generated/fidelity-smoke.tex
 FIDELITY_TABLE := generated/fidelity-summary-table.tex
 FIDELITY_MATRIX_ARTIFACT := generated/fidelity-tier-matrix-artifact.tex
 INTRO_TEASER_TEX := generated/crossover-current.tex
+C8_EXACT_SUMMARY := ../data/processed/jetson/diagonal_support_ab_20260726_3ee7720_c8_v4_production.json
+C8_EXACT_MANIFEST := ../data/raw/jetson/diagonal-support-ab/20260726-3ee7720-c8-v4-production/manifest.json
+C8_EXACT_TEX := generated/c8-exact.tex
 CONTROLLER_SUMMARY := ../data/processed/jetson/projection_controller_ab_20260726T_static_preflight_v2_exploratory.json
 CONTROLLER_TEX := generated/projection-controller.tex
 DIRECT_SUMMARY := ../data/processed/jetson/direct_publication_ab_20260726T_same_binary_v1_exploratory.json
@@ -58,6 +61,9 @@ $(FIDELITY_TEX) $(FIDELITY_TABLE) $(FIDELITY_MATRIX_ARTIFACT) &: $(FIDELITY_SUMM
 $(INTRO_TEASER_TEX): $(FIDELITY_SUMMARY) $(FIDELITY_RAW_DIR) $(FIDELITY_RAW_DIR)/thermal $(FIDELITY_RAW_FILES) ../scripts/generate_intro_teaser_tex.py ../scripts/generate_fidelity_frontier_tex.py ../scripts/summarize_fidelity_frontier.py
 	python3 ../scripts/generate_intro_teaser_tex.py --summary $(FIDELITY_SUMMARY) --raw-dir $(FIDELITY_RAW_DIR) --output $@
 
+$(C8_EXACT_TEX): $(C8_EXACT_SUMMARY) $(C8_EXACT_MANIFEST) ../scripts/generate_c8_exact_tex.py
+	python3 ../scripts/generate_c8_exact_tex.py --summary $(C8_EXACT_SUMMARY) --manifest $(C8_EXACT_MANIFEST) --output $@
+
 $(CONTROLLER_TEX): $(CONTROLLER_SUMMARY) ../scripts/generate_projection_controller_tex.py
 	python3 ../scripts/generate_projection_controller_tex.py --summary $(CONTROLLER_SUMMARY) --output $@
 
@@ -70,7 +76,7 @@ $(SUPPORT_AB_TEX): $(SUPPORT_AB_SUMMARY) $(SUPPORT_AB_RAW_DIR) $(SUPPORT_AB_RAW_
 $(ARTIFACT_TEX): $(ARTIFACT_SUMMARY) $(ARTIFACT_CALIBRATION) $(ARTIFACT_CPU_RAW) $(ARTIFACT_CUDA_RAW) $(ARTIFACT_CORRECTNESS) $(ARTIFACT_AUTO_CORRECTNESS) ../scripts/generate_paper_artifact_values_tex.py
 	python3 ../scripts/generate_paper_artifact_values_tex.py --summary $(ARTIFACT_SUMMARY) --calibration $(ARTIFACT_CALIBRATION) --cpu-raw $(ARTIFACT_CPU_RAW) --cuda-raw $(ARTIFACT_CUDA_RAW) --correctness $(ARTIFACT_CORRECTNESS) --auto-correctness $(ARTIFACT_AUTO_CORRECTNESS) --output $@
 
-main.pdf: $(TEX_SOURCES) $(SCREENING_TEX) $(CONFIRMATION_TEX) $(FIDELITY_TEX) $(FIDELITY_TABLE) $(FIDELITY_MATRIX_ARTIFACT) $(INTRO_TEASER_TEX) $(CONTROLLER_TEX) $(DIRECT_TEX) $(SUPPORT_AB_TEX) $(ARTIFACT_TEX) references.bib usenix-2020-09.sty
+main.pdf: $(TEX_SOURCES) $(SCREENING_TEX) $(CONFIRMATION_TEX) $(FIDELITY_TEX) $(FIDELITY_TABLE) $(FIDELITY_MATRIX_ARTIFACT) $(INTRO_TEASER_TEX) $(C8_EXACT_TEX) $(CONTROLLER_TEX) $(DIRECT_TEX) $(SUPPORT_AB_TEX) $(ARTIFACT_TEX) references.bib usenix-2020-09.sty
 	$(LATEX) $(LATEX_FLAGS) main.tex
 	$(BIBTEX) main
 	$(LATEX) $(LATEX_FLAGS) main.tex
@@ -80,6 +86,7 @@ main.pdf: $(TEX_SOURCES) $(SCREENING_TEX) $(CONFIRMATION_TEX) $(FIDELITY_TEX) $(
 check:
 	@$(MAKE) --no-print-directory -B main.pdf
 	@python3 ../tests/unit/test_intro_teaser_generator.py
+	@python3 ../tests/unit/test_c8_exact_tex_generator.py
 	@python3 ../tests/unit/test_projection_controller_tex_generator.py
 	@python3 ../tests/unit/test_direct_publication_tex_generator.py
 	@! grep -Eq 'Citation .* undefined|Reference .* undefined|There were undefined references|There were multiply-defined labels' main.log

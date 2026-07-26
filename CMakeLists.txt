@@ -429,6 +429,15 @@ if(SPARSEQ_BUILD_TESTS)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(
+    NAME test_c8_exact_tex_generator
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_c8_exact_tex_generator.py
+  )
+  set_tests_properties(test_c8_exact_tex_generator PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
     NAME test_sorted_inverse_ab
     COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
             ${Python3_EXECUTABLE} -m unittest -v

@@ -1,101 +1,94 @@
 \section{Introduction}
 \label{sec:introduction}
 
-Classical simulation remains essential for debugging quantum programs and
-checking NISQ hardware~\cite{preskill2018}.  Yet a dense $n$-qubit state has
-$2^n$ amplitudes: complex64 needs 8\,TiB at 40 qubits and 8\,PiB at 50.
-Vectorized, GPU, and distributed simulators reduce constants
-~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025}, not this capacity law.
+Classical simulation is essential for debugging quantum programs, validating
+compiler transformations, and checking NISQ hardware~\cite{preskill2018}.
+Yet an \(n\)-qubit state contains \(2^n\) amplitudes: complex64 requires
+8\,TiB at 40 qubits and 8\,PiB at 50.  Vectorized, GPU, and distributed
+simulators reduce time and aggregate memory
+~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025}, but preserve this
+exponential allocation law.
+
+That allocation is wasteful while reversible basis-state, GHZ, \(W\), or
+fixed-Hamming-weight circuits retain bounded support.  Active-only blocks can
+save capacity and traffic, but a target gate can populate an absent block and
+a mixing gate can create or cancel amplitudes.  Exact omission is sound only
+when every input in a complete gate orbit is zero.  Fine blocks also increase
+lookup, allocation, and compaction, while coarse blocks execute more zeros:
+sparse capacity does not guarantee sparse speed.
 
 \input{figures/crossover}
 
-Reversible basis-state, GHZ, $W$, and fixed-Hamming-weight circuits can retain
-bounded support.  Active-only storage saves capacity and bandwidth, but an
-external target can generate output in an empty block; only a complete zero
-gate orbit is safe to skip.
-
-Fine blocks amplify index/scheduling cost while coarse blocks execute more
-zeros.  We therefore distinguish amplitude, allocated-block, active-orbit, and
-in-block densities $\rho_a,\rho_b,\rho_o,\rho_{\mathrm{in}}$ and charge
-candidate expansion, reduction, and compaction.  Figure~\ref{fig:crossover}
-shows the current sealed mass-epoch diagnostic: exact affine reaches only
-\FidelitySmokeAffineExactSpeedup\(\times\) speed at 0.0977\% final density,
-despite \FidelitySmokeAffineExactPersistentReduction\(\times\) persistent
-savings.  Its four budgeted points reach
-\FidelitySmokeAffineApproxSpeedupMin--%
-\FidelitySmokeAffineApproxSpeedupMax\(\times\), remain at \(F=1\), and make
-zero deliberate deletions: the gain comes from avoiding unprofitable
-projection materialization, not relaxing accuracy.  Sparsity creates capacity
-opportunity, not an automatic time win.
+Figure~\ref{fig:crossover} shows the sealed Jetson C8 q22 FP32
+external-\(R_z\) planner-off diagonal-path isolation against cuStateVec.  At
+1.5625\% block density, that path is 4.22\(\times\) faster (95\%
+paired-bootstrap interval
+4.07--4.39\(\times\)) and reduces current and peak backend-requested capacity
+by 98.41\% and 96.85\%.  At 100\% density, speedup falls to
+0.352\(\times\), current capacity is 0.31\% higher, and peak capacity is
+100.31\% higher.  Forty full-state differentials report zero false-zero
+events and at most \(3.53\times10^{-8}\) relative-\(L_2\) error.  We call the
+execution \emph{exact} because it deliberately deletes no nonzero value, not
+because different floating-point kernels are bitwise identical.
+Panel (b) is legacy trace-v1 exploratory evidence: its affine points delete
+nothing, and its boundary defect bars any approximate-performance claim.
 
 \input{tables/intro-comparison}
 
-Table~\ref{tab:intro-prior} exposes the gap.  Neural execution can consume a
-known ReLU zero or accept task error from predicting one; a unitary instead
-couples a complex orbit, where empty members receive mass and nonzero members
-may cancel.  We transfer bitmap--payload separation, grouped scheduling,
-charged prediction, and density-triggered formats, while gate semantics or an
-explicit error budget alone authorizes omission.
-Decision diagrams already share canonical state substructure, while AI 2:4
-and N:M systems regularize matrix execution.  We therefore neither claim
-quantum deduplication nor transplant weight sparsity into \(2\times2\) gates:
-payload sharing is an open collision-verified COW scheme, and N:M contributes
-metadata, micro-dense scheduling, and charged reordering principles.
+Table~\ref{tab:intro-prior} identifies the gap.  Sparse AI systems exploit
+known ReLU zeros, predict low-importance activations, regularize N:M patterns,
+and reorder matrices.  Bitmap--payload separation, grouped scheduling, cost
+prediction, and charged reordering transfer; deletion authority does not.  A
+ReLU zero is elementwise, whereas a unitary couples a two- or four-amplitude
+complex orbit.  Prediction may rank layouts or backends, but only gate
+semantics or an approximation contract authorizes omission.
 
-We replace unspecified ``accuracy'' with five contracts.  Exact adds no
-deliberate deletion beyond FP rounding; approximate contracts require squared
-normalized fidelity
-$F(\psi,\widehat{\psi})=
-|\langle\psi|\widehat{\psi}\rangle|^2/
-(\lVert\psi\rVert_2^2\lVert\widehat{\psi}\rVert_2^2)\ge F_{\min}$ for
-$F_{\min}\in\{0.9999,0.99,0.95,0.90\}$.  These are cumulative circuit floors,
-not amplitude tolerances; achieved fidelity, removed mass, $L_2$, norm,
-sampling, and observable error remain distinct.  The current GPU
-block-retained-mass result is deliberately mixed evidence: the contracts pass
-and the analytic controller wins on favorable workloads, while dense-support
-and heavy-tail cells retain time or memory regressions.
+Sparse quantum systems provide complementary pieces.  Sorted index--amplitude
+arrays suit multicore CPUs~\cite{qblaze2025}; GPU blocks expose structural
+zeros; decision diagrams share substructure; and truncation trades size for
+quality.  None of the audited families in Table~\ref{tab:intro-prior}
+combines exact-orbit authority, packed GPU payload, squared-fidelity
+contracts, legal reordering, and charged dense fallback.  Imposing AI 2:4
+sparsity on a \(2\times2\) gate would instead change the operator.
 
-Reordering is contract-sensitive.  Instead of copying oFFN's static neuron
-clustering onto tiny gates, \system evaluates qubit placement, proof-valid
-commutation, tracked wire permutations, and block-ID layout.  Wire maps cover
-every gate, control, sample, and export; tracked basis rotation can be exact,
-whereas truncation spends budget.  Transform/restoration are charged.
+Our insight is to separate \emph{authority} from \emph{profitability}.
+\system packs active blocks and GPU-resident IDs, proves complete gate orbits,
+and exact-reduces output before transactional publication.  Tracked wire maps,
+proof-valid schedules, and an affine--phase frame avoid legal payload motion;
+density, expansion, compaction, transformation, and conversion costs choose
+sparse execution or a charged one-way dense path.  Physical-slot repacking and
+truncating basis adaptation remain unimplemented.
 
-Sorted index--amplitude arrays work on multicore CPUs~\cite{qblaze2025}; GPUs
-instead trade block locality against metadata and require compaction plus a
-dense escape path.
+Approximation is a separate lane.  Trace-v2 implements exact-rational
+squared-fidelity floors
+\(F_{\min}\in\{9999/10000,99/100,19/20,9/10\}\), reduced here only for
+exposition while receipts bind denominator-10000 canonical pairs.  Each
+measured removed-mass
+interval spends an outward-rounded trace-distance debit against a
+downward-rounded budget.  The contract and boundary cases are tested; achieved
+fidelity and other error metrics remain separate.  Because an earlier
+campaign exposed a few-ULP boundary defect, we make no approximate-performance
+claim until a fresh planner-on trace-v2 campaign and its strong-baseline
+eligibility gates complete.
 
-We hold circuit, hardware, timing, and density trace constant across contracts,
-separating authority in a speed--memory--accuracy frontier that charges every
-transform and fallback.
-
-This paper makes four contributions:
+\noindent\textbf{Contributions.} This paper makes four contributions:
 
 \begin{itemize}
-  \item Exact complete-orbit execution plus fidelity contracts whose immutable
-        ledger admits deletion only from measured mass; predictors have cost
-        authority only.
-  \item A proof-carrying dispatcher, affine--phase coordinate frame, and
-        GPU-resident sparse inverse; unknown gates widen to deterministic
-        complete-orbit execution and transactional publication.
-  \item Exact wire/gate/block reordering plus charged approximate candidates.
-        GPU block retained mass, a mass-epoch ROI controller, and a CPU
-        amplitude-top-$k$ correctness oracle are implemented; GPU
-        amplitude/subtile top-$k$, truncating basis adaptation, coding,
-        collision-verified payload sharing, and calibrated joint selection
-        remain open.
-  \item Sealed Jetson validation against CPU dense, custom CUDA, and cuStateVec
-        1.14.  The qualified planner-off run misses 1.5$\times$; exact
-        q18--q26 scaling preserves all q18 losses before three selected
-        support-retaining families first cross at q20.  A planner-on
-        fidelity campaign meets every floor.  Same-binary mass-epoch control
-        improves favorable runtime 1.689\(\times\) over fixed-scoped and keeps
-        adverse aggregate overhead below the preregistered 10\% bound, but
-        random and heavy-tail memory retain negative cells.  All planner-on
-        campaigns remain exploratory.
+  \item We formulate sparse quantum execution around complete gate orbits and
+        separate correctness certificates from AI-inspired cost prediction.
+  \item We build a C++20/CUDA simulator with packed active blocks, a
+        GPU-resident sparse inverse, deterministic compaction, exact
+        wire/schedule transformations, and charged cuStateVec conversion.
+  \item We implement an immutable trace-v2 ledger for exact-rational
+        F99.99/F99/F95/F90 contracts, including conservative interval
+        rounding, transactional receipts, and differential boundary tests.
+  \item We provide sealed Jetson diagonal-path evidence across
+        1.5625--100\% density.  This planner-off isolation shows a
+        4.22\(\times\) sparse win and a 0.352\(\times\) full-density loss,
+        while leaving planner-on replication as an explicit evidence gate.
 \end{itemize}
 
-This Jetson-stage draft does not generalize its one-seed/block planner-on
-campaigns or claim NVMe, multi-node, or 50-qubit results.  Planner-on is
-opt-in; CLI and historical qualified records are planner-off.  Qualified
-planner-on confirmation remains required.
+Section~\ref{sec:background} defines exact and budgeted omission,
+Section~\ref{sec:design} presents the mechanisms, and the remaining sections
+describe implementation, evaluation, limitations, and related work.  This
+Jetson-stage paper does not claim NVMe, multi-node, or Perlmutter results.

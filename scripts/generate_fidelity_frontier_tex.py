@@ -509,6 +509,9 @@ def _validate_strict_v3_summary(
                     "achieved_squared_fidelity",
                     "relative_l2",
                     "norm_drift",
+                    "computational_basis_probability_total_variation_distance",
+                    "max_single_qubit_z_expectation_error",
+                    "hamming_weight_expectation_error",
                 )
             )
             and isinstance(memory, dict)
@@ -1270,6 +1273,53 @@ def _bootstrap_interval(
     return lower, point, upper
 
 
+def _accuracy_error_maximum(
+    group: dict[str, Any],
+    field: str,
+    label: str,
+) -> float:
+    distribution = group.get(field)
+    require(
+        isinstance(distribution, dict),
+        f"{label} {field} distribution is missing",
+    )
+    return finite(
+        distribution.get("maximum"),
+        f"{label} {field} maximum",
+    )
+
+
+def _v3_accuracy_commands(
+    *,
+    tier: str,
+    group: dict[str, Any],
+    label: str,
+) -> list[str]:
+    born_tv = _accuracy_error_maximum(
+        group,
+        "computational_basis_probability_total_variation_distance",
+        label,
+    )
+    z_error = _accuracy_error_maximum(
+        group,
+        "max_single_qubit_z_expectation_error",
+        label,
+    )
+    hamming_error = _accuracy_error_maximum(
+        group,
+        "hamming_weight_expectation_error",
+        label,
+    )
+    return [
+        command(f"{tier}MaximumBornTV", f"{born_tv:.8g}"),
+        command(f"{tier}MaximumZExpectationError", f"{z_error:.8g}"),
+        command(
+            f"{tier}MaximumHammingWeightError",
+            f"{hamming_error:.8g}",
+        ),
+    ]
+
+
 def _v3_tier_commands(
     *,
     prefix: str,
@@ -1337,6 +1387,7 @@ def _v3_tier_commands(
             f"{tier}PNinetyNineNineMilliseconds",
             f"{p999_ms:.6f}",
         ),
+        *_v3_accuracy_commands(tier=tier, group=group, label=label),
     ]
 
 
@@ -1455,6 +1506,7 @@ def _render_v3(
             else namespace + WORKLOAD_SUFFIXES[workload]
         )
         exact = indexed[(workload, "exact_sparse")]
+        vendor = indexed[(workload, "vendor_dense")]
         low, point, high = _bootstrap_interval(
             exact,
             "speedup_crossed_bootstrap",
@@ -1498,6 +1550,20 @@ def _render_v3(
                     f"{_distribution_value(exact, 'elapsed_ns', 'p99_9', workload) / 1.0e6:.6f}",
                 ),
             ]
+        )
+        lines.extend(
+            _v3_accuracy_commands(
+                tier=f"{prefix}VendorDense",
+                group=vendor,
+                label=f"{workload}/vendor_dense",
+            )
+        )
+        lines.extend(
+            _v3_accuracy_commands(
+                tier=f"{prefix}Exact",
+                group=exact,
+                label=f"{workload}/exact_sparse",
+            )
         )
         for variant, variant_suffix in variants:
             lines.extend(
@@ -2022,6 +2088,21 @@ def _v3_table_rows(
             f" & {fidelity:.6f} & {final_density:.4g}"
         )
         if include_artifact_columns:
+            born_tv = _accuracy_error_maximum(
+                group,
+                "computational_basis_probability_total_variation_distance",
+                f"{workload_id}/{variant}",
+            )
+            z_error = _accuracy_error_maximum(
+                group,
+                "max_single_qubit_z_expectation_error",
+                f"{workload_id}/{variant}",
+            )
+            hamming_error = _accuracy_error_maximum(
+                group,
+                "hamming_weight_expectation_error",
+                f"{workload_id}/{variant}",
+            )
             deleted_mean = _distribution_value(
                 group,
                 "approximately_deleted_blocks",
@@ -2050,6 +2131,7 @@ def _v3_table_rows(
                 / (1024.0 * 1024.0)
             )
             base += (
+                f" & {born_tv:.3g}/{z_error:.3g}/{hamming_error:.3g}"
                 f" & {deleted_mean:.2f}"
                 f" & {current_mib:.3f}/{peak_mib:.3f}"
             )
@@ -2178,15 +2260,17 @@ def _render_v3_tier_matrix_artifact(
                 ),
                 r"  P50/P99/P99.9 latency (ms), peak/persistent memory",
                 r"  reduction, minimum squared fidelity, mean final block",
-                r"  density, mean approximate block deletions, and mean",
+                r"  density, maximum Born-TV/\(Z\)-expectation/Hamming-weight",
+                r"  errors, mean approximate block deletions, and mean",
                 r"  current/peak backend-owned requested capacity (MiB).}",
                 r"  \resizebox{\textwidth}{!}{%",
-                r"  \begin{tabular}{lrrrrrrr}",
+                r"  \begin{tabular}{lrrrrrrrr}",
                 r"    \toprule",
                 (
                     r"    Tier & Speedup [95\% CI] & Latency"
                     r" & Memory red. & Min. \(F\) & \(\rho_b\) (\%)"
-                    r" & Approx. del. & Current/peak MiB \\"
+                    r" & Max. TV/\(Z\)/HW & Approx. del."
+                    r" & Current/peak MiB \\"
                 ),
                 r"    \midrule",
                 *rows,

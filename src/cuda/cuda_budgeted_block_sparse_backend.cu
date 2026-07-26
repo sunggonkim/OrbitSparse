@@ -1360,9 +1360,11 @@ void HashPolicyString(std::uint64_t& hash,
 }
 
 [[nodiscard]] PolicyDigest ComputeCudaBudgetedPolicyDigest(
-    const CudaBudgetedBlockSparseConfig& config) noexcept {
+    const CudaBudgetedBlockSparseConfig& config) {
   constexpr std::string_view kDomain =
-      "sparseq-cuda-budgeted-block-retained-mass-v4";
+      "sparseq-cuda-budgeted-block-retained-mass-v5-trace-v2";
+  const AccuracyContract contract =
+      MakeAccuracyContract(config.accuracy_contract);
   PolicyDigest digest{};
   for (std::size_t lane = 0U; lane < 4U; ++lane) {
     std::uint64_t hash =
@@ -1376,6 +1378,16 @@ void HashPolicyString(std::uint64_t& hash,
     }
     HashPolicyUint64(
         hash, static_cast<std::uint64_t>(config.accuracy_contract));
+    HashPolicyUint64(hash, kAccuracyReceiptSchemaVersion);
+    HashPolicyString(hash, kAccuracyCompositionRule);
+    HashPolicyUint64(
+        hash, contract.target_fidelity_squared_numerator);
+    HashPolicyUint64(
+        hash, contract.target_fidelity_squared_denominator);
+    HashPolicyUint64(
+        hash, std::bit_cast<std::uint64_t>(
+                  contract.trace_distance_budget));
+    HashPolicyString(hash, kAccuracyRoundingPolicy);
     HashPolicyUint64(
         hash, static_cast<std::uint64_t>(config.backend.precision));
     HashPolicyUint64(hash, config.backend.block_bits);
@@ -1591,7 +1603,7 @@ const char* ToString(CudaBudgetedProjectionMode mode) noexcept {
 }
 
 PolicyDigest MakeCudaBudgetedPolicyDigest(
-    const CudaBudgetedBlockSparseConfig& config) noexcept {
+    const CudaBudgetedBlockSparseConfig& config) {
   return ComputeCudaBudgetedPolicyDigest(config);
 }
 

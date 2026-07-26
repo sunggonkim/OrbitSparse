@@ -135,6 +135,12 @@ struct Accuracy {
   double fidelity{1.0};
 };
 
+struct FinalStateObservableAccuracy {
+  double computational_basis_probability_total_variation_distance{};
+  double max_single_qubit_z_expectation_error{};
+  double hamming_weight_expectation_error{};
+};
+
 struct NumericalBudget {
   double relative_l2_tolerance{};
   double norm_drift_tolerance{};
@@ -747,13 +753,21 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   const sparseq::AccuracyContract contract =
       sparseq::MakeAccuracyContract(options.accuracy_contract);
   Sha256 hash;
-  HashDomain(hash, "sparseq-budgeted-block-policy-v2");
+  HashDomain(hash, "sparseq-budgeted-block-policy-v3-trace-v2");
   HashDomain(hash, "contract-id");
   HashDomain(hash, sparseq::ToString(contract.id));
-  HashDomain(hash, "contract-target-squared-fidelity");
-  HashDoubleBits(hash, contract.target_fidelity_squared, true);
-  HashDomain(hash, "contract-trace-distance-budget");
+  HashDomain(hash, "accuracy-receipt-schema-version");
+  hash.UpdateUint64(sparseq::kAccuracyReceiptSchemaVersion);
+  HashDomain(hash, "accuracy-composition-rule");
+  HashDomain(hash, sparseq::kAccuracyCompositionRule);
+  HashDomain(hash, "contract-target-squared-fidelity-numerator");
+  hash.UpdateUint64(contract.target_fidelity_squared_numerator);
+  HashDomain(hash, "contract-target-squared-fidelity-denominator");
+  hash.UpdateUint64(contract.target_fidelity_squared_denominator);
+  HashDomain(hash, "contract-trace-distance-budget-binary64-bits");
   HashDoubleBits(hash, contract.trace_distance_budget, true);
+  HashDomain(hash, "accuracy-contract-rounding-policy");
+  HashDomain(hash, sparseq::kAccuracyRoundingPolicy);
   HashDomain(hash, "policy-kind");
   HashDomain(hash, ApproximationPolicyName(options.approximation_policy));
   HashDomain(hash, "minimum-retained-mass");
@@ -1973,6 +1987,73 @@ LoadPortfolioCalibration(
   return accuracy;
 }
 
+[[nodiscard]] FinalStateObservableAccuracy CompareFinalStateObservables(
+    const std::vector<std::complex<double>>& actual,
+    const std::vector<std::complex<double>>& reference,
+    std::uint32_t num_qubits) {
+  if (actual.size() != reference.size()) {
+    throw std::logic_error("observable comparison size mismatch");
+  }
+  if (num_qubits >= 63U ||
+      actual.size() !=
+          static_cast<std::size_t>(std::uint64_t{1} << num_qubits)) {
+    throw std::logic_error(
+        "observable comparison state geometry mismatch");
+  }
+  long double actual_norm = 0.0L;
+  long double reference_norm = 0.0L;
+  for (std::size_t index = 0U; index < actual.size(); ++index) {
+    actual_norm += std::norm(
+        std::complex<long double>{actual[index].real(),
+                                  actual[index].imag()});
+    reference_norm += std::norm(
+        std::complex<long double>{reference[index].real(),
+                                  reference[index].imag()});
+  }
+  if (!(actual_norm > 0.0L) || !(reference_norm > 0.0L) ||
+      !std::isfinite(actual_norm) || !std::isfinite(reference_norm)) {
+    throw std::runtime_error(
+        "observable comparison requires finite nonzero state norms");
+  }
+
+  long double probability_l1 = 0.0L;
+  std::vector<long double> one_probability_delta(num_qubits, 0.0L);
+  for (std::size_t index = 0U; index < actual.size(); ++index) {
+    const long double actual_probability =
+        std::norm(std::complex<long double>{actual[index].real(),
+                                            actual[index].imag()}) /
+        actual_norm;
+    const long double reference_probability =
+        std::norm(std::complex<long double>{reference[index].real(),
+                                            reference[index].imag()}) /
+        reference_norm;
+    const long double delta =
+        actual_probability - reference_probability;
+    probability_l1 += std::abs(delta);
+    std::uint64_t set_bits = static_cast<std::uint64_t>(index);
+    while (set_bits != 0U) {
+      const auto qubit =
+          static_cast<std::uint32_t>(std::countr_zero(set_bits));
+      one_probability_delta[qubit] += delta;
+      set_bits &= set_bits - 1U;
+    }
+  }
+
+  long double max_z_error = 0.0L;
+  long double hamming_weight_delta = 0.0L;
+  for (const long double delta : one_probability_delta) {
+    // <Z_q> = 1 - 2 Pr[q=1], while expected Hamming weight is the
+    // sum of the one-bit marginals.
+    max_z_error = std::max(max_z_error, 2.0L * std::abs(delta));
+    hamming_weight_delta += delta;
+  }
+  return {
+      static_cast<double>(0.5L * probability_l1),
+      static_cast<double>(max_z_error),
+      static_cast<double>(std::abs(hamming_weight_delta)),
+  };
+}
+
 [[nodiscard]] json_object* TraceJson(const sparseq::GateTrace& trace,
                                      std::uint64_t logical_blocks,
                                      const sparseq::Gate& gate) {
@@ -2199,11 +2280,12 @@ LoadPortfolioCalibration(
       object, "method",
       json_object_new_string(sparseq::ToString(receipt.method)));
   json_object_object_add(
-      object, "candidate_pre_norm2",
-      json_object_new_double(receipt.debit.candidate_pre_norm2));
+      object, "candidate_pre_norm2_lower",
+      json_object_new_double(
+          receipt.debit.candidate_pre_norm2_lower));
   json_object_object_add(
-      object, "removed_norm2",
-      json_object_new_double(receipt.debit.removed_norm2));
+      object, "removed_norm2_upper",
+      json_object_new_double(receipt.debit.removed_norm2_upper));
   json_object_object_add(
       object, "removed_mass_fraction_upper",
       json_object_new_double(
@@ -2624,6 +2706,8 @@ void WriteResult(const Options& options,
                  const sparseq::Backend& backend, double elapsed_ns,
                  const std::optional<Accuracy>& accuracy,
                  const std::optional<double>& achieved_final_fidelity,
+                 const std::optional<FinalStateObservableAccuracy>&
+                     final_state_observable_accuracy,
                  const std::optional<FinalStateEvidence>& final_state_evidence,
                  const std::string& accuracy_scope,
                  const NumericalBudget& numerical_budget,
@@ -2641,6 +2725,7 @@ void WriteResult(const Options& options,
       scheduled_per_gate_and_original_final;
   const bool verified_final_state =
       accuracy_scope.rfind("final_state_", 0U) == 0U ||
+      accuracy_scope == kPerGateAccuracyScope ||
       scheduled_per_gate_and_original_final;
   const char* timing_scope =
       "backend gate application loop plus explicit backend finalization; "
@@ -2651,16 +2736,20 @@ void WriteResult(const Options& options,
         "scheduled CPU-dense per-gate differential verification, "
         "original-order CPU-dense gate application loop, and explicit "
         "finalization; scheduled and original-order final-state exports and "
-        "comparisons are performed after and excluded from this timer";
+        "comparisons, distribution, and observable metrics are performed "
+        "after and excluded from this timer";
   } else if (accuracy_scope == kPerGateAccuracyScope) {
     timing_scope =
         "backend gate application plus CPU per-gate differential "
-        "verification and explicit backend finalization";
+        "verification and explicit backend finalization; final-state "
+        "exports, comparison, distribution, and observable metrics are "
+        "performed after and excluded from this timer";
   } else if (accuracy_scope.rfind("final_state_", 0U) == 0U) {
     timing_scope =
         "backend and verification-backend gate application loops plus "
         "explicit finalization; final exports, digest, and comparison "
-        "excluded";
+        "excluded; distribution and observable metrics are also performed "
+        "after and excluded";
   }
   JsonOwner root(json_object_new_object());
   json_object_object_add(root.get(), "schema_version", json_object_new_int(1));
@@ -3005,13 +3094,35 @@ void WriteResult(const Options& options,
       json_object_new_string(
           sparseq::ToString(accuracy_contract.id)));
   json_object_object_add(
+      root.get(), "accuracy_receipt_schema_version",
+      json_object_new_uint64(
+          sparseq::kAccuracyReceiptSchemaVersion));
+  json_object_object_add(
+      root.get(), "accuracy_composition_rule",
+      json_object_new_string(
+          sparseq::kAccuracyCompositionRule.data()));
+  json_object_object_add(
       root.get(), "accuracy_contract_target_squared_fidelity",
       json_object_new_double(
           accuracy_contract.target_fidelity_squared));
   json_object_object_add(
+      root.get(),
+      "accuracy_contract_target_squared_fidelity_numerator",
+      json_object_new_uint64(
+          accuracy_contract.target_fidelity_squared_numerator));
+  json_object_object_add(
+      root.get(),
+      "accuracy_contract_target_squared_fidelity_denominator",
+      json_object_new_uint64(
+          accuracy_contract.target_fidelity_squared_denominator));
+  json_object_object_add(
       root.get(), "accuracy_contract_trace_distance_budget",
       json_object_new_double(
           accuracy_contract.trace_distance_budget));
+  json_object_object_add(
+      root.get(), "accuracy_contract_rounding_policy",
+      json_object_new_string(
+          sparseq::kAccuracyRoundingPolicy.data()));
   json_object_object_add(
       root.get(), "accuracy_contract_deliberate_deletion_allowed",
       json_object_new_boolean(
@@ -3043,6 +3154,37 @@ void WriteResult(const Options& options,
     json_object_object_add(root.get(), "norm_drift", nullptr);
     json_object_object_add(root.get(), "fidelity", nullptr);
   }
+  json_object_object_add(
+      root.get(), "final_state_observables_validated",
+      json_object_new_boolean(final_state_observable_accuracy.has_value()));
+  json_object_object_add(
+      root.get(), "final_state_observable_comparison_scope",
+      json_object_new_string(
+          final_state_observable_accuracy.has_value()
+              ? "post_timer_normalized_computational_basis_probabilities"
+              : "not_computed"));
+  json_object_object_add(
+      root.get(),
+      "computational_basis_probability_total_variation_distance",
+      final_state_observable_accuracy.has_value()
+          ? json_object_new_double(
+                final_state_observable_accuracy
+                    ->computational_basis_probability_total_variation_distance)
+          : nullptr);
+  json_object_object_add(
+      root.get(), "max_single_qubit_z_expectation_error",
+      final_state_observable_accuracy.has_value()
+          ? json_object_new_double(
+                final_state_observable_accuracy
+                    ->max_single_qubit_z_expectation_error)
+          : nullptr);
+  json_object_object_add(
+      root.get(), "hamming_weight_expectation_error",
+      final_state_observable_accuracy.has_value()
+          ? json_object_new_double(
+                final_state_observable_accuracy
+                    ->hamming_weight_expectation_error)
+          : nullptr);
   json_object_object_add(root.get(), "status",
                          json_object_new_string(status.c_str()));
   json_object_object_add(
@@ -3052,6 +3194,10 @@ void WriteResult(const Options& options,
           : nullptr);
   json_object_object_add(root.get(), "verified_each_gate",
                          json_object_new_boolean(verified_each_gate));
+  json_object_object_add(
+      root.get(), "verified_gate_count",
+      json_object_new_uint64(
+          verified_each_gate ? execution_circuit.gates.size() : 0U));
   json_object_object_add(
       root.get(), "verified_final_state",
       json_object_new_boolean(verified_final_state));
@@ -3066,6 +3212,19 @@ void WriteResult(const Options& options,
                                          : options.verification_backend)
                     .c_str())
           : nullptr);
+  const char* verification_mode = "none";
+  if (scheduled_per_gate_and_original_final) {
+    verification_mode =
+        "per_gate_scheduled_cpu_dense_and_original_order_final_differential";
+  } else if (accuracy_scope == kPerGateAccuracyScope) {
+    verification_mode =
+        "per_gate_cpu_dense_and_final_state_differential";
+  } else if (accuracy_scope.rfind("final_state_", 0U) == 0U) {
+    verification_mode = "final_state_differential";
+  }
+  json_object_object_add(
+      root.get(), "verification_mode",
+      json_object_new_string(verification_mode));
   json_object_object_add(root.get(), "verification_requested",
                          json_object_new_boolean(options.verify_each_gate ||
                                                  options.verify_final_state));
@@ -3198,6 +3357,30 @@ void WriteResult(const Options& options,
         json_object_new_string(approximation_backend_role));
     json_object* policy_config = json_object_new_object();
     json_object_object_add(
+        policy_config, "accuracy_receipt_schema_version",
+        json_object_new_uint64(
+            sparseq::kAccuracyReceiptSchemaVersion));
+    json_object_object_add(
+        policy_config, "accuracy_composition_rule",
+        json_object_new_string(
+            sparseq::kAccuracyCompositionRule.data()));
+    json_object_object_add(
+        policy_config,
+        "accuracy_contract_target_squared_fidelity_numerator",
+        json_object_new_uint64(
+            accuracy_contract
+                .target_fidelity_squared_numerator));
+    json_object_object_add(
+        policy_config,
+        "accuracy_contract_target_squared_fidelity_denominator",
+        json_object_new_uint64(
+            accuracy_contract
+                .target_fidelity_squared_denominator));
+    json_object_object_add(
+        policy_config, "accuracy_contract_rounding_policy",
+        json_object_new_string(
+            sparseq::kAccuracyRoundingPolicy.data()));
+    json_object_object_add(
         policy_config, "minimum_retained_mass",
         json_object_new_double(options.minimum_retained_mass));
     json_object_object_add(
@@ -3300,10 +3483,12 @@ void WriteResult(const Options& options,
         root.get(), "approximation_policy_digest_scope",
         json_object_new_string(
             cpu_budgeted != nullptr
-                ? "complete_cli_policy"
+                ? "complete_cli_policy_trace_v2_rational_budget_"
+                  "outward_rounding"
                 : "cuda_backend_contract_trigger_retained_mass_precision_"
                   "geometry_signed_monomial_support_only_projection_mode_"
-                  "ordered_epoch_plan_roi_threshold"));
+                  "ordered_epoch_plan_roi_threshold_trace_v2_rational_"
+                  "budget_outward_rounding"));
     json_object_object_add(
         root.get(), "approximation_cumulative_debit",
         json_object_new_double(
@@ -3915,6 +4100,8 @@ int main(int argc, char** argv) {
     Accuracy worst_accuracy;
     std::optional<Accuracy> measured_accuracy;
     std::optional<double> achieved_final_fidelity;
+    std::optional<FinalStateObservableAccuracy>
+        final_state_observable_accuracy;
     std::string accuracy_scope = "not_computed";
     execution_start = std::chrono::steady_clock::now();
     for (std::size_t gate_index = 0U;
@@ -3971,10 +4158,10 @@ int main(int argc, char** argv) {
       const std::vector<std::complex<double>> canonical_state =
           CanonicalExportState(
               *backend, layout_plan->logical_to_physical);
+      const std::vector<std::complex<double>> scheduled_reference_state =
+          reference->ExportState();
       const Accuracy final_accuracy =
-          CompareStates(
-              canonical_state,
-              reference->ExportState());
+          CompareStates(canonical_state, scheduled_reference_state);
       ValidateMeasuredAccuracy(
           "final-state differential", final_accuracy, *options,
           numerical_budget);
@@ -3989,10 +4176,12 @@ int main(int argc, char** argv) {
                    final_accuracy.fidelity);
       achieved_final_fidelity = final_accuracy.fidelity;
       if (original_order_reference) {
+        const std::vector<std::complex<double>>
+            original_order_reference_state =
+                original_order_reference->ExportState();
         const Accuracy semantic_accuracy =
-            CompareStates(
-                canonical_state,
-                original_order_reference->ExportState());
+            CompareStates(canonical_state,
+                          original_order_reference_state);
         ValidateMeasuredAccuracy(
             "gate-schedule original-order final differential",
             semantic_accuracy, *options, numerical_budget);
@@ -4007,6 +4196,15 @@ int main(int argc, char** argv) {
                      semantic_accuracy.fidelity);
         achieved_final_fidelity =
             semantic_accuracy.fidelity;
+        final_state_observable_accuracy =
+            CompareFinalStateObservables(
+                canonical_state, original_order_reference_state,
+                circuit->num_qubits);
+      } else {
+        final_state_observable_accuracy =
+            CompareFinalStateObservables(
+                canonical_state, scheduled_reference_state,
+                circuit->num_qubits);
       }
       measured_accuracy = worst_accuracy;
       accuracy_scope =
@@ -4014,16 +4212,21 @@ int main(int argc, char** argv) {
               ? "per_gate_scheduled_cpu_dense_and_original_order_final_differential"
               : "per_gate_cpu_dense_differential";
     } else if (options->verify_final_state && reference) {
+      const std::vector<std::complex<double>> canonical_state =
+          CanonicalExportState(
+              *backend, layout_plan->logical_to_physical);
+      const std::vector<std::complex<double>> reference_state =
+          reference->ExportState();
       const Accuracy current =
-          CompareStates(
-              CanonicalExportState(
-                  *backend, layout_plan->logical_to_physical),
-              reference->ExportState());
+          CompareStates(canonical_state, reference_state);
       ValidateMeasuredAccuracy(
           "final-state differential", current, *options,
           numerical_budget);
       measured_accuracy = current;
       achieved_final_fidelity = current.fidelity;
+      final_state_observable_accuracy =
+          CompareFinalStateObservables(
+              canonical_state, reference_state, circuit->num_qubits);
       accuracy_scope =
           "final_state_" + options->verification_backend + "_differential";
     } else if (options->verify_each_gate &&
@@ -4059,8 +4262,8 @@ int main(int argc, char** argv) {
                 *execution_circuit, *layout_plan,
                 layout_preprocessing_elapsed_ns, *backend, elapsed_ns,
                 measured_accuracy, achieved_final_fidelity,
-                final_state_evidence, accuracy_scope, numerical_budget,
-                *platform, "PASS",
+                final_state_observable_accuracy, final_state_evidence,
+                accuracy_scope, numerical_budget, *platform, "PASS",
                 std::nullopt);
   } catch (const std::exception& error) {
     std::cerr << "sparseq-run: " << error.what() << '\n';
@@ -4079,7 +4282,7 @@ int main(int argc, char** argv) {
                     *execution_circuit, *layout_plan,
                     layout_preprocessing_elapsed_ns, *backend, elapsed_ns,
                     std::nullopt, std::nullopt, std::nullopt,
-                    "failed_before_accuracy_validation",
+                    std::nullopt, "failed_before_accuracy_validation",
                     numerical_budget, *platform, "FAIL",
                     std::string{"exception"});
       } catch (const std::exception& write_error) {

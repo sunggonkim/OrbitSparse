@@ -843,10 +843,10 @@ void TestEveryAccuracyTier() {
       const sparseq::ApproximationReceipt& receipt =
           budgeted.ledger().receipts().front();
       Check(
-          receipt.debit.candidate_pre_norm2 > 0.0 &&
-              receipt.debit.removed_norm2 > 0.0 &&
-              receipt.debit.removed_norm2 <
-                  receipt.debit.candidate_pre_norm2,
+          receipt.debit.candidate_pre_norm2_lower > 0.0 &&
+              receipt.debit.removed_norm2_upper > 0.0 &&
+              receipt.debit.removed_norm2_upper <
+                  receipt.debit.candidate_pre_norm2_lower,
           std::string(sparseq::ToString(tier.id)) +
               " receipt retains raw measured mass bounds");
       Check(receipt.policy_digest == config.policy_digest,

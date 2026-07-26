@@ -8,7 +8,7 @@ last_delta_pass: 2026-07-26
 evidence_policy: primary-source-only
 completeness_claim: bounded
 registry_counts:
-  research_works: 75
+  research_works: 81
   vendor_baselines: 1
   patent_disclosures: 3
 next_mandatory_refresh: before-full-evaluation-freeze-and-within-30-days-of-submission
@@ -69,6 +69,7 @@ Four denominators are kept disjoint throughout this ledger:
 | 2026-07-26 manuscript-facing reconciliation | local ScaleQsim/AURORA paper sources and writing manual; official QCE/arXiv records for Qrack, Sparse VQE, Hyperion, and ReLU\(^{2}\) Wins | map `known zero`, `proof/prediction`, `reordering`, `compaction/switching`, `exact sparse quantum`, and `budgeted quantum` into a compact introduction table and category-first related work | No registry-count change. The paper cites a representative subset under the 12-page limit; this ledger remains the full bounded audit. Qrack exact/approximate modes, Hyperion's exact sparse core/approximate SV--MPS path, and Sparse VQE's exact/cutoff regimes remain disjoint. |
 | 2026-07-26 N:M and dense-locality refresh | official arXiv abstract/version pages and linked artifact metadata | exact IDs `2607.12505`, `2605.15098`, and recheck of `2604.03816` | Added Euro-Par 2026 Realizable N:M and the integrated-GPU cache-locality study; the empirical backend-selection preprint was already registered. Micro-dense Tensor-Core alignment plus layer-wise latency-budgeted sparsity search is an execution/search precedent, not exact-zero authority. State partitioning for cache locality and empirical fusion/backend/precision selection are dense baselines whose gains must remain separate from sparse-state byte avoidance. The oFFN ACM ePDF remained access-controlled, so no new unverified oFFN detail was inferred. |
 | 2026-07-26 activation N:M refresh | official arXiv full text, ICLR workshop program, and ACL Anthology paper/BibTeX | exact titles/IDs `2503.16672` and `2026.acl-industry.17` | Added intrinsic Squared-ReLU 2:4 activation execution and the ACL 2026 post-training 2:4/4:8/8:16/16:32 activation study. They motivate natural-zero-first packing, regular-core/residual execution, and an explicit accuracy--structure sweep. Dropping a nonzero to satisfy N:M remains approximate and supplies no exact quantum authority. |
+| 2026-07-26 portfolio/budget/reordering refresh | ACL Anthology, PMLR, NeurIPS proceedings, IEEE/ACM DOI records, and the IOP accepted-manuscript record | exact titles/DOIs for `DAWS`, `WAS`, `Sparsing Law`, `MInference`, `SpAtten`, `Lazy Qubit Reordering`, and journal-version `SparQSim` | Six canonical works added and SparQSim's existing record upgraded. The transferable lessons are global versus local budget allocation, pattern portfolios, cascade pruning, and dependency-preserving layout/schedule changes. AI task quality cannot stand in for squared quantum-state fidelity, and lazy dense communication reordering cannot authorize sparse arithmetic omission. |
 
 This pass completed one backward/forward step for the closest named works and
 one CPC/family/citation step around the two seed patent disclosures.  It did
@@ -108,6 +109,8 @@ preprint are one work, not two pieces of novelty evidence.
 | `ml-powerinfer-2023` | PowerInfer, SOSP 2024, pp. 590--606 | [DOI 10.1145/3694715.3695964](https://doi.org/10.1145/3694715.3695964); [arXiv:2312.12456v3](https://arxiv.org/abs/2312.12456); [official repository](https://github.com/SJTU-IPADS/PowerInfer) |
 | `ml-dejavu-2023` | Deja Vu, ICML 2023 | [PMLR paper and BibTeX](https://proceedings.mlr.press/v202/liu23am.html); [official repository](https://github.com/FMInference/DejaVu) |
 | `ml-shadowllm-2024` | ShadowLLM, EMNLP 2024 | [ACL Anthology paper, DOI 10.18653/v1/2024.emnlp-main.1068](https://aclanthology.org/2024.emnlp-main.1068/); [arXiv:2406.16635v2](https://arxiv.org/abs/2406.16635); [official repository](https://github.com/abdelfattah-lab/shadow_llm/) |
+| `ml-minference-2024` | MInference 1.0, NeurIPS 2024 | [official NeurIPS proceedings page](https://proceedings.neurips.cc/paper_files/paper/2024/hash/5dfbe6f5671e82c76841ba687a8a9ecb-Abstract-Conference.html); [DOI 10.52202/079017-1663](https://doi.org/10.52202/079017-1663) |
+| `ml-spatten-2021` | SpAtten, HPCA 2021 | [DOI 10.1109/HPCA51647.2021.00018](https://doi.org/10.1109/HPCA51647.2021.00018); [official arXiv:2012.09852](https://arxiv.org/abs/2012.09852) |
 | `ml-cats-2024` | CATS, COLM 2024 | [official OpenReview conference paper](https://openreview.net/forum?id=v3w2a7EInO); [arXiv:2404.08763v4](https://arxiv.org/abs/2404.08763); [official repository](https://github.com/ScalingIntelligence/CATS) |
 | `ml-teal-2025` | Training-Free Activation Sparsity (TEAL), ICLR 2025 | [arXiv:2408.14690v3](https://arxiv.org/abs/2408.14690) |
 | `ml-wina-2025` | WINA, 2025 preprint | [arXiv:2505.19427](https://arxiv.org/abs/2505.19427); [official repository](https://github.com/microsoft/wina) |
@@ -116,6 +119,9 @@ preprint are one work, not two pieces of novelty evidence.
 | `ml-sparseinfer-2025` | SparseInfer, DATE 2025 | [DOI 10.23919/DATE64628.2025.10992997](https://doi.org/10.23919/DATE64628.2025.10992997); [arXiv:2411.12692](https://arxiv.org/abs/2411.12692) |
 | `ml-grasp-2025` | Grasp, DAC 2025 | [DOI 10.1109/DAC63849.2025.11132899](https://doi.org/10.1109/DAC63849.2025.11132899); [official DAC presentation](https://62dac.conference-program.com/presentation/?id=RESEARCH2119&sess=sess104) |
 | `ml-offn-2026` | oFFN, ASPLOS 2026, Volume 2 | [DOI 10.1145/3779212.3790194](https://doi.org/10.1145/3779212.3790194); [official ASPLOS program](https://www.asplos-conference.org/asplos2026/program/index.html); [author publication page](https://hyang1999.github.io/publications/); [institutional summary](https://cs.sogang.ac.kr/front/cmsboardview.do?bbsConfigFK=1749&pkid=933115&siteId=cs). ACM full text returned access-control errors and no author PDF/artifact was located |
+| `ml-was-2025` | Weight-Aware Activation Sparsity (WAS), EMNLP 2025 | [ACL Anthology paper and BibTeX, DOI 10.18653/v1/2025.emnlp-main.57](https://aclanthology.org/2025.emnlp-main.57/) |
+| `ml-sparsing-law-2025` | Sparsing Law, ICML 2025 | [PMLR paper and BibTeX](https://proceedings.mlr.press/v267/luo25i.html) |
+| `ml-daws-2026` | Dual Activation-Weight Sparsity (DAWS), ACL 2026 | [ACL Anthology paper and BibTeX, DOI 10.18653/v1/2026.acl-long.378](https://aclanthology.org/2026.acl-long.378/) |
 | `ml-rsparse-2025` | R-Sparse, ICLR 2025 preprint | [arXiv:2504.19449v1](https://arxiv.org/abs/2504.19449) |
 | `ml-wisparse-2026` | WiSparse, arXiv preprint, 2026 | [arXiv:2602.14452v1](https://arxiv.org/abs/2602.14452) |
 | `ml-svd-context-2026` | SVD Contextual Sparsity Predictors, arXiv preprint, 2026 | [arXiv:2603.14110v1](https://arxiv.org/abs/2603.14110) |
@@ -132,6 +138,7 @@ preprint are one work, not two pieces of novelty evidence.
 | `q-qgpu-2022` | Q-GPU, HPCA 2022 | [DOI 10.1109/HPCA53966.2022.00059](https://doi.org/10.1109/HPCA53966.2022.00059); [author PDF](https://zhaoyilun.org/publication/zhao-2022-qgpu/zhao-2022-qgpu.pdf) |
 | `q-mera-2024` | Mera, ICCD 2024, pp. 525--533 | [DOI 10.1109/ICCD63220.2024.00087](https://doi.org/10.1109/ICCD63220.2024.00087); [arXiv:2411.15332v1](https://arxiv.org/abs/2411.15332) |
 | `q-qblaze-2025` | qblaze, OOPSLA 2025 | [DOI 10.1145/3763066](https://doi.org/10.1145/3763066); [paper PDF](https://qblaze.org/oopsla2025.pdf); [official project](https://qblaze.org/); paper-linked [Zenodo archive 16929865](https://doi.org/10.5281/zenodo.16929865) and [archive 16925511](https://doi.org/10.5281/zenodo.16925511) |
+| `q-lazy-qubit-reorder-2025` | Lazy Qubit Reordering, ACM TQC 6(4), 2025 | [DOI 10.1145/3748261](https://doi.org/10.1145/3748261); [official arXiv:2410.04252](https://arxiv.org/abs/2410.04252) |
 | `q-diaq-2024` | DiaQ, arXiv preprint, 2024 | [arXiv:2405.01250v1](https://arxiv.org/abs/2405.01250) |
 | `q-phasepoly-2026` | Deger et al. plus the released PhasePoly.jl backend, 2026 | [arXiv:2607.08396v1](https://arxiv.org/abs/2607.08396); this is distinct from the unrelated optimizer also named PhasePoly |
 | `q-hyperion-2026` | Hyperion, arXiv preprint, 2026 | [arXiv:2604.01176v1](https://arxiv.org/abs/2604.01176) |
@@ -139,7 +146,7 @@ preprint are one work, not two pieces of novelty evidence.
 | `q-pfsr-2026` | Pauli Frame Sparse Representation, arXiv preprint, 2026 | [arXiv:2603.14670v2](https://arxiv.org/abs/2603.14670) |
 | `q-affine-tracker-2026` | Affine-subspace tracker, ACM TQC, accepted 2026 | [DOI 10.1145/3815191](https://doi.org/10.1145/3815191) |
 | `q-sparq-analysis-2025` | SparQ sparse-wave-function analysis, J. Phys. Chem. A 129(37), 2025 | [DOI 10.1021/acs.jpca.5c02137](https://doi.org/10.1021/acs.jpca.5c02137); [arXiv:2408.02631v1](https://arxiv.org/abs/2408.02631) |
-| `q-sparqsim-2025` | SparQ/SparQSim, arXiv preprint, 2025 | [arXiv:2503.15118v2](https://arxiv.org/abs/2503.15118); [official QRAM-Simulator/PySparQ repository](https://github.com/IAI-USTC-Quantum/QRAM-Simulator), tag `v0.1.1` at dereferenced commit `07ca191b6792b9112ba75864d42c2d30f9b64dc5`; [PySparQ 0.1.1](https://pypi.org/project/pysparq/0.1.1/) released 2026-05-01 |
+| `q-sparqsim-2025` | SparQSim, Chinese Physics B, accepted manuscript online 2026 | [IOP record, DOI 10.1088/1674-1056/ae43ce](https://iopscience.iop.org/article/10.1088/1674-1056/ae43ce); [arXiv:2503.15118v2](https://arxiv.org/abs/2503.15118); [official QRAM-Simulator/PySparQ repository](https://github.com/IAI-USTC-Quantum/QRAM-Simulator), tag `v0.1.1` at dereferenced commit `07ca191b6792b9112ba75864d42c2d30f9b64dc5`; [PySparQ 0.1.1](https://pypi.org/project/pysparq/0.1.1/) released 2026-05-01 |
 | `q-sparse-vqe-2024` | Sparse Simulation of VQE Circuits, arXiv preprint, 2024/2025 | [arXiv:2404.10047v2](https://arxiv.org/abs/2404.10047) |
 | `q-swcs-2025` | Large-scale sparse wavefunction circuit simulator for applications with the variational quantum eigensolver, JCP 162, 074114, 2025 | [DOI 10.1063/5.0251601](https://doi.org/10.1063/5.0251601); [arXiv:2301.05726v1](https://arxiv.org/abs/2301.05726) |
 | `q-ferreira-sparse-2026` | A Sparse and Truncated State Vector Simulator for Peaked Circuits, arXiv preprint, 2026 | [arXiv:2607.07816v1](https://arxiv.org/abs/2607.07816) |
@@ -342,7 +349,7 @@ finding.
 
 ## Dated delta outcome — 2026-07-26
 
-Across the 72 canonical research works, one vendor baseline, and three patent
+Across the 81 canonical research works, one vendor baseline, and three patent
 disclosures in this bounded registry, this pass did **not establish an
 identical prior mechanism** for the complete conjunction of:
 

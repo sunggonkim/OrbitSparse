@@ -10,6 +10,12 @@
 
 namespace sparseq {
 
+inline constexpr std::uint32_t kAccuracyReceiptSchemaVersion = 2U;
+inline constexpr std::string_view kAccuracyCompositionRule =
+    "pure_state_trace_distance_sum_v2";
+inline constexpr std::string_view kAccuracyRoundingPolicy =
+    "rational_target_budget_down_projection_interval_outward_v2";
+
 enum class AccuracyContractId {
   kExact,
   kF9999,
@@ -21,6 +27,8 @@ enum class AccuracyContractId {
 struct AccuracyContract {
   AccuracyContractId id{AccuracyContractId::kExact};
   double target_fidelity_squared{1.0};
+  std::uint64_t target_fidelity_squared_numerator{1U};
+  std::uint64_t target_fidelity_squared_denominator{1U};
   double trace_distance_budget{0.0};
   bool deliberate_deletion_allowed{false};
 };
@@ -42,8 +50,10 @@ enum class ApproximationMethod {
 using PolicyDigest = std::array<std::uint8_t, 32>;
 
 struct ProjectionDebit {
-  double candidate_pre_norm2{};
-  double removed_norm2{};
+  // The candidate norm is a lower bound and removed norm is an upper bound.
+  // This interval orientation makes every derived deletion cost conservative.
+  double candidate_pre_norm2_lower{};
+  double removed_norm2_upper{};
   double removed_mass_fraction_upper{};
   double local_overlap_abs_lower{};
   double local_fidelity_squared_lower{};
@@ -52,9 +62,10 @@ struct ProjectionDebit {
 
 // Computes an outward-rounded upper bound for a projection followed by
 // renormalization. The caller must supply a finite positive pre-projection
-// norm and a finite, strictly positive removed norm smaller than the pre-norm.
+// norm lower bound and a finite, strictly positive removed norm upper bound
+// smaller than the pre-norm lower bound.
 [[nodiscard]] ProjectionDebit ComputeProjectionDebit(
-    double candidate_pre_norm2, double removed_norm2);
+    double candidate_pre_norm2_lower, double removed_norm2_upper);
 
 struct ApproximationProposal {
   std::uint64_t receipt_id{};
@@ -63,8 +74,8 @@ struct ApproximationProposal {
   std::uint64_t pre_semantic_generation{};
   AccuracyContractId contract_id{AccuracyContractId::kExact};
   ApproximationMethod method{ApproximationMethod::kBlockNorm};
-  double candidate_pre_norm2{};
-  double removed_norm2{};
+  double candidate_pre_norm2_lower{};
+  double removed_norm2_upper{};
   PolicyDigest policy_digest{};
 };
 
@@ -74,7 +85,7 @@ enum class AdmissionDecision {
 };
 
 struct ApproximationReceipt {
-  std::uint32_t schema_version{1};
+  std::uint32_t schema_version{kAccuracyReceiptSchemaVersion};
   std::uint64_t receipt_id{};
   std::uint64_t gate_index{};
   std::uint64_t operation_index{};

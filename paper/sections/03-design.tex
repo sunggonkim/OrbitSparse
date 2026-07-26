@@ -2,20 +2,19 @@
 \label{sec:design}
 
 \paragraph{Overview.}
-Figure~\ref{fig:strategy-overview} maps four components: accuracy contract and
-sparse state, gate-semantic planner, execution portfolio, and controller.
-Dashed mechanisms are checkpoints; solid ones include exact execution and
-measured block-retained-mass projection.  Figure~\ref{fig:overview} expands
-the exact lane: the dispatcher canonicalizes each gate, proves the coarsest
-sound data motion, advances a tracked frame or widens to a complete-orbit
-kernel, and records the path.  Certificates authorize omission; predictors
-only rank authorized paths.
+Figure~\ref{fig:strategy-overview} follows the four-panel organization of
+the section: (A) bind accuracy to a sparse state representation, (B) expose
+legal semantic transformations, (C) execute the cheapest authorized sparse
+path, and (D) select among fully charged alternatives.  Solid arrows carry
+candidate state; dashed arrows carry proof, receipts, or control.  The key
+separation is invariant across all four panels: certificates and measured
+mass authorize omission, whereas density predictors only rank authorized
+paths.
 
 \input{figures/strategy-overview}
 
-\input{figures/architecture}
-
 \subsection{Accuracy contract and sparse state}
+\label{sec:design-state}
 
 Every run has an immutable contract ID.  \code{exact} permits structural or
 observed exact-zero omission; implemented \code{f9999}, \code{f99},
@@ -23,6 +22,15 @@ observed exact-zero omission; implemented \code{f9999}, \code{f99},
 Eq.~\ref{eq:error-ledger} budget, receipts, and achieved-fidelity checkpoints.
 Exact and approximate traces are disjoint, so no predictor or format change
 can silently change the contract.
+
+Figure~\ref{fig:state-layout} expands panel A.  The logical state remains a
+complete block address space, but physical ownership is proportional to
+active support.  Planner-on stores only sorted active IDs; its sparse inverse
+maps a present logical ID to a packed slot, while an absent lookup result has
+neither a payload address nor reserved capacity.  The planner-off ablation,
+not planner-on, keeps a dense logical directory.
+
+\input{figures/state-layout}
 
 Exact state holds immutable payload slots, sorted active IDs, phase tags, a
 validated sparse inverse, and a versioned transform.  An absent ID owns no
@@ -39,26 +47,14 @@ and receipt commit together.  A stale generation, nonfinite mass, exhausted
 budget, or publication failure retains the exact candidate or poisons the
 wrapper before ambiguous state can be used.
 
-\begin{table}[t]
-  \centering
-  \caption{Proof-carrying data-motion hierarchy.  Each level must beat the
-  best sound lower-level path; ``metadata'' alone is not a benefit.}
-  \label{tab:data-motion}
-  \begin{tabular}{@{}p{0.17\columnwidth}p{0.27\columnwidth}p{0.44\columnwidth}@{}}
-    \toprule
-    Level & State changed & Representative case \\
-    \midrule
-    Wire map & qubit map & unconditional external SWAP \\
-    Block map & active IDs & external X; uniform controlled-X \\
-    Block phase & phase tags & external Y, Z, S, or CZ \\
-    Subtile map & sub-block masks & future certified mixed placement \\
-    Payload perm. & active payload & internal signed monomial \\
-    Full orbit & candidate generation & mixing or unknown gate \\
-    \bottomrule
-  \end{tabular}
-\end{table}
+Data motion increases from a wire map, through active-ID and phase updates,
+to payload permutation and complete-orbit candidate generation.  A
+sub-block mask would sit between block metadata and payload motion, but is
+not implemented.  Each level competes with the best sound lower-motion path;
+calling an operation ``metadata-only'' is not itself a performance claim.
 
 \subsection{Gate-semantic transformation planner}
+\label{sec:design-transform}
 
 Quantum-specific reordering places frequently mixing qubits inside blocks,
 commutes gates only by exact dependency proof, tracks SWAPs as wire maps, and
@@ -67,6 +63,15 @@ inverse maps are charged.  A complete tracked basis rotation can be exact
 when later gates and outputs are conjugated; truncation requires an
 approximate contract.  Each transform competes with original order after
 planning, conversion, materialization, and restoration.
+
+Figure~\ref{fig:reordering} expands panel B.  The implemented planner may
+change the wire map or select an exactly dependency-equivalent schedule.
+Physical-slot reordering and basis rotation/truncation are explicitly future
+schemes: neither may contribute to an implemented speedup claim.  All four
+branches enter the same charged comparison, which includes restoring the
+user-visible circuit order and state coordinates.
+
+\input{figures/reordering}
 
 \subsubsection{Block-monomial certificate}
 
@@ -125,6 +130,15 @@ preserve an output anchor through compaction; the ablation instead performs a
 separate full-payload materialization.
 
 \subsection{Sparse execution portfolio}
+\label{sec:design-execution}
+
+Figure~\ref{fig:overview} expands panel C.  The exact lane first attempts a
+proved metadata path; a missing certificate widens to complete candidate
+orbits rather than speculating from the current block.  Sorting, exact-zero
+witnessing, compaction, inverse validation, and publication form one
+transactional dataflow.
+
+\input{figures/architecture}
 
 \subsubsection{Exact orbit execution}
 
@@ -162,6 +176,7 @@ codec, and conversion; codecs can save bytes without arithmetic, requiring
 both iso-fidelity and iso-memory frontiers.
 
 \subsection{Density- and accuracy-aware controller}
+\label{sec:design-controller}
 
 The controller consumes block/intra-block density, gate algebra and
 locality, certificate coverage, candidate expansion, frame depth, recent
@@ -169,6 +184,15 @@ compaction/conversion cost, remaining budget, and calibration.  It chooses
 metadata-only exact, compact exact orbit, one approximate mechanism, or dense.
 Prediction may prefetch or rank; only certificates omit exact work and only
 measured removed mass debits budget.
+
+\input{figures/accuracy-controller}
+
+Figure~\ref{fig:accuracy-controller} expands panel D.  An exact rational
+target and directed mass interval determine the proof/receipt-authorized
+set.  Density, locality, and calibration then rank that set by charged cost;
+they never enlarge it.  Publication commits state and receipt atomically,
+while stale generations, nonfinite mass, exhausted budget, or publication
+failure veto approximation and retain the exact candidate.
 
 \input{tables/density-strategy}
 
@@ -214,5 +238,5 @@ implemented.  Amplitude/subtile GPU top-$k$, basis truncation, coding,
 collision-verified payload sharing, and calibrated/learned joint selection
 are not.  Planner-on is implemented,
 but \code{active\_id\_orbit\_planner=false} is the CLI default: historical
-qualified records are planner-off, while the planner-on smoke lacks production
-replication.
+and current C8 qualified records are planner-off, while the planner-on smoke
+lacks production replication.

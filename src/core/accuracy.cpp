@@ -9,15 +9,62 @@
 namespace sparseq {
 namespace {
 
-[[nodiscard]] double RoundUpFromLongDouble(long double value) {
-  if (!std::isfinite(value) || value < 0.0L) {
+constexpr std::uint64_t kTargetDenominator = 10000U;
+constexpr double kF9999TraceDistanceBudget = 0x1.47ae147ae147ap-7;
+constexpr double kF99TraceDistanceBudget = 0x1.9999999999999p-4;
+constexpr double kF95TraceDistanceBudget = 0x1.c9f25c5bfedd9p-3;
+constexpr double kF90TraceDistanceBudget = 0x1.43d136248490ep-2;
+
+static_assert(std::numeric_limits<double>::is_iec559,
+              "trace-v2 requires IEEE-754 binary64 arithmetic");
+
+// Each helper moves one representable value in the conservative direction.
+// This remains outward even when the ambient IEEE-754 rounding mode is not
+// round-to-nearest: the exact result lies between the two adjacent values.
+[[nodiscard]] double DivideUp(double numerator, double denominator) {
+  const double nearest = numerator / denominator;
+  if (!std::isfinite(nearest) || nearest < 0.0) {
     throw std::invalid_argument("accuracy bound must be finite and nonnegative");
   }
-  double rounded = static_cast<double>(value);
-  if (static_cast<long double>(rounded) < value) {
-    rounded = std::nextafter(rounded, std::numeric_limits<double>::infinity());
+  return std::nextafter(nearest, std::numeric_limits<double>::infinity());
+}
+
+[[nodiscard]] double SqrtUp(double value) {
+  const double nearest = std::sqrt(value);
+  if (!std::isfinite(nearest) || nearest < 0.0) {
+    throw std::invalid_argument("accuracy bound must be finite and nonnegative");
   }
-  return rounded;
+  if (nearest == 0.0) {
+    return 0.0;
+  }
+  return std::nextafter(nearest, std::numeric_limits<double>::infinity());
+}
+
+[[nodiscard]] double OneMinusDown(double value_upper) noexcept {
+  if (value_upper >= 1.0) {
+    return 0.0;
+  }
+  const double nearest = 1.0 - value_upper;
+  return nearest == 0.0 ? 0.0 : std::nextafter(nearest, 0.0);
+}
+
+[[nodiscard]] double SqrtDown(double value_lower) noexcept {
+  const double nearest = std::sqrt(value_lower);
+  return nearest == 0.0 ? 0.0 : std::nextafter(nearest, 0.0);
+}
+
+[[nodiscard]] double AddUp(double left_upper, double right_upper) {
+  if (left_upper == 0.0) {
+    return right_upper;
+  }
+  if (right_upper == 0.0) {
+    return left_upper;
+  }
+  const double nearest = left_upper + right_upper;
+  if (!std::isfinite(nearest) || nearest < 0.0) {
+    throw std::overflow_error("cumulative accuracy bound overflow");
+  }
+  return std::nextafter(nearest, std::numeric_limits<double>::infinity());
 }
 
 [[nodiscard]] bool SameReceipt(const ApproximationReceipt& left,
@@ -30,9 +77,10 @@ namespace {
          left.post_semantic_generation == right.post_semantic_generation &&
          left.contract_id == right.contract_id &&
          left.method == right.method &&
-         left.debit.candidate_pre_norm2 ==
-             right.debit.candidate_pre_norm2 &&
-         left.debit.removed_norm2 == right.debit.removed_norm2 &&
+         left.debit.candidate_pre_norm2_lower ==
+             right.debit.candidate_pre_norm2_lower &&
+         left.debit.removed_norm2_upper ==
+             right.debit.removed_norm2_upper &&
          left.debit.removed_mass_fraction_upper ==
              right.debit.removed_mass_fraction_upper &&
          left.debit.local_overlap_abs_lower ==
@@ -46,8 +94,9 @@ namespace {
          left.policy_digest == right.policy_digest;
 }
 
-[[nodiscard]] double BudgetFor(double target_fidelity_squared) {
-  return std::sqrt(1.0 - target_fidelity_squared);
+[[nodiscard]] constexpr double TargetAsDouble(std::uint64_t numerator) {
+  return static_cast<double>(numerator) /
+         static_cast<double>(kTargetDenominator);
 }
 
 }  // namespace
@@ -55,15 +104,35 @@ namespace {
 AccuracyContract MakeAccuracyContract(AccuracyContractId id) {
   switch (id) {
     case AccuracyContractId::kExact:
-      return {id, 1.0, 0.0, false};
+      return {id, 1.0, kTargetDenominator, kTargetDenominator, 0.0, false};
     case AccuracyContractId::kF9999:
-      return {id, 0.9999, BudgetFor(0.9999), true};
+      return {id,
+              TargetAsDouble(9999U),
+              9999U,
+              kTargetDenominator,
+              kF9999TraceDistanceBudget,
+              true};
     case AccuracyContractId::kF99:
-      return {id, 0.99, BudgetFor(0.99), true};
+      return {id,
+              TargetAsDouble(9900U),
+              9900U,
+              kTargetDenominator,
+              kF99TraceDistanceBudget,
+              true};
     case AccuracyContractId::kF95:
-      return {id, 0.95, BudgetFor(0.95), true};
+      return {id,
+              TargetAsDouble(9500U),
+              9500U,
+              kTargetDenominator,
+              kF95TraceDistanceBudget,
+              true};
     case AccuracyContractId::kF90:
-      return {id, 0.90, BudgetFor(0.90), true};
+      return {id,
+              TargetAsDouble(9000U),
+              9000U,
+              kTargetDenominator,
+              kF90TraceDistanceBudget,
+              true};
   }
   throw std::invalid_argument("unknown accuracy contract");
 }
@@ -120,34 +189,32 @@ const char* ToString(ApproximationMethod method) noexcept {
   return "unknown";
 }
 
-ProjectionDebit ComputeProjectionDebit(double candidate_pre_norm2,
-                                       double removed_norm2) {
-  if (!std::isfinite(candidate_pre_norm2) || candidate_pre_norm2 <= 0.0) {
+ProjectionDebit ComputeProjectionDebit(double candidate_pre_norm2_lower,
+                                       double removed_norm2_upper) {
+  if (!std::isfinite(candidate_pre_norm2_lower) ||
+      candidate_pre_norm2_lower <= 0.0) {
     throw std::invalid_argument(
-        "candidate pre-projection norm must be finite and positive");
+        "candidate pre-projection norm lower bound must be finite and "
+        "positive");
   }
-  if (!std::isfinite(removed_norm2) || removed_norm2 <= 0.0 ||
-      removed_norm2 >= candidate_pre_norm2) {
+  if (!std::isfinite(removed_norm2_upper) || removed_norm2_upper <= 0.0 ||
+      removed_norm2_upper >= candidate_pre_norm2_lower) {
     throw std::invalid_argument(
-        "removed norm must be finite, positive, and smaller than pre-norm");
+        "removed norm upper bound must be finite, positive, and smaller than "
+        "the pre-norm lower bound");
   }
 
-  const long double fraction =
-      static_cast<long double>(removed_norm2) /
-      static_cast<long double>(candidate_pre_norm2);
-  const double fraction_upper = RoundUpFromLongDouble(fraction);
-  const double debit_upper =
-      RoundUpFromLongDouble(std::sqrt(static_cast<long double>(fraction_upper)));
-
-  const long double fidelity_lower =
-      std::max(0.0L, 1.0L - static_cast<long double>(fraction_upper));
-  const long double overlap_lower = std::sqrt(fidelity_lower);
+  const double fraction_upper =
+      DivideUp(removed_norm2_upper, candidate_pre_norm2_lower);
+  const double debit_upper = SqrtUp(fraction_upper);
+  const double fidelity_lower = OneMinusDown(fraction_upper);
+  const double overlap_lower = SqrtDown(fidelity_lower);
   return {
-      candidate_pre_norm2,
-      removed_norm2,
+      candidate_pre_norm2_lower,
+      removed_norm2_upper,
       fraction_upper,
-      static_cast<double>(overlap_lower),
-      static_cast<double>(fidelity_lower),
+      overlap_lower,
+      fidelity_lower,
       debit_upper,
   };
 }
@@ -157,6 +224,10 @@ AccuracyLedger::AccuracyLedger(AccuracyContract contract)
   const AccuracyContract canonical = MakeAccuracyContract(contract_.id);
   if (contract_.target_fidelity_squared !=
           canonical.target_fidelity_squared ||
+      contract_.target_fidelity_squared_numerator !=
+          canonical.target_fidelity_squared_numerator ||
+      contract_.target_fidelity_squared_denominator !=
+          canonical.target_fidelity_squared_denominator ||
       contract_.trace_distance_budget != canonical.trace_distance_budget ||
       contract_.deliberate_deletion_allowed !=
           canonical.deliberate_deletion_allowed) {
@@ -208,18 +279,15 @@ ProjectionAdmission AccuracyLedger::PrepareProjection(
   }
 
   const ProjectionDebit debit = ComputeProjectionDebit(
-      proposal.candidate_pre_norm2, proposal.removed_norm2);
-  const long double cumulative_after =
-      static_cast<long double>(cumulative_debit_) +
-      static_cast<long double>(debit.trace_distance_debit_upper);
+      proposal.candidate_pre_norm2_lower, proposal.removed_norm2_upper);
   const double cumulative_after_upper =
-      RoundUpFromLongDouble(cumulative_after);
+      AddUp(cumulative_debit_, debit.trace_distance_debit_upper);
   if (cumulative_after_upper > contract_.trace_distance_budget) {
     return {AdmissionDecision::kExactFallback, std::nullopt};
   }
 
   ApproximationReceipt receipt{
-      1U,
+      kAccuracyReceiptSchemaVersion,
       proposal.receipt_id,
       proposal.gate_index,
       proposal.operation_index,

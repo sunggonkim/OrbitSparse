@@ -3,7 +3,8 @@
 
 Timed invocations never export or compare the state vector.  Once every timed
 thermal block is complete, a distinct, untimed invocation replays each
-workload/seed/variant cell and compares the full final state with dense CUDA.
+workload/seed/variant cell, compares every gate with CPU dense, and audits the
+final state, computational-basis distribution, and observables.
 Checkpoints and the final raw-file inventory are replaced atomically so an
 interrupted campaign can resume without silently changing its schedule.
 """
@@ -26,6 +27,7 @@ import sys
 import tempfile
 import time
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -51,10 +53,20 @@ POLICY_DIGEST_RE = re.compile(
 )
 CONFIG_SCHEMA_VERSION = 2
 ARTIFACT_SCHEMA_VERSION = 3
-CAMPAIGN_POLICY_HISTORY = (
-    "jetson-fidelity-frontier-execution-policy-v3-hardened"
+ACCURACY_RECEIPT_SCHEMA_VERSION = 2
+ACCURACY_COMPOSITION_RULE = "pure_state_trace_distance_sum_v2"
+ACCURACY_ROUNDING_POLICY = (
+    "rational_target_budget_down_projection_interval_outward_v2"
 )
-HARDENED_EVIDENCE_CONTRACT = "jetson-c9-hardened-evidence-v1"
+CAMPAIGN_POLICY_HISTORY = (
+    "jetson-fidelity-frontier-execution-policy-v5-trace-v2-per-gate-cpu"
+)
+HARDENED_EVIDENCE_CONTRACT = "jetson-c9-hardened-evidence-v2"
+CORRECTNESS_VERIFICATION_MODE = (
+    "per_gate_cpu_dense_and_final_state_differential"
+)
+CORRECTNESS_MAX_QUBITS = 24
+FIDELITY_COMPARISON_SLACK = 1.0e-12
 HARDENED_WORKLOAD_SUITES = frozenset(
     {"c9_q22_heavy_tail", "c9_natural_frontier"}
 )
@@ -77,6 +89,13 @@ VARIANT_CONTRACT = {
     "f99_sparse": ("block_sparse_budgeted_cuda", "f99", 0.99),
     "f95_sparse": ("block_sparse_budgeted_cuda", "f95", 0.95),
     "f90_sparse": ("block_sparse_budgeted_cuda", "f90", 0.90),
+}
+ACCURACY_CONTRACT_AUTHORITY = {
+    "exact": (10_000, 10_000, 0.0),
+    "f9999": (9_999, 10_000, float.fromhex("0x1.47ae147ae147ap-7")),
+    "f99": (9_900, 10_000, float.fromhex("0x1.9999999999999p-4")),
+    "f95": (9_500, 10_000, float.fromhex("0x1.c9f25c5bfedd9p-3")),
+    "f90": (9_000, 10_000, float.fromhex("0x1.43d136248490ep-2")),
 }
 EXACT_EXECUTION_FLAGS = (
     (
@@ -157,7 +176,7 @@ CHECKPOINT_CHAIN_ALGORITHM = "sha256-length-prefixed-chain-v1"
 CHECKPOINT_CHAIN_GENESIS = hashlib.sha256(
     b"sparseq-fidelity-checkpoint-chain-v1"
 ).hexdigest()
-CHECKPOINT_PROJECTION_VERSION = 1
+CHECKPOINT_PROJECTION_VERSION = 2
 CHECKPOINT_JOIN_FIELDS = (
     "circuit_semantic_digest",
     "seed",
@@ -166,6 +185,11 @@ CHECKPOINT_JOIN_FIELDS = (
     "precision",
     "backend",
     "accuracy_contract_id",
+    "accuracy_receipt_schema_version",
+    "accuracy_composition_rule",
+    "accuracy_contract_target_squared_fidelity_numerator",
+    "accuracy_contract_target_squared_fidelity_denominator",
+    "accuracy_contract_rounding_policy",
     "approximation_policy_digest",
     "approximation_policy_digest_algorithm",
     "approximation_policy_config",
@@ -986,6 +1010,15 @@ def load_config(path: Path) -> dict[str, Any]:
         config.get("numerical_contract") in {"strict", "accumulated-v1"},
         "invalid numerical contract",
     )
+    require(
+        config.get("accuracy_receipt_schema_version")
+        == ACCURACY_RECEIPT_SCHEMA_VERSION
+        and config.get("accuracy_composition_rule")
+        == ACCURACY_COMPOSITION_RULE
+        and config.get("accuracy_contract_rounding_policy")
+        == ACCURACY_ROUNDING_POLICY,
+        "frontier requires the trace-v2 rational accuracy contract",
+    )
     block_bits = integer(
         config.get("block_bits"), "block_bits", maximum=62
     )
@@ -1096,9 +1129,12 @@ def load_config(path: Path) -> dict[str, Any]:
     replay = config.get("correctness_replay")
     require(
         isinstance(replay, dict)
-        and replay.get("verification_backend")
-        in {"dense_cuda", "dense_cuquantum"}
-        and replay.get("verify_each_gate") is False
+        and replay.get("verification_backend") == "cpu_reference"
+        and replay.get("verification_mode")
+        == CORRECTNESS_VERIFICATION_MODE
+        and replay.get("verify_each_gate") is True
+        and replay.get("verify_final_state") is True
+        and replay.get("maximum_qubits") == CORRECTNESS_MAX_QUBITS
         and replay.get("final_state_evidence") is True
         and replay.get("frequency")
         == "once_per_workload_seed_variant_after_all_timed_tasks",
@@ -1154,6 +1190,11 @@ def load_config(path: Path) -> dict[str, Any]:
         regimes.add(regime)
         qubits = integer(
             workload.get("qubits"), f"{identifier}: qubits", minimum=1, maximum=62
+        )
+        require(
+            qubits <= CORRECTNESS_MAX_QUBITS,
+            f"{identifier}: per-gate CPU replay is limited to "
+            f"{CORRECTNESS_MAX_QUBITS} qubits",
         )
         require(block_bits <= qubits, f"{identifier}: block_bits exceeds qubits")
         for key in ("depth", "active_qubits", "epochs"):
@@ -1302,6 +1343,8 @@ def load_config(path: Path) -> dict[str, Any]:
         "same_circuit_digest_seed_and_block_geometry_across_variants",
         "timed_runs_disable_state_export_and_correctness",
         "correctness_replay_is_timer_external",
+        "correctness_replay_verifies_every_gate_against_cpu_dense",
+        "correctness_replay_reports_final_distribution_and_observables",
         "preserve_all_negative_and_dominated_results",
     ):
         require(policy.get(key) is True, f"{key} must be true")
@@ -1341,8 +1384,10 @@ def load_config(path: Path) -> dict[str, Any]:
             "C9 mass-epoch ROI policy must be exactly 256",
         )
         require(
-            replay.get("verification_backend") == "dense_cuquantum",
-            "C9 correctness must use cuStateVec when supported",
+            replay.get("verification_backend") == "cpu_reference"
+            and replay.get("verification_mode")
+            == CORRECTNESS_VERIFICATION_MODE,
+            "C9 correctness must use per-gate CPU dense replay",
         )
     return config
 
@@ -1390,6 +1435,12 @@ def effective_workloads(
             int(by_id[identifier]["active_qubits"])
             <= int(by_id[identifier]["qubits"]),
             f"smoke workload {identifier}: active_qubits exceeds qubits",
+        )
+        require(
+            int(by_id[identifier]["qubits"])
+            <= CORRECTNESS_MAX_QUBITS,
+            f"smoke workload {identifier}: per-gate CPU replay exceeds "
+            f"{CORRECTNESS_MAX_QUBITS} qubits",
         )
     return workloads
 
@@ -1534,16 +1585,24 @@ def build_correctness_schedule(
     for instance_seed in axes["instance_seeds"]:
         for workload in config["workloads"]:
             for variant in config["variants"]:
-                identity = {
+                accuracy_identity = {
                     "workload": workload["id"],
                     "instance_seed": instance_seed,
                     "variant": variant["id"],
                     "block_bits": config["block_bits"],
                 }
+                identity = {
+                    **accuracy_identity,
+                    "verification_mode": config[
+                        "correctness_replay"
+                    ]["verification_mode"],
+                }
                 tasks.append(
                     {
                         **identity,
-                        "accuracy_cell_id": short_digest(identity),
+                        "accuracy_cell_id": short_digest(
+                            accuracy_identity
+                        ),
                         "effective_seed": effective_seed(
                             str(workload["id"]), int(instance_seed)
                         ),
@@ -1674,7 +1733,7 @@ def command_for(
     else:
         command.extend(
             [
-                "--no-verify-each-gate",
+                "--verify-each-gate",
                 "--verify-final-state",
                 "--verification-backend",
                 str(config["correctness_replay"]["verification_backend"]),
@@ -1816,6 +1875,56 @@ def _validate_trace(
     }
 
 
+def _validate_accuracy_authority(
+    record: dict[str, Any],
+    variant: dict[str, Any],
+    *,
+    context: str,
+) -> tuple[float, float]:
+    contract_id = str(variant["accuracy_contract"])
+    numerator, denominator, budget_lower = (
+        ACCURACY_CONTRACT_AUTHORITY[contract_id]
+    )
+    target = numerator / denominator
+    record_numerator = integer(
+        record.get(
+            "accuracy_contract_target_squared_fidelity_numerator"
+        ),
+        f"{context}: target squared-fidelity numerator",
+        minimum=1,
+    )
+    record_denominator = integer(
+        record.get(
+            "accuracy_contract_target_squared_fidelity_denominator"
+        ),
+        f"{context}: target squared-fidelity denominator",
+        minimum=1,
+    )
+    display_target = finite_number(
+        record.get("accuracy_contract_target_squared_fidelity"),
+        f"{context}: target squared fidelity",
+    )
+    record_budget = finite_number(
+        record.get("accuracy_contract_trace_distance_budget"),
+        f"{context}: trace-distance budget",
+    )
+    require(
+        record.get("accuracy_contract_id") == contract_id
+        and record.get("accuracy_receipt_schema_version")
+        == ACCURACY_RECEIPT_SCHEMA_VERSION
+        and record.get("accuracy_composition_rule")
+        == ACCURACY_COMPOSITION_RULE
+        and record.get("accuracy_contract_rounding_policy")
+        == ACCURACY_ROUNDING_POLICY
+        and (record_numerator, record_denominator)
+        == (numerator, denominator)
+        and display_target == target
+        and record_budget == budget_lower,
+        f"{context}: trace-v2 accuracy authority differs",
+    )
+    return target, budget_lower
+
+
 def _validate_ledger(
     record: dict[str, Any],
     config: dict[str, Any],
@@ -1844,6 +1953,24 @@ def _validate_ledger(
     policy_config = record.get("approximation_policy_config")
     require(
         isinstance(policy_config, dict)
+        and policy_config.get("accuracy_receipt_schema_version")
+        == ACCURACY_RECEIPT_SCHEMA_VERSION
+        and policy_config.get("accuracy_composition_rule")
+        == ACCURACY_COMPOSITION_RULE
+        and policy_config.get("accuracy_contract_rounding_policy")
+        == ACCURACY_ROUNDING_POLICY
+        and policy_config.get(
+            "accuracy_contract_target_squared_fidelity_numerator"
+        )
+        == ACCURACY_CONTRACT_AUTHORITY[
+            str(variant["accuracy_contract"])
+        ][0]
+        and policy_config.get(
+            "accuracy_contract_target_squared_fidelity_denominator"
+        )
+        == ACCURACY_CONTRACT_AUTHORITY[
+            str(variant["accuracy_contract"])
+        ][1]
         and policy_config.get(
             BUDGETED_SIGNED_MONOMIAL_FLAG[0]
         )
@@ -1896,19 +2023,11 @@ def _validate_ledger(
     current_scope = (
         "cuda_backend_contract_trigger_retained_mass_precision_"
         "geometry_signed_monomial_support_only_projection_mode_"
-        "ordered_epoch_plan_roi_threshold"
-    )
-    legacy_scope = (
-        "cuda_backend_contract_interval_retained_mass_precision_"
-        "geometry_signed_monomial_fast_path_support_only_fast_path"
+        "ordered_epoch_plan_roi_threshold_trace_v2_rational_budget_"
+        "outward_rounding"
     )
     require(
-        scope == current_scope
-        or (
-            config["budgeted_projection_mode"]
-            == "legacy_fixed_retain"
-            and scope == legacy_scope
-        ),
+        scope == current_scope,
         f"{context}: CUDA policy digest scope differs",
     )
     debit = finite_number(
@@ -1920,7 +2039,7 @@ def _validate_ledger(
         f"{context}: trace-distance budget",
     )
     require(
-        debit <= budget + 1.0e-12,
+        debit <= budget,
         f"{context}: cumulative ledger debit exceeds contract",
     )
     receipts = record.get("approximation_receipts")
@@ -1932,14 +2051,51 @@ def _validate_ledger(
         isinstance(receipts, list) and len(receipts) == count,
         f"{context}: receipt count differs",
     )
+    gates_applied = integer(
+        record.get("gates_applied"),
+        f"{context}: gates applied",
+        minimum=1,
+    )
     previous = 0.0
+    previous_gate_index = -1
+    previous_operation_index = -1
+    previous_semantic_generation = -1
     for index, receipt in enumerate(receipts):
         require(isinstance(receipt, dict), f"{context}: receipt is invalid")
+        gate_index = integer(
+            receipt.get("gate_index"),
+            f"{context}: receipt gate index",
+            maximum=gates_applied - 1,
+        )
+        operation_index = integer(
+            receipt.get("operation_index"),
+            f"{context}: receipt operation index",
+            maximum=gates_applied - 1,
+        )
+        pre_semantic_generation = integer(
+            receipt.get("pre_semantic_generation"),
+            f"{context}: receipt pre-semantic generation",
+            maximum=gates_applied - 1,
+        )
+        post_semantic_generation = integer(
+            receipt.get("post_semantic_generation"),
+            f"{context}: receipt post-semantic generation",
+            minimum=1,
+            maximum=gates_applied,
+        )
         require(
-            receipt.get("receipt_id") == index + 1
+            receipt.get("schema_version")
+            == ACCURACY_RECEIPT_SCHEMA_VERSION
+            and receipt.get("receipt_id") == index + 1
             and receipt.get("contract_id") == variant["accuracy_contract"]
+            and receipt.get("method") == "block_retained_mass"
+            and gate_index > previous_gate_index
+            and operation_index > previous_operation_index
+            and pre_semantic_generation > previous_semantic_generation
+            and post_semantic_generation
+            == pre_semantic_generation + 1
             and receipt.get("policy_digest") == digest,
-            f"{context}: receipt identity differs",
+            f"{context}: trace-v2 receipt identity differs",
         )
         require(
             receipt.get("policy_digest_algorithm")
@@ -1954,16 +2110,78 @@ def _validate_ledger(
             receipt.get("cumulative_debit_after"),
             f"{context}: receipt debit after",
         )
+        candidate_lower = finite_number(
+            receipt.get("candidate_pre_norm2_lower"),
+            f"{context}: candidate norm lower",
+        )
+        removed_upper = finite_number(
+            receipt.get("removed_norm2_upper"),
+            f"{context}: removed norm upper",
+        )
+        removed_fraction_upper = finite_number(
+            receipt.get("removed_mass_fraction_upper"),
+            f"{context}: removed mass fraction upper",
+        )
+        overlap_lower = finite_number(
+            receipt.get("local_overlap_abs_lower"),
+            f"{context}: local overlap lower",
+        )
+        fidelity_lower = finite_number(
+            receipt.get("local_fidelity_squared_lower"),
+            f"{context}: local squared fidelity lower",
+        )
+        debit_upper = finite_number(
+            receipt.get("trace_distance_debit_upper"),
+            f"{context}: trace-distance debit upper",
+        )
         require(
-            math.isclose(before, previous, rel_tol=1.0e-12, abs_tol=1.0e-15)
-            and before <= after <= debit + 1.0e-12,
+            candidate_lower > 0.0
+            and 0.0 < removed_upper < candidate_lower
+            and 0.0 < removed_fraction_upper < 1.0
+            and 0.0 < overlap_lower <= 1.0
+            and 0.0 < fidelity_lower <= 1.0
+            and debit_upper > 0.0,
+            f"{context}: receipt directed interval is invalid",
+        )
+        # Interpret each serialized binary64 endpoint as its exact rational
+        # value. These inequalities prove the advertised interval directions
+        # without assuming that Python reproduces CUDA/C++ directed rounding
+        # or its exact one-ULP choices.
+        candidate_rational = Fraction.from_float(candidate_lower)
+        removed_rational = Fraction.from_float(removed_upper)
+        fraction_rational = Fraction.from_float(removed_fraction_upper)
+        overlap_rational = Fraction.from_float(overlap_lower)
+        fidelity_rational = Fraction.from_float(fidelity_lower)
+        debit_rational = Fraction.from_float(debit_upper)
+        require(
+            fraction_rational
+            >= removed_rational / candidate_rational
+            and debit_rational * debit_rational >= fraction_rational
+            and fidelity_rational <= 1 - fraction_rational
+            and overlap_rational * overlap_rational
+            <= fidelity_rational,
+            f"{context}: receipt directed bounds are not conservative",
+        )
+        require(
+            before == previous
+            and before <= after <= debit
+            and Fraction.from_float(after)
+            >= Fraction.from_float(before) + debit_rational,
             f"{context}: receipt debit chain is invalid",
         )
         previous = after
+        previous_gate_index = gate_index
+        previous_operation_index = operation_index
+        previous_semantic_generation = pre_semantic_generation
     if receipts:
         require(
-            math.isclose(previous, debit, rel_tol=1.0e-12, abs_tol=1.0e-15),
+            previous == debit,
             f"{context}: final receipt does not bind cumulative debit",
+        )
+    else:
+        require(
+            debit == 0.0,
+            f"{context}: empty receipt ledger has nonzero cumulative debit",
         )
     if variant["accuracy_contract"] == "exact":
         require(
@@ -2082,19 +2300,8 @@ def validate_execution_record(
         f"{context}: circuit semantic digest is invalid",
     )
     expected_contract = variant["accuracy_contract"]
-    expected_target = float(variant["target_squared_fidelity"])
-    require(
-        record.get("accuracy_contract_id") == expected_contract
-        and math.isclose(
-            finite_number(
-                record.get("accuracy_contract_target_squared_fidelity"),
-                f"{context}: target squared fidelity",
-            ),
-            expected_target,
-            rel_tol=0.0,
-            abs_tol=1.0e-15,
-        ),
-        f"{context}: accuracy contract differs",
+    expected_target, _budget_lower = _validate_accuracy_authority(
+        record, variant, context=context
     )
     logical_blocks = 1 << (
         int(workload["qubits"]) - int(config["block_bits"])
@@ -2141,7 +2348,15 @@ def validate_execution_record(
     )
     if not verified:
         require(
-            record.get("achieved_final_fidelity_squared") is None
+            record.get("verification_mode") == "none"
+            and record.get("verified_each_gate") is False
+            and record.get("verified_gate_count") == 0
+            and record.get("verified_final_state") is False
+            and record.get("accuracy_validated") is False
+            and record.get("final_state_observables_validated") is False
+            and record.get("final_state_observable_comparison_scope")
+            == "not_computed"
+            and record.get("achieved_final_fidelity_squared") is None
             and record.get("relative_l2") is None
             and record.get("final_state_digest") is None,
             f"{context}: timed execution exported correctness evidence",
@@ -2151,12 +2366,36 @@ def validate_execution_record(
     require(
         record.get("verification_backend")
         == config["correctness_replay"]["verification_backend"]
+        and record.get("verification_mode")
+        == config["correctness_replay"]["verification_mode"]
+        and record.get("accuracy_scope")
+        == "per_gate_cpu_dense_differential"
+        and record.get("verified_each_gate") is True
+        and record.get("verified_gate_count")
+        == record.get("gates_applied")
+        and integer(
+            record.get("verified_gate_count"),
+            f"{context}: verified gate count",
+            minimum=1,
+        )
+        == record.get("gates_applied")
         and record.get("accuracy_validated") is True
         and record.get("verified_final_state") is True
+        and record.get("final_state_verification_requested") is True
         and record.get("final_state_finite") is True
         and record.get("fidelity_definition")
         == "normalized_squared_state_overlap",
-        f"{context}: full-state differential evidence is incomplete",
+        f"{context}: per-gate CPU/full-state differential evidence "
+        "is incomplete",
+    )
+    require(
+        record.get("final_state_observables_validated") is True
+        and record.get("final_state_observable_comparison_scope")
+        == "post_timer_normalized_computational_basis_probabilities"
+        and "distribution, and observable metrics are performed after"
+        in str(record.get("timing_scope")),
+        f"{context}: timer-external distribution/observable evidence "
+        "is incomplete",
     )
     for field in (
         "final_state_digest",
@@ -2172,6 +2411,10 @@ def validate_execution_record(
         record.get("achieved_final_fidelity_squared"),
         f"{context}: achieved squared fidelity",
     )
+    minimum_per_gate_fidelity = finite_number(
+        record.get("fidelity"),
+        f"{context}: minimum per-gate squared fidelity",
+    )
     relative_l2 = finite_number(
         record.get("relative_l2"), f"{context}: relative L2"
     )
@@ -2182,18 +2425,76 @@ def validate_execution_record(
         record.get("norm_drift_tolerance"),
         f"{context}: norm tolerance",
     )
+    probability_tv = finite_number(
+        record.get(
+            "computational_basis_probability_total_variation_distance"
+        ),
+        f"{context}: computational-basis probability TV",
+    )
+    max_z_error = finite_number(
+        record.get("max_single_qubit_z_expectation_error"),
+        f"{context}: maximum single-qubit Z expectation error",
+    )
+    hamming_weight_error = finite_number(
+        record.get("hamming_weight_expectation_error"),
+        f"{context}: Hamming-weight expectation error",
+    )
     require(
-        achieved <= 1.0 + 1.0e-12
-        and achieved + 1.0e-12 >= expected_target,
+        achieved <= 1.0 + FIDELITY_COMPARISON_SLACK
+        and achieved + FIDELITY_COMPARISON_SLACK >= expected_target
+        and minimum_per_gate_fidelity
+        <= achieved + FIDELITY_COMPARISON_SLACK
+        and minimum_per_gate_fidelity
+        + FIDELITY_COMPARISON_SLACK
+        >= expected_target,
         f"{context}: achieved squared fidelity violates contract",
     )
     require(
         norm_drift <= norm_tolerance,
         f"{context}: norm drift violates tolerance",
     )
+    # These values come from separate long-double accumulation paths. Keep a
+    # small explicit fp64 consistency envelope, capped by the registered
+    # numerical tolerance so physical approximation error cannot become slack.
+    observable_consistency_slack = max(
+        FIDELITY_COMPARISON_SLACK,
+        10.0 * min(relative_l2, norm_tolerance),
+    )
+    trace_distance_from_fidelity = math.sqrt(
+        max(0.0, 1.0 - min(1.0, achieved))
+    )
+    require(
+        probability_tv <= 1.0 + observable_consistency_slack
+        and probability_tv
+        <= trace_distance_from_fidelity + observable_consistency_slack
+        and max_z_error
+        <= 2.0 + (2.0 * observable_consistency_slack)
+        and hamming_weight_error
+        <= float(workload["qubits"])
+        + (
+            float(workload["qubits"])
+            * observable_consistency_slack
+        )
+        and max_z_error
+        <= (2.0 * probability_tv)
+        + (2.0 * observable_consistency_slack)
+        and hamming_weight_error
+        <= (float(workload["qubits"]) * probability_tv)
+        + (
+            float(workload["qubits"])
+            * observable_consistency_slack
+        ),
+        f"{context}: distribution/observable metric bounds are invalid",
+    )
     if expected_contract == "exact":
+        observable_tolerance = max(1.0e-12, 10.0 * relative_l2)
         require(
-            achieved >= 1.0 - 1.0e-11 and relative_l2 <= 1.0e-12,
+            achieved >= 1.0 - 1.0e-11
+            and relative_l2 <= 1.0e-12
+            and probability_tv <= observable_tolerance
+            and max_z_error <= 2.0 * observable_tolerance
+            and hamming_weight_error
+            <= float(workload["qubits"]) * observable_tolerance,
             f"{context}: exact replay is not exact within fp64 tolerance",
         )
     metrics.update(
@@ -2201,6 +2502,11 @@ def validate_execution_record(
             "achieved_squared_fidelity": min(1.0, achieved),
             "relative_l2": relative_l2,
             "norm_drift": norm_drift,
+            "computational_basis_probability_total_variation_distance":
+                probability_tv,
+            "max_single_qubit_z_expectation_error": max_z_error,
+            "hamming_weight_expectation_error": hamming_weight_error,
+            "verification_mode": record["verification_mode"],
             "final_state_semantic_digest": record[
                 "final_state_semantic_digest"
             ],
@@ -2223,6 +2529,11 @@ def validate_timed_correctness_join(
         "precision",
         "backend",
         "accuracy_contract_id",
+        "accuracy_receipt_schema_version",
+        "accuracy_composition_rule",
+        "accuracy_contract_target_squared_fidelity_numerator",
+        "accuracy_contract_target_squared_fidelity_denominator",
+        "accuracy_contract_rounding_policy",
         "approximation_policy_digest",
         "approximation_policy_digest_algorithm",
         "approximation_policy_config",
@@ -2244,6 +2555,19 @@ def validate_timed_correctness_join(
         and isinstance(correctness_execution_digest, str)
         and timed_execution_digest != correctness_execution_digest,
         f"{context}: trace-on replay did not change execution policy digest",
+    )
+    require(
+        timed.get("verification_mode") == "none"
+        and correctness.get("verification_mode")
+        == CORRECTNESS_VERIFICATION_MODE
+        and timed.get("verified_each_gate") is False
+        and timed.get("verified_gate_count") == 0
+        and timed.get("verified_final_state") is False
+        and correctness.get("verified_each_gate") is True
+        and type(correctness.get("verified_gate_count")) is int
+        and correctness["verified_gate_count"] > 0
+        and correctness.get("verified_final_state") is True,
+        f"{context}: timed/replay verification-mode boundary differs",
     )
 
 
@@ -2518,6 +2842,23 @@ def compact_checkpoint_item(item: dict[str, Any]) -> dict[str, Any]:
         "execution_policy_digest_scope": record.get(
             "execution_policy_digest_scope"
         ),
+        "verification_mode": record.get("verification_mode"),
+        "verified_each_gate": record.get("verified_each_gate"),
+        "verified_gate_count": record.get("verified_gate_count"),
+        "verified_final_state": record.get("verified_final_state"),
+        "final_state_observables_validated": record.get(
+            "final_state_observables_validated"
+        ),
+        "computational_basis_probability_total_variation_distance":
+            record.get(
+                "computational_basis_probability_total_variation_distance"
+            ),
+        "max_single_qubit_z_expectation_error": record.get(
+            "max_single_qubit_z_expectation_error"
+        ),
+        "hamming_weight_expectation_error": record.get(
+            "hamming_weight_expectation_error"
+        ),
         "structural_zero_decisions": record.get(
             "structural_zero_decisions"
         ),
@@ -2598,6 +2939,14 @@ def validate_checkpoint_projection(item: dict[str, Any]) -> None:
             "execution_policy_digest",
             "execution_policy_digest_algorithm",
             "execution_policy_digest_scope",
+            "verification_mode",
+            "verified_each_gate",
+            "verified_gate_count",
+            "verified_final_state",
+            "final_state_observables_validated",
+            "computational_basis_probability_total_variation_distance",
+            "max_single_qubit_z_expectation_error",
+            "hamming_weight_expectation_error",
             "structural_zero_decisions",
             "structural_zero_authority",
             "structural_false_zero_events",
@@ -2631,6 +2980,21 @@ def validate_compact_timed_correctness_join(
         and timed["execution_policy_digest"]
         != correctness["execution_policy_digest"],
         f"{context}: trace-on replay did not change execution policy digest",
+    )
+    require(
+        timed.get("verification_mode") == "none"
+        and correctness.get("verification_mode")
+        == CORRECTNESS_VERIFICATION_MODE
+        and timed.get("verified_each_gate") is False
+        and timed.get("verified_gate_count") == 0
+        and timed.get("verified_final_state") is False
+        and correctness.get("verified_each_gate") is True
+        and type(correctness.get("verified_gate_count")) is int
+        and correctness["verified_gate_count"] > 0
+        and correctness.get("verified_final_state") is True
+        and timed.get("final_state_observables_validated") is False
+        and correctness.get("final_state_observables_validated") is True,
+        f"{context}: compact verification-mode boundary differs",
     )
 
 
@@ -6233,7 +6597,8 @@ def _legacy_main(argv: list[str] | None = None) -> int:
         "expected_timed_records": len(measured_ids),
         "expected_correctness_records": len(replay_ids),
         "timer_accuracy_separation": (
-            "timed_no_export_then_one_timer_external_full_state_replay"
+            "timed_unverified_then_timer_external_per_gate_cpu_dense_"
+            "and_final_distribution_observable_replay"
         ),
         "randomization": (
             "sealed_pair_contiguous_variant_order_and_thermal_block_order"
@@ -7207,7 +7572,8 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "telemetry_join_records": len(joins),
         "timer_accuracy_separation": (
-            "timed_no_export_then_one_timer_external_full_state_replay"
+            "timed_unverified_then_timer_external_per_gate_cpu_dense_"
+            "and_final_distribution_observable_replay"
         ),
         "randomization": (
             "sealed_pair_contiguous_variant_order_and_thermal_block_order"

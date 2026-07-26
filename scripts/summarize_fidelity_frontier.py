@@ -1302,6 +1302,30 @@ def summarize(
                 finite(value["norm_drift"], "norm drift")
                 for value in unique_accuracy.values()
             ]
+            probability_tv_values = [
+                finite(
+                    value[
+                        "computational_basis_probability_"
+                        "total_variation_distance"
+                    ],
+                    "computational-basis probability TV",
+                )
+                for value in unique_accuracy.values()
+            ]
+            max_z_error_values = [
+                finite(
+                    value["max_single_qubit_z_expectation_error"],
+                    "maximum single-qubit Z expectation error",
+                )
+                for value in unique_accuracy.values()
+            ]
+            hamming_weight_error_values = [
+                finite(
+                    value["hamming_weight_expectation_error"],
+                    "Hamming-weight expectation error",
+                )
+                for value in unique_accuracy.values()
+            ]
             target = finite(
                 variants[variant_id]["target_squared_fidelity"],
                 f"{key}: target squared fidelity",
@@ -1466,6 +1490,14 @@ def summarize(
                 "achieved_squared_fidelity": distribution(accuracy_values),
                 "relative_l2": distribution(rel_l2_values),
                 "norm_drift": distribution(norm_values),
+                "computational_basis_probability_total_variation_distance":
+                    distribution(probability_tv_values),
+                "max_single_qubit_z_expectation_error": distribution(
+                    max_z_error_values
+                ),
+                "hamming_weight_expectation_error": distribution(
+                    hamming_weight_error_values
+                ),
                 "timed_metrics": metrics,
             }
             group_summaries.append(group_summary)

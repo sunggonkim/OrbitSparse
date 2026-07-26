@@ -88,6 +88,6 @@ Thus a policy may spend at most $\sqrt{1-F_{\min}}$: the budgets for
 $F_{\min}=0.9999,0.99,0.95,0.90$ are $0.01,0.10,0.2236,0.3162$.
 This conservative bound is not achieved fidelity.  A fully tracked basis
 change is exact when all later gates and outputs are conjugated; coefficient
-deletion spends budget.  The smoke performs one timer-external final-state
-dense replay per workload/seed/variant, while differential tests exercise
-intermediate gates.  Sampling distance and observable error remain separate.
+deletion spends budget.  Unlike the legacy final-only smoke, implemented C9
+correctness replays every gate and separately compares the final state
+against CPU dense for \(q\le24\) (Section~\ref{sec:implementation}).

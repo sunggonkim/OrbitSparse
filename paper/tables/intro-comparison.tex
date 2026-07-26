@@ -1,50 +1,79 @@
-\begin{table}[t]
+\begin{table*}[t]
   \centering
   \footnotesize
-  \setlength{\tabcolsep}{2pt}
-  \renewcommand{\arraystretch}{1.00}
-  \caption{Representative sparse-execution boundaries.  ``Exact'' means zero
-  algorithmic deletion debit within floating-point simulation, not bitwise
-  real arithmetic.  Prediction has cost authority; only proof or an explicit
-  fidelity budget may change quantum-state support.}
+  \setlength{\tabcolsep}{2.5pt}
+  \renewcommand{\arraystretch}{1.09}
+  \caption{Capabilities of the AI and quantum sparse-execution families
+  audited in our literature ledger; no audited prior row combines all six
+  properties.}
   \label{tab:intro-prior}
-  \begin{tabular}{@{}p{0.23\columnwidth}p{0.24\columnwidth}
-      p{0.47\columnwidth}@{}}
+  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.305\textwidth}
+      cccccc@{}}
     \toprule
-    Work & Sparse object & Authority; dense path \\
+    \textbf{Mechanism family} &
+    \shortstack{\textbf{Runtime}\\\textbf{support}} &
+    \shortstack{\textbf{Exact}\\\textbf{omission}} &
+    \shortstack{\textbf{Quality/}\\\textbf{fidelity}} &
+    \shortstack{\textbf{Legal}\\\textbf{reorder}} &
+    \shortstack{\textbf{Packed GPU}\\\textbf{payload}} &
+    \shortstack{\textbf{Charged dense}\\\textbf{fallback}} \\
     \midrule
-    \multicolumn{3}{@{}l}{\textit{Sparse AI}}\\[-0.5mm]
-    Cnvlutin~\cite{cnvlutin2016}
-      & observed activation
-      & encoded-zero exact; no fallback claim \\
-    SparseInfer~\cite{sparseinfer2025}
-      & predicted ReLU row
-      & task-quality budget; no fallback claim \\
-    Spartan~\cite{spartan2021}
-      & observed GPU tile
-      & density-selected representation; switch/conversion charged \\
-    oFFN~\cite{offn2026}
-      & static FFN weights
-      & preserves supplied sparse model; no runtime switch claim \\
+    \multicolumn{7}{@{}l}{\textit{Sparse AI execution}}\\[-0.5mm]
+    Known-zero dataflows
+      ~\cite{cnvlutin2016,scnn2017,nullhop2019}
+      & \(\checkmark\) & \(\checkmark\) & n/a
+      & \(\triangle\) & -- & -- \\
+    Proof-bounded early zero
+      ~\cite{snapea2018}
+      & \(\checkmark\) & \(\checkmark\) & n/a
+      & -- & -- & -- \\
+    Predicted/magnitude-budgeted execution
+      ~\cite{seernet2019,sparseinfer2025,grasp2025,daws2026,was2025,
+             sparsinglaw2025}
+      & \(\checkmark\) & -- & \(\triangle\)
+      & -- & \(\triangle\) & -- \\
+    Pattern and layout portfolios
+      ~\cite{minference2024,spatten2021,offn2026}
+      & \(\triangle\) & -- & \(\triangle\)
+      & \(\checkmark\) & \(\triangle\) & -- \\
     \midrule
-    \multicolumn{3}{@{}l}{\textit{Sparse quantum state}}\\[-0.5mm]
-    Q-GPU~\cite{qgpu2022}
-      & structural state chunks
-      & exact in proved never-involved interval; no charged fallback \\
-    qblaze~\cite{qblaze2025}
-      & index--amplitude pairs
-      & exact; sampling chooses flush cost only; no charged fallback \\
-    BASS~\cite{bass2026}
-      & rotated top-\(k\) state
-      & fidelity-budgeted truncation; no common charged fallback \\
+    \multicolumn{7}{@{}l}{\textit{Sparse and reordered quantum simulation}}\\[-0.5mm]
+    Structural-zero GPU intervals
+      ~\cite{qgpu2022}
+      & -- & \(\checkmark\) & n/a
+      & \(\checkmark\) & \(\checkmark\) & -- \\
+    Exact runtime sparse states
+      ~\cite{jaques2022,qplayer2023,qblaze2025,grafeyn2024,sparqsim2025,
+             hyperion2026}
+      & \(\checkmark\) & \(\checkmark\) & n/a
+      & \(\triangle\) & -- & -- \\
+    Truncated/basis sparse states
+      ~\cite{qstvec2026,bass2026,swcs2025,trusts2026,hyperion2026}
+      & \(\checkmark\) & \(\triangle\) & \(\triangle\)
+      & \(\triangle\) & \(\triangle\) & -- \\
+    Dense distributed reordering
+      ~\cite{lazyqubit2025}
+      & -- & -- & n/a
+      & \(\checkmark\) & -- & -- \\
     \midrule
     \textbf{\system exact}
-      & packed GPU blocks
-      & proof only; cuStateVec conversion charged \\
+      & \(\checkmark\) & \(\checkmark\) & n/a
+      & \(\checkmark\) & \(\checkmark\) & \(\checkmark\) \\
     \textbf{\system budgeted}
-      & retained-mass GPU blocks
-      & fidelity ledger; charged fallback; joint control exploratory \\
+      & \(\checkmark\) & \(\checkmark\) & \(\checkmark\)
+      & \(\triangle\) & \(\checkmark\) & \(\triangle\) \\
     \bottomrule
-  \end{tabular}
-\end{table}
-\FloatBarrier
+  \end{tabular*}
+  \vspace{0.4mm}
+
+  \parbox{\textwidth}{\footnotesize
+  \(\checkmark\): family-defining; \(\triangle\): subset-specific or
+  incomplete; --: absent or unclaimed; n/a: no approximation contract is
+  needed.  AI ``exact'' means skipping a value already zero in the represented
+  network, not equivalence to its unpruned source model; task accuracy and
+  perplexity are not quantum squared fidelity.  Quantum exact means zero
+  deliberate deletion debit, not bitwise real-arithmetic equality.  Packed
+  payload excludes a dense array with a zero branch, and charged fallback
+  includes conversion.  Per-paper claim boundaries are recorded in
+  \code{literature-ledger.md}; this is not a claim over unreviewed work.}
+\end{table*}
