@@ -38,6 +38,16 @@ normalized Born-distribution total variation, maximum single-qubit
 \(Z\)-expectation error, and Hamming-weight expectation error---not empirical
 samples.
 
+\paragraph{Benchmark taxonomy.}
+Preregistered gate-mix/lifetime hypotheses are fixed-Hamming RBS (favorable),
+heavy-tail \(R_x\) preparation plus monomials (mass-concentrated), ring QAOA
+(transitional), and seeded QFT (adverse).  The scheme-isolated campaign
+crosses all five contracts and reports realized \(\rho_b,\rho_o\) and their
+lifetimes separately from timer-external one-step exact-reference
+\(K_F^{(b)},\kappa_F^{(b)}\) headroom and its AUC.  It also reports charged
+time/current/peak memory; measured traces may reclassify labels.  The
+reference AUC is never relabeled as one accumulated approximate trajectory.
+
 \paragraph{Baselines and exclusions.}
 CPU/custom CUDA provide correctness; timing uses custom CUDA only for the
 legacy sweep and cuStateVec thereafter.  Executed variants include exact,
@@ -223,6 +233,9 @@ Pending C9 will cross all five contracts within each
 circuit--seed--thermal block, record per-gate budget spend, and apply the
 timer/evidence split above.  Config labels remain hypotheses until measured
 sparsity lifetime confirms or reclassifies them.
+C9 is a \emph{one-scheme tier frontier}.  A later scheme-isolated frontier
+holds circuit, contract, and denominator fixed across amplitude/subtile,
+regular-core/residual, and basis paths; no cross-scheme ranking is yet claimed.
 
 \noindent\textbf{Answer.} Exact production isolation shows a favorable
 opportunity and a full-density loss.  A planner-on accuracy--performance

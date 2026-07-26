@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -97,6 +98,100 @@ ACCURACY_CONTRACT_AUTHORITY = {
     "f95": (9_500, 10_000, float.fromhex("0x1.c9f25c5bfedd9p-3")),
     "f90": (9_000, 10_000, float.fromhex("0x1.43d136248490ep-2")),
 }
+REFERENCE_MASS_CONCENTRATION_FIELD = (
+    "reference_block_mass_concentration_trace"
+)
+REFERENCE_MASS_CONCENTRATION_TIERS = (
+    ("exact", 10_000, 10_000),
+    ("f9999", 9_999, 10_000),
+    ("f99", 9_900, 10_000),
+    ("f95", 9_500, 10_000),
+    ("f90", 9_000, 10_000),
+)
+REFERENCE_MASS_CONCENTRATION_ROOT_FIELDS = frozenset(
+    {
+        "schema_version",
+        "scope",
+        "role",
+        "deletion_authority",
+        "realized_performance",
+        "block_coordinate_system",
+        "mass_definition",
+        "rho_definition",
+        "ranking_and_tie_break",
+        "exact_zero_definition",
+        "nonfinite_policy",
+        "auc_definition",
+        "mass_boundary_certificate_semantics",
+        "sorted_payload_digest_semantics",
+        "long_double_max_digits10",
+        "block_bits",
+        "block_amplitudes",
+        "logical_blocks",
+        "gate_count",
+        "evidence_elapsed_ns",
+        "gates",
+        "tier_gate_lifetime_summaries",
+    }
+)
+REFERENCE_MASS_CONCENTRATION_GATE_FIELDS = frozenset(
+    {
+        "gate_index",
+        "reference_norm2",
+        "reference_norm2_decimal",
+        "sorted_nonzero_block_payload_digest",
+        "exact_nonzero_blocks",
+        "exact_nonzero_block_ratio",
+        "tiers",
+    }
+)
+REFERENCE_MASS_CONCENTRATION_TIER_FIELDS = frozenset(
+    {
+        "contract_id",
+        "target_squared_fidelity_numerator",
+        "target_squared_fidelity_denominator",
+        "k_f",
+        "rho_f",
+        "mass_boundary_certificate",
+    }
+)
+REFERENCE_MASS_BOUNDARY_CERTIFICATE_FIELDS = frozenset(
+    {
+        "numeric_format",
+        "retained_mass_decimal",
+        "previous_retained_mass_decimal",
+        "retained_threshold_lhs_decimal",
+        "previous_threshold_lhs_decimal",
+        "threshold_rhs_decimal",
+    }
+)
+REFERENCE_MASS_CONCENTRATION_SUMMARY_FIELDS = frozenset(
+    {
+        "contract_id",
+        "target_squared_fidelity_numerator",
+        "target_squared_fidelity_denominator",
+        "gate_lifetime_k_f_auc_block_gate_steps",
+        "gate_lifetime_rho_f_auc_gate_steps",
+        "mean_k_f",
+        "mean_rho_f",
+        "minimum_k_f",
+        "maximum_k_f",
+    }
+)
+REFERENCE_MASS_BOUNDARY_CERTIFICATE_SEMANTICS = (
+    "approximate_tiers_store_long_double_decimal_boundary_products_"
+    "retained_lhs_ge_rhs_previous_lhs_lt_rhs"
+)
+REFERENCE_MASS_SORTED_PAYLOAD_DIGEST_SEMANTICS = (
+    "sha256_over_domain_geometry_and_mass_sorted_nonzero_block_ids_with_"
+    "canonical_zero_binary64_payload_bits"
+)
+REFERENCE_MASS_DECIMAL_FORMAT = (
+    "scientific_decimal_long_double_max_digits10"
+)
+SCIENTIFIC_DECIMAL_RE = re.compile(
+    r"^[+-]?[0-9]\.[0-9]+[eE][+-][0-9]+$"
+)
 EXACT_EXECUTION_FLAGS = (
     (
         "certified_support",
@@ -2247,6 +2342,638 @@ def _validate_ledger(
     }
 
 
+def _reference_mass_close(
+    observed: float,
+    expected: float,
+) -> bool:
+    return math.isclose(
+        observed,
+        expected,
+        rel_tol=1.0e-12,
+        abs_tol=1.0e-12,
+    )
+
+
+def _parse_reference_mass_decimal(
+    value: Any,
+    label: str,
+    *,
+    positive: bool = False,
+    max_digits10: int | None = None,
+) -> Decimal:
+    require(
+        isinstance(value, str)
+        and len(value) <= 128
+        and SCIENTIFIC_DECIMAL_RE.fullmatch(value) is not None,
+        f"{label}: scientific decimal encoding is invalid",
+    )
+    if max_digits10 is not None:
+        mantissa = re.split(r"[eE]", value, maxsplit=1)[0]
+        require(
+            len(mantissa.split(".", maxsplit=1)[1]) == max_digits10,
+            f"{label}: scientific decimal precision differs",
+        )
+    try:
+        parsed = Decimal(value)
+    except InvalidOperation as error:
+        raise ValueError(f"{label}: decimal value is invalid") from error
+    require(
+        parsed.is_finite()
+        and parsed >= 0
+        and (not positive or parsed > 0)
+        and (parsed.is_zero() or abs(parsed.adjusted()) <= 20_000),
+        f"{label}: decimal value is not finite and "
+        f"{'positive' if positive else 'nonnegative'}",
+    )
+    return parsed
+
+
+def _reference_mass_decimal_ulp(
+    value: Decimal,
+    max_digits10: int,
+) -> Decimal:
+    if value.is_zero():
+        return Decimal(0)
+    return Decimal(1).scaleb(value.adjusted() - max_digits10 + 1)
+
+
+def _require_reference_mass_product(
+    observed: Decimal,
+    operand: Decimal,
+    multiplier: int,
+    *,
+    max_digits10: int,
+    label: str,
+) -> None:
+    with localcontext() as context:
+        context.prec = max(128, 4 * max_digits10)
+        expected = operand * Decimal(multiplier)
+        if expected.is_zero():
+            require(
+                observed.is_zero(),
+                f"{label}: zero product differs",
+            )
+            return
+        tolerance = Decimal(8) * (
+            Decimal(multiplier)
+            * _reference_mass_decimal_ulp(
+                operand, max_digits10
+            )
+            + _reference_mass_decimal_ulp(
+                expected, max_digits10
+            )
+            + _reference_mass_decimal_ulp(
+                observed, max_digits10
+            )
+        )
+        conservative_serialization_tolerance = (
+            Decimal(10) ** Decimal(-(max_digits10 - 3))
+        ) * max(abs(observed), abs(expected), Decimal(1))
+        require(
+            abs(observed - expected)
+            <= max(tolerance, conservative_serialization_tolerance),
+            f"{label}: decimal product differs",
+        )
+
+
+def _validate_reference_mass_boundary_certificate(
+    value: Any,
+    *,
+    contract_id: str,
+    target_numerator: int,
+    target_denominator: int,
+    reference_norm2: Decimal,
+    retained_blocks: int,
+    max_digits10: int,
+    context: str,
+) -> dict[str, Any] | None:
+    if contract_id == "exact":
+        require(
+            value is None,
+            f"{context}: exact tier has a mass boundary certificate",
+        )
+        return None
+    require(
+        isinstance(value, dict)
+        and set(value) == REFERENCE_MASS_BOUNDARY_CERTIFICATE_FIELDS
+        and value.get("numeric_format")
+        == REFERENCE_MASS_DECIMAL_FORMAT,
+        f"{context}: mass boundary certificate schema differs",
+    )
+    retained_mass = _parse_reference_mass_decimal(
+        value.get("retained_mass_decimal"),
+        f"{context}: retained mass",
+        max_digits10=max_digits10,
+    )
+    previous_retained_mass = _parse_reference_mass_decimal(
+        value.get("previous_retained_mass_decimal"),
+        f"{context}: previous retained mass",
+        max_digits10=max_digits10,
+    )
+    retained_lhs = _parse_reference_mass_decimal(
+        value.get("retained_threshold_lhs_decimal"),
+        f"{context}: retained threshold lhs",
+        max_digits10=max_digits10,
+    )
+    previous_lhs = _parse_reference_mass_decimal(
+        value.get("previous_threshold_lhs_decimal"),
+        f"{context}: previous threshold lhs",
+        max_digits10=max_digits10,
+    )
+    threshold_rhs = _parse_reference_mass_decimal(
+        value.get("threshold_rhs_decimal"),
+        f"{context}: threshold rhs",
+        positive=True,
+        max_digits10=max_digits10,
+    )
+    _require_reference_mass_product(
+        retained_lhs,
+        retained_mass,
+        target_denominator,
+        max_digits10=max_digits10,
+        label=f"{context}: retained threshold lhs",
+    )
+    _require_reference_mass_product(
+        previous_lhs,
+        previous_retained_mass,
+        target_denominator,
+        max_digits10=max_digits10,
+        label=f"{context}: previous threshold lhs",
+    )
+    _require_reference_mass_product(
+        threshold_rhs,
+        reference_norm2,
+        target_numerator,
+        max_digits10=max_digits10,
+        label=f"{context}: threshold rhs",
+    )
+    require(
+        retained_lhs >= threshold_rhs
+        and previous_lhs < threshold_rhs
+        and retained_mass >= previous_retained_mass
+        and (
+            retained_blocks != 1
+            or (
+                previous_retained_mass.is_zero()
+                and previous_lhs.is_zero()
+            )
+        ),
+        f"{context}: mass boundary certificate inequality differs",
+    )
+    return {
+        field: value[field]
+        for field in (
+            "numeric_format",
+            "retained_mass_decimal",
+            "previous_retained_mass_decimal",
+            "retained_threshold_lhs_decimal",
+            "previous_threshold_lhs_decimal",
+            "threshold_rhs_decimal",
+        )
+    }
+
+
+def _validate_reference_block_mass_concentration(
+    record: dict[str, Any],
+    *,
+    block_bits: int,
+    logical_blocks: int,
+    gate_count: int,
+    context: str,
+) -> dict[str, Any]:
+    field = REFERENCE_MASS_CONCENTRATION_FIELD
+    require(field in record, f"{context}: reference mass trace is absent")
+    trace = record[field]
+    require(
+        isinstance(trace, dict)
+        and set(trace) == REFERENCE_MASS_CONCENTRATION_ROOT_FIELDS,
+        f"{context}: reference mass trace root schema differs",
+    )
+    require(
+        trace.get("schema_version") == 1
+        and trace.get("scope")
+        == (
+            "timer_external_post_gate_cpu_dense_reference_physical_"
+            "block_mass_concentration"
+        )
+        and trace.get("role")
+        == "one_step_exact_reference_descriptive_oracle_headroom_only"
+        and trace.get("deletion_authority") == "none"
+        and trace.get("realized_performance") is False
+        and trace.get("block_coordinate_system")
+        == "post_layout_physical_state_index_high_bits"
+        and trace.get("mass_definition")
+        == "sum_of_binary64_complex_component_squares_in_long_double"
+        and trace.get("rho_definition")
+        == "minimum_retained_blocks_divided_by_all_logical_blocks"
+        and trace.get("ranking_and_tie_break")
+        == "descending_block_mass_then_ascending_logical_block_id"
+        and trace.get("exact_zero_definition")
+        == "both_components_compare_equal_to_zero_signed_zero_is_zero"
+        and trace.get("nonfinite_policy") == "fail_closed"
+        and trace.get("auc_definition")
+        == "right_endpoint_rectangle_over_unit_post_gate_intervals",
+        f"{context}: reference mass trace authority or semantics differ",
+    )
+    require(
+        trace.get("mass_boundary_certificate_semantics")
+        == REFERENCE_MASS_BOUNDARY_CERTIFICATE_SEMANTICS
+        and trace.get("sorted_payload_digest_semantics")
+        == REFERENCE_MASS_SORTED_PAYLOAD_DIGEST_SEMANTICS,
+        f"{context}: reference mass certificate or digest semantics differ",
+    )
+    long_double_max_digits10 = integer(
+        trace.get("long_double_max_digits10"),
+        f"{context}: long double max_digits10",
+        # C++ permits long double to have the same radix and precision as
+        # binary64, whose max_digits10 is 17.  Current Jetson and Perlmutter
+        # toolchains expose wider formats, but the evidence schema must remain
+        # valid on conforming C++20 implementations where they are identical.
+        minimum=17,
+        maximum=40,
+    )
+    expected_block_amplitudes = 1 << block_bits
+    require(
+        integer(
+            trace.get("block_bits"),
+            f"{context}: reference mass block bits",
+        )
+        == block_bits
+        and integer(
+            trace.get("block_amplitudes"),
+            f"{context}: reference mass block amplitudes",
+            minimum=1,
+        )
+        == expected_block_amplitudes
+        and integer(
+            trace.get("logical_blocks"),
+            f"{context}: reference mass logical blocks",
+            minimum=1,
+        )
+        == logical_blocks
+        and integer(
+            trace.get("gate_count"),
+            f"{context}: reference mass gate count",
+            minimum=1,
+        )
+        == gate_count,
+        f"{context}: reference mass trace geometry differs",
+    )
+    evidence_elapsed_ns = finite_number(
+        trace.get("evidence_elapsed_ns"),
+        f"{context}: reference mass evidence elapsed",
+    )
+    require(
+        evidence_elapsed_ns > 0.0,
+        f"{context}: reference mass evidence elapsed is not positive",
+    )
+    gates = trace.get("gates")
+    require(
+        isinstance(gates, list) and len(gates) == gate_count,
+        f"{context}: reference mass gate trace is incomplete",
+    )
+
+    exact_nonzero_blocks_by_gate: list[int] = []
+    exact_nonzero_block_ratio_by_gate: list[float] = []
+    reference_norm2_by_gate: list[float] = []
+    reference_norm2_decimal_by_gate: list[str] = []
+    sorted_payload_digest_by_gate: list[str] = []
+    tier_k_by_gate: list[list[int]] = [
+        [] for _contract in REFERENCE_MASS_CONCENTRATION_TIERS
+    ]
+    tier_rho_by_gate: list[list[float]] = [
+        [] for _contract in REFERENCE_MASS_CONCENTRATION_TIERS
+    ]
+    tier_certificates_by_gate: list[list[dict[str, Any] | None]] = [
+        [] for _contract in REFERENCE_MASS_CONCENTRATION_TIERS
+    ]
+    for expected_gate_index, gate in enumerate(gates):
+        gate_context = (
+            f"{context}: reference mass gate {expected_gate_index}"
+        )
+        require(
+            isinstance(gate, dict)
+            and set(gate) == REFERENCE_MASS_CONCENTRATION_GATE_FIELDS,
+            f"{gate_context}: schema differs",
+        )
+        require(
+            integer(gate.get("gate_index"), f"{gate_context}: index")
+            == expected_gate_index,
+            f"{gate_context}: gate order differs",
+        )
+        reference_norm2 = finite_number(
+            gate.get("reference_norm2"),
+            f"{gate_context}: reference norm2",
+        )
+        require(
+            reference_norm2 > 0.0,
+            f"{gate_context}: reference norm2 is not positive",
+        )
+        reference_norm2_decimal_text = gate.get(
+            "reference_norm2_decimal"
+        )
+        reference_norm2_decimal = _parse_reference_mass_decimal(
+            reference_norm2_decimal_text,
+            f"{gate_context}: reference norm2 decimal",
+            positive=True,
+            max_digits10=long_double_max_digits10,
+        )
+        require(
+            _reference_mass_close(
+                float(reference_norm2_decimal), reference_norm2
+            ),
+            f"{gate_context}: binary64 and decimal reference norm differ",
+        )
+        sorted_payload_digest = gate.get(
+            "sorted_nonzero_block_payload_digest"
+        )
+        require(
+            isinstance(sorted_payload_digest, str)
+            and SHA256_RE.fullmatch(sorted_payload_digest) is not None,
+            f"{gate_context}: sorted payload digest is invalid",
+        )
+        exact_nonzero_blocks = integer(
+            gate.get("exact_nonzero_blocks"),
+            f"{gate_context}: exact nonzero blocks",
+            minimum=1,
+            maximum=logical_blocks,
+        )
+        exact_nonzero_ratio = finite_number(
+            gate.get("exact_nonzero_block_ratio"),
+            f"{gate_context}: exact nonzero block ratio",
+        )
+        expected_exact_ratio = exact_nonzero_blocks / logical_blocks
+        require(
+            exact_nonzero_ratio <= 1.0
+            and _reference_mass_close(
+                exact_nonzero_ratio, expected_exact_ratio
+            ),
+            f"{gate_context}: exact support ratio differs",
+        )
+        tiers = gate.get("tiers")
+        require(
+            isinstance(tiers, list)
+            and len(tiers) == len(REFERENCE_MASS_CONCENTRATION_TIERS),
+            f"{gate_context}: tier inventory differs",
+        )
+        gate_k: list[int] = []
+        gate_rho: list[float] = []
+        gate_mass_boundaries: dict[
+            int, tuple[str, str]
+        ] = {}
+        for tier_index, (
+            contract_id,
+            target_numerator,
+            target_denominator,
+        ) in enumerate(REFERENCE_MASS_CONCENTRATION_TIERS):
+            tier_context = f"{gate_context}: {contract_id}"
+            tier = tiers[tier_index]
+            require(
+                isinstance(tier, dict)
+                and set(tier) == REFERENCE_MASS_CONCENTRATION_TIER_FIELDS,
+                f"{tier_context}: schema differs",
+            )
+            require(
+                tier.get("contract_id") == contract_id
+                and integer(
+                    tier.get("target_squared_fidelity_numerator"),
+                    f"{tier_context}: target numerator",
+                    minimum=1,
+                )
+                == target_numerator
+                and integer(
+                    tier.get("target_squared_fidelity_denominator"),
+                    f"{tier_context}: target denominator",
+                    minimum=1,
+                )
+                == target_denominator,
+                f"{tier_context}: rational target differs",
+            )
+            k_f = integer(
+                tier.get("k_f"),
+                f"{tier_context}: k_F",
+                minimum=1,
+                maximum=exact_nonzero_blocks,
+            )
+            rho_f = finite_number(
+                tier.get("rho_f"),
+                f"{tier_context}: rho_F",
+            )
+            require(
+                rho_f <= 1.0
+                and _reference_mass_close(
+                    rho_f, k_f / logical_blocks
+                ),
+                f"{tier_context}: rho_F differs from k_F geometry",
+            )
+            gate_k.append(k_f)
+            gate_rho.append(rho_f)
+            tier_k_by_gate[tier_index].append(k_f)
+            tier_rho_by_gate[tier_index].append(rho_f)
+            certificate = (
+                _validate_reference_mass_boundary_certificate(
+                    tier.get("mass_boundary_certificate"),
+                    contract_id=contract_id,
+                    target_numerator=target_numerator,
+                    target_denominator=target_denominator,
+                    reference_norm2=reference_norm2_decimal,
+                    retained_blocks=k_f,
+                    max_digits10=long_double_max_digits10,
+                    context=tier_context,
+                )
+            )
+            tier_certificates_by_gate[tier_index].append(
+                certificate
+            )
+            if certificate is not None:
+                boundary = (
+                    certificate["retained_mass_decimal"],
+                    certificate["previous_retained_mass_decimal"],
+                )
+                prior_boundary = gate_mass_boundaries.setdefault(
+                    k_f, boundary
+                )
+                require(
+                    prior_boundary == boundary,
+                    f"{tier_context}: equal k_F has a different "
+                    "mass boundary",
+                )
+        require(
+            gate_k[0] == exact_nonzero_blocks
+            and gate_rho[0] == exact_nonzero_ratio
+            and all(
+                gate_k[index] >= gate_k[index + 1]
+                for index in range(len(gate_k) - 1)
+            ),
+            f"{gate_context}: k_F tiers are not exact-support anchored "
+            "and monotone",
+        )
+        ordered_mass_boundaries = sorted(gate_mass_boundaries.items())
+        for boundary_index in range(
+            1, len(ordered_mass_boundaries)
+        ):
+            previous_k, (previous_mass, _previous_prefix) = (
+                ordered_mass_boundaries[boundary_index - 1]
+            )
+            current_k, (current_mass, _current_prefix) = (
+                ordered_mass_boundaries[boundary_index]
+            )
+            require(
+                previous_k < current_k
+                and Decimal(previous_mass) <= Decimal(current_mass),
+                f"{gate_context}: retained mass is not monotone in k_F",
+            )
+        reference_norm2_by_gate.append(reference_norm2)
+        reference_norm2_decimal_by_gate.append(
+            str(reference_norm2_decimal_text)
+        )
+        sorted_payload_digest_by_gate.append(sorted_payload_digest)
+        exact_nonzero_blocks_by_gate.append(exact_nonzero_blocks)
+        exact_nonzero_block_ratio_by_gate.append(exact_nonzero_ratio)
+
+    summaries = trace.get("tier_gate_lifetime_summaries")
+    require(
+        isinstance(summaries, list)
+        and len(summaries) == len(REFERENCE_MASS_CONCENTRATION_TIERS),
+        f"{context}: reference mass lifetime summary inventory differs",
+    )
+    normalized_tiers: list[dict[str, Any]] = []
+    for tier_index, (
+        contract_id,
+        target_numerator,
+        target_denominator,
+    ) in enumerate(REFERENCE_MASS_CONCENTRATION_TIERS):
+        tier_context = f"{context}: reference mass summary {contract_id}"
+        summary = summaries[tier_index]
+        require(
+            isinstance(summary, dict)
+            and set(summary)
+            == REFERENCE_MASS_CONCENTRATION_SUMMARY_FIELDS,
+            f"{tier_context}: schema differs",
+        )
+        require(
+            summary.get("contract_id") == contract_id
+            and integer(
+                summary.get("target_squared_fidelity_numerator"),
+                f"{tier_context}: target numerator",
+                minimum=1,
+            )
+            == target_numerator
+            and integer(
+                summary.get("target_squared_fidelity_denominator"),
+                f"{tier_context}: target denominator",
+                minimum=1,
+            )
+            == target_denominator,
+            f"{tier_context}: rational target differs",
+        )
+        expected_k_auc = sum(tier_k_by_gate[tier_index])
+        expected_rho_auc = math.fsum(tier_rho_by_gate[tier_index])
+        expected_mean_k = expected_k_auc / gate_count
+        expected_mean_rho = expected_rho_auc / gate_count
+        observed_k_auc = integer(
+            summary.get("gate_lifetime_k_f_auc_block_gate_steps"),
+            f"{tier_context}: k_F AUC",
+            minimum=1,
+        )
+        observed_rho_auc = finite_number(
+            summary.get("gate_lifetime_rho_f_auc_gate_steps"),
+            f"{tier_context}: rho_F AUC",
+        )
+        observed_mean_k = finite_number(
+            summary.get("mean_k_f"),
+            f"{tier_context}: mean k_F",
+        )
+        observed_mean_rho = finite_number(
+            summary.get("mean_rho_f"),
+            f"{tier_context}: mean rho_F",
+        )
+        observed_minimum_k = integer(
+            summary.get("minimum_k_f"),
+            f"{tier_context}: minimum k_F",
+            minimum=1,
+            maximum=logical_blocks,
+        )
+        observed_maximum_k = integer(
+            summary.get("maximum_k_f"),
+            f"{tier_context}: maximum k_F",
+            minimum=1,
+            maximum=logical_blocks,
+        )
+        require(
+            observed_k_auc == expected_k_auc
+            and _reference_mass_close(
+                observed_rho_auc, expected_rho_auc
+            )
+            and _reference_mass_close(
+                observed_mean_k, expected_mean_k
+            )
+            and _reference_mass_close(
+                observed_mean_rho, expected_mean_rho
+            )
+            and observed_minimum_k
+            == min(tier_k_by_gate[tier_index])
+            and observed_maximum_k
+            == max(tier_k_by_gate[tier_index]),
+            f"{tier_context}: lifetime AUC or extrema differ",
+        )
+        normalized_tiers.append(
+            {
+                "contract_id": contract_id,
+                "target_squared_fidelity_numerator":
+                    target_numerator,
+                "target_squared_fidelity_denominator":
+                    target_denominator,
+                "k_f_by_gate": tier_k_by_gate[tier_index],
+                "rho_f_by_gate": tier_rho_by_gate[tier_index],
+                "mass_boundary_certificates_by_gate":
+                    tier_certificates_by_gate[tier_index],
+                "gate_lifetime_k_f_auc_block_gate_steps":
+                    observed_k_auc,
+                "gate_lifetime_rho_f_auc_gate_steps":
+                    observed_rho_auc,
+                "mean_k_f": observed_mean_k,
+                "mean_rho_f": observed_mean_rho,
+                "minimum_k_f": observed_minimum_k,
+                "maximum_k_f": observed_maximum_k,
+            }
+        )
+    return {
+        "schema_version": 1,
+        "scope": trace["scope"],
+        "role": trace["role"],
+        "deletion_authority": trace["deletion_authority"],
+        "realized_performance": trace["realized_performance"],
+        "block_coordinate_system": trace["block_coordinate_system"],
+        "mass_definition": trace["mass_definition"],
+        "rho_definition": trace["rho_definition"],
+        "ranking_and_tie_break": trace["ranking_and_tie_break"],
+        "exact_zero_definition": trace["exact_zero_definition"],
+        "nonfinite_policy": trace["nonfinite_policy"],
+        "auc_definition": trace["auc_definition"],
+        "mass_boundary_certificate_semantics":
+            trace["mass_boundary_certificate_semantics"],
+        "sorted_payload_digest_semantics":
+            trace["sorted_payload_digest_semantics"],
+        "long_double_max_digits10": long_double_max_digits10,
+        "block_bits": block_bits,
+        "block_amplitudes": expected_block_amplitudes,
+        "logical_blocks": logical_blocks,
+        "gate_count": gate_count,
+        "evidence_elapsed_ns": evidence_elapsed_ns,
+        "reference_norm2_by_gate": reference_norm2_by_gate,
+        "reference_norm2_decimal_by_gate":
+            reference_norm2_decimal_by_gate,
+        "sorted_nonzero_block_payload_digest_by_gate":
+            sorted_payload_digest_by_gate,
+        "exact_nonzero_blocks_by_gate":
+            exact_nonzero_blocks_by_gate,
+        "exact_nonzero_block_ratio_by_gate":
+            exact_nonzero_block_ratio_by_gate,
+        "tiers": normalized_tiers,
+    }
+
+
 def validate_execution_record(
     record: dict[str, Any],
     config: dict[str, Any],
@@ -2361,6 +3088,11 @@ def validate_execution_record(
             and record.get("final_state_digest") is None,
             f"{context}: timed execution exported correctness evidence",
         )
+        require(
+            REFERENCE_MASS_CONCENTRATION_FIELD not in record,
+            f"{context}: timed execution exported timer-external "
+            "reference mass evidence",
+        )
         return metrics
 
     require(
@@ -2392,10 +3124,25 @@ def validate_execution_record(
         record.get("final_state_observables_validated") is True
         and record.get("final_state_observable_comparison_scope")
         == "post_timer_normalized_computational_basis_probabilities"
+        and "exact-reference block-mass concentration is paused out"
+        in str(record.get("timing_scope"))
         and "distribution, and observable metrics are performed after"
         in str(record.get("timing_scope")),
         f"{context}: timer-external distribution/observable evidence "
         "is incomplete",
+    )
+    reference_mass_concentration = (
+        _validate_reference_block_mass_concentration(
+            record,
+            block_bits=int(config["block_bits"]),
+            logical_blocks=logical_blocks,
+            gate_count=integer(
+                record.get("gates_applied"),
+                f"{context}: applied gate count",
+                minimum=1,
+            ),
+            context=context,
+        )
     )
     for field in (
         "final_state_digest",
@@ -2510,6 +3257,8 @@ def validate_execution_record(
             "final_state_semantic_digest": record[
                 "final_state_semantic_digest"
             ],
+            "reference_block_mass_concentration":
+                reference_mass_concentration,
         }
     )
     return metrics

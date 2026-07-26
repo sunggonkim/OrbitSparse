@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal, getcontext
 from pathlib import Path
 
 
@@ -28,6 +31,7 @@ def require(condition: bool, message: str) -> None:
 
 
 def main() -> int:
+    getcontext().prec = 80
     if len(sys.argv) != 4:
         raise RuntimeError(
             "usage: test_cli_evidence.py SPARSEQ_RUN CPU_BENCH REPOSITORY_ROOT"
@@ -352,6 +356,373 @@ def main() -> int:
                 }
             ),
             encoding="utf-8",
+        )
+        concentration_base = [
+            str(sparseq_run),
+            "--circuit",
+            str(budgeted_circuit),
+            "--backend",
+            "block_sparse",
+            "--precision",
+            "fp64",
+            "--block-bits",
+            "1",
+            "--output",
+            "-",
+        ]
+        concentration_replay = run(
+            concentration_base + ["--verify-each-gate"],
+            environment=environment,
+        )
+        require(
+            concentration_replay.returncode == 0,
+            concentration_replay.stderr,
+        )
+        concentration_record = json.loads(concentration_replay.stdout)
+        concentration = concentration_record[
+            "reference_block_mass_concentration_trace"
+        ]
+        require(
+            concentration["schema_version"] == 1
+            and concentration["scope"]
+            == (
+                "timer_external_post_gate_cpu_dense_reference_physical_"
+                "block_mass_concentration"
+            )
+            and concentration["deletion_authority"] == "none"
+            and concentration["realized_performance"] is False
+            and concentration["block_bits"] == 1
+            and concentration["block_amplitudes"] == 2
+            and concentration["logical_blocks"] == 8
+            and concentration["gate_count"] == 1
+            and len(concentration["gates"]) == 1
+            and 17
+            <= concentration["long_double_max_digits10"]
+            <= 40
+            and concentration["mass_boundary_certificate_semantics"]
+            == (
+                "approximate_tiers_store_long_double_decimal_boundary_"
+                "products_retained_lhs_ge_rhs_previous_lhs_lt_rhs"
+            )
+            and concentration["sorted_payload_digest_semantics"]
+            == (
+                "sha256_over_domain_geometry_and_mass_sorted_nonzero_"
+                "block_ids_with_canonical_zero_binary64_payload_bits"
+            )
+            and concentration["evidence_elapsed_ns"] > 0.0,
+            "reference mass-concentration scope or geometry is incomplete",
+        )
+        mass_gate = concentration["gates"][0]
+        require(
+            mass_gate["gate_index"] == 0
+            and Decimal(mass_gate["reference_norm2_decimal"]) > 0
+            and len(
+                mass_gate["sorted_nonzero_block_payload_digest"]
+            )
+            == len("sha256:") + 64
+            and mass_gate[
+                "sorted_nonzero_block_payload_digest"
+            ].startswith("sha256:")
+            and mass_gate["exact_nonzero_blocks"] == 2
+            and math.isclose(
+                mass_gate["exact_nonzero_block_ratio"], 0.25
+            ),
+            "known two-block state has incorrect exact support",
+        )
+        mass_tiers = mass_gate["tiers"]
+        expected_contracts = ["exact", "f9999", "f99", "f95", "f90"]
+        require(
+            [tier["contract_id"] for tier in mass_tiers]
+            == expected_contracts
+            and [
+                tier["target_squared_fidelity_numerator"]
+                for tier in mass_tiers
+            ]
+            == [10_000, 9_999, 9_900, 9_500, 9_000]
+            and all(
+                tier["target_squared_fidelity_denominator"] == 10_000
+                for tier in mass_tiers
+            ),
+            "reference mass concentration omitted a fixed rational tier",
+        )
+        retained_blocks = [tier["k_f"] for tier in mass_tiers]
+        require(
+            retained_blocks == [2, 1, 1, 1, 1]
+            and all(
+                retained_blocks[index]
+                >= retained_blocks[index + 1]
+                for index in range(len(retained_blocks) - 1)
+            ),
+            "known dominant-block state has invalid or non-monotone k_F",
+        )
+        require(
+            mass_tiers[0]["mass_boundary_certificate"] is None,
+            "exact tier must use exact-support rather than a mass boundary",
+        )
+        reference_norm_decimal = Decimal(
+            mass_gate["reference_norm2_decimal"]
+        )
+        digits = concentration["long_double_max_digits10"]
+        for tier in mass_tiers[1:]:
+            certificate = tier["mass_boundary_certificate"]
+            require(
+                certificate["numeric_format"]
+                == "scientific_decimal_long_double_max_digits10",
+                "approximate tier omitted its numeric witness format",
+            )
+            retained = Decimal(
+                certificate["retained_mass_decimal"]
+            )
+            previous = Decimal(
+                certificate["previous_retained_mass_decimal"]
+            )
+            retained_lhs = Decimal(
+                certificate["retained_threshold_lhs_decimal"]
+            )
+            previous_lhs = Decimal(
+                certificate["previous_threshold_lhs_decimal"]
+            )
+            rhs = Decimal(certificate["threshold_rhs_decimal"])
+            denominator = Decimal(
+                tier["target_squared_fidelity_denominator"]
+            )
+            numerator = Decimal(
+                tier["target_squared_fidelity_numerator"]
+            )
+            product_scale = max(
+                abs(retained_lhs),
+                abs(previous_lhs),
+                abs(rhs),
+                Decimal(1),
+            )
+            tolerance = (
+                Decimal(10) ** Decimal(-(digits - 3))
+            ) * product_scale
+            require(
+                retained >= previous >= 0
+                and retained_lhs >= rhs
+                and previous_lhs < rhs
+                and abs(retained_lhs - retained * denominator)
+                <= tolerance
+                and abs(
+                    previous_lhs - previous * denominator
+                )
+                <= tolerance
+                and abs(rhs - reference_norm_decimal * numerator)
+                <= tolerance,
+                "mass-boundary witness failed its threshold/minimality "
+                "self-check",
+            )
+        summaries = concentration["tier_gate_lifetime_summaries"]
+        require(
+            len(summaries) == 5
+            and [summary["contract_id"] for summary in summaries]
+            == expected_contracts
+            and all(
+                summary[
+                    "gate_lifetime_k_f_auc_block_gate_steps"
+                ]
+                == retained_blocks[index]
+                and math.isclose(
+                    summary["gate_lifetime_rho_f_auc_gate_steps"],
+                    mass_tiers[index]["rho_f"],
+                )
+                and math.isclose(
+                    summary["mean_k_f"], retained_blocks[index]
+                )
+                for index, summary in enumerate(summaries)
+            ),
+            "single-gate lifetime AUC is not complete",
+        )
+
+        # Four equal-mass physical blocks exercise k_F > 1 and the
+        # mass-tie rule. Replaying the same gates with +0.0 versus -0.0
+        # matrix components also verifies that the payload fingerprint treats
+        # both signed zeros canonically.
+        hadamard_scale = 1.0 / math.sqrt(2.0)
+        uniform_traces: list[dict[str, object]] = []
+        for zero_label, signed_zero in (
+            ("positive-zero", 0.0),
+            ("negative-zero", -0.0),
+        ):
+            uniform_circuit = (
+                temporary_path / f"uniform-mass-{zero_label}.json"
+            )
+            hadamard_matrix = [
+                [hadamard_scale, signed_zero],
+                [hadamard_scale, signed_zero],
+                [hadamard_scale, signed_zero],
+                [-hadamard_scale, signed_zero],
+            ]
+            uniform_circuit.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "num_qubits": 4,
+                        "seed": 90212,
+                        "gates": [
+                            {
+                                "name": "h-q2",
+                                "targets": [2],
+                                "controls": [],
+                                "matrix": hadamard_matrix,
+                            },
+                            {
+                                "name": "h-q3",
+                                "targets": [3],
+                                "controls": [],
+                                "matrix": hadamard_matrix,
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            uniform_replay = run(
+                [
+                    str(sparseq_run),
+                    "--circuit",
+                    str(uniform_circuit),
+                    "--backend",
+                    "block_sparse",
+                    "--precision",
+                    "fp64",
+                    "--block-bits",
+                    "1",
+                    "--verify-each-gate",
+                    "--output",
+                    "-",
+                ],
+                environment=environment,
+            )
+            require(uniform_replay.returncode == 0, uniform_replay.stderr)
+            uniform_traces.append(
+                json.loads(uniform_replay.stdout)[
+                    "reference_block_mass_concentration_trace"
+                ]
+            )
+
+        positive_uniform = uniform_traces[0]
+        negative_uniform = uniform_traces[1]
+        require(
+            [
+                gate["sorted_nonzero_block_payload_digest"]
+                for gate in positive_uniform["gates"]
+            ]
+            == [
+                gate["sorted_nonzero_block_payload_digest"]
+                for gate in negative_uniform["gates"]
+            ],
+            "signed zero changed the canonical reference payload digest",
+        )
+        uniform_final_gate = positive_uniform["gates"][-1]
+        require(
+            uniform_final_gate["exact_nonzero_blocks"] == 4
+            and [
+                tier["k_f"] for tier in uniform_final_gate["tiers"]
+            ]
+            == [4, 4, 4, 4, 4]
+            and all(
+                math.isclose(tier["rho_f"], 0.5)
+                for tier in uniform_final_gate["tiers"]
+            ),
+            "equal-mass blocks did not exercise the deterministic k_F tie",
+        )
+        digest_payload = bytearray()
+        digest_domain = (
+            b"sparseq-reference-mass-sorted-nonzero-block-payload-v1"
+        )
+        digest_payload.extend(struct.pack("<Q", len(digest_domain)))
+        digest_payload.extend(digest_domain)
+        digest_payload.extend(struct.pack("<Q", 2))
+        digest_payload.extend(struct.pack("<Q", 8))
+        digest_payload.extend(struct.pack("<Q", 4))
+        uniform_amplitude = hadamard_scale * hadamard_scale
+        for logical_block_id in (0, 2, 4, 6):
+            digest_payload.extend(struct.pack("<Q", logical_block_id))
+            digest_payload.extend(struct.pack("<d", uniform_amplitude))
+            digest_payload.extend(struct.pack("<d", 0.0))
+            digest_payload.extend(struct.pack("<d", 0.0))
+            digest_payload.extend(struct.pack("<d", 0.0))
+        expected_uniform_digest = (
+            "sha256:" + hashlib.sha256(digest_payload).hexdigest()
+        )
+        require(
+            uniform_final_gate[
+                "sorted_nonzero_block_payload_digest"
+            ]
+            == expected_uniform_digest,
+            "mass-tie payload digest did not use ascending logical IDs",
+        )
+
+        concentration_timed = run(
+            concentration_base + ["--no-verify-each-gate"],
+            environment=environment,
+        )
+        require(concentration_timed.returncode == 0, concentration_timed.stderr)
+        require(
+            "reference_block_mass_concentration_trace"
+            not in json.loads(concentration_timed.stdout),
+            "unverified timed mode performed reference mass concentration",
+        )
+        empty_circuit = temporary_path / "empty-circuit.json"
+        empty_circuit.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "num_qubits": 3,
+                    "seed": 17,
+                    "gates": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        empty_replay = run(
+            [
+                str(sparseq_run),
+                "--circuit",
+                str(empty_circuit),
+                "--backend",
+                "block_sparse",
+                "--precision",
+                "fp64",
+                "--block-bits",
+                "1",
+                "--verify-each-gate",
+                "--output",
+                "-",
+            ],
+            environment=environment,
+        )
+        require(empty_replay.returncode == 0, empty_replay.stderr)
+        empty_record = json.loads(empty_replay.stdout)
+        empty_concentration = empty_record[
+            "reference_block_mass_concentration_trace"
+        ]
+        require(
+            empty_record["status"] == "PASS"
+            and empty_record["verified_gate_count"] == 0
+            and empty_record["verified_final_state"] is True
+            and empty_concentration["gate_count"] == 0
+            and empty_concentration["gates"] == []
+            and all(
+                summary[
+                    "gate_lifetime_k_f_auc_block_gate_steps"
+                ]
+                == 0
+                and summary[
+                    "gate_lifetime_rho_f_auc_gate_steps"
+                ]
+                == 0.0
+                and summary["mean_k_f"] == 0.0
+                and summary["mean_rho_f"] == 0.0
+                and summary["minimum_k_f"] == 0
+                and summary["maximum_k_f"] == 0
+                for summary in empty_concentration[
+                    "tier_gate_lifetime_summaries"
+                ]
+            ),
+            "zero-gate replay did not emit a well-defined empty mass trace",
         )
         diagonal_circuit = temporary_path / "external-rz.json"
         diagonal_circuit.write_text(
@@ -1476,6 +1847,71 @@ def main() -> int:
             in per_gate_record["timing_scope"],
             "per-gate replay did not exclude final metrics from its timer",
         )
+        per_gate_mass = per_gate_record[
+            "reference_block_mass_concentration_trace"
+        ]
+        require(
+            per_gate_mass["gate_count"]
+            == per_gate_record["gates_applied"]
+            and len(per_gate_mass["gates"])
+            == per_gate_record["gates_applied"]
+            and [
+                gate["gate_index"] for gate in per_gate_mass["gates"]
+            ]
+            == list(range(per_gate_record["gates_applied"])),
+            "per-gate mass concentration is not gate-complete",
+        )
+        for gate in per_gate_mass["gates"]:
+            gate_k = [tier["k_f"] for tier in gate["tiers"]]
+            require(
+                gate[
+                    "sorted_nonzero_block_payload_digest"
+                ].startswith("sha256:")
+                and len(
+                    gate[
+                        "sorted_nonzero_block_payload_digest"
+                    ]
+                )
+                == len("sha256:") + 64
+                and [tier["contract_id"] for tier in gate["tiers"]]
+                == ["exact", "f9999", "f99", "f95", "f90"]
+                and gate_k[0] == gate["exact_nonzero_blocks"]
+                and gate["tiers"][0][
+                    "mass_boundary_certificate"
+                ]
+                is None
+                and all(
+                    tier["mass_boundary_certificate"] is not None
+                    for tier in gate["tiers"][1:]
+                )
+                and all(
+                    gate_k[index] >= gate_k[index + 1]
+                    for index in range(len(gate_k) - 1)
+                ),
+                "per-gate k_F is incomplete or non-monotone",
+            )
+        for tier_index, summary in enumerate(
+            per_gate_mass["tier_gate_lifetime_summaries"]
+        ):
+            require(
+                summary[
+                    "gate_lifetime_k_f_auc_block_gate_steps"
+                ]
+                == sum(
+                    gate["tiers"][tier_index]["k_f"]
+                    for gate in per_gate_mass["gates"]
+                )
+                and math.isclose(
+                    summary[
+                        "gate_lifetime_rho_f_auc_gate_steps"
+                    ],
+                    sum(
+                        gate["tiers"][tier_index]["rho_f"]
+                        for gate in per_gate_mass["gates"]
+                    ),
+                ),
+                "gate-lifetime mass summary is not trace-complete",
+            )
 
         block_builtin_cases = (
             ("block-monomial-epoch", 1, 8),

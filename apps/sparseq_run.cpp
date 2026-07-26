@@ -1,4 +1,5 @@
 #include "sparseq/auto_backend.hpp"
+#include "sparseq/accuracy.hpp"
 #include "sparseq/backend.hpp"
 #include "sparseq/block_sparse_backend.hpp"
 #include "sparseq/budgeted_block_sparse_backend.hpp"
@@ -39,6 +40,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <optional>
 #include <numeric>
@@ -139,6 +141,54 @@ struct FinalStateObservableAccuracy {
   double computational_basis_probability_total_variation_distance{};
   double max_single_qubit_z_expectation_error{};
   double hamming_weight_expectation_error{};
+};
+
+struct ReferenceMassTierEvidence {
+  sparseq::AccuracyContractId contract_id{
+      sparseq::AccuracyContractId::kExact};
+  std::uint64_t target_numerator{};
+  std::uint64_t target_denominator{};
+  std::uint64_t retained_blocks{};
+  double retained_block_ratio{};
+  struct MassBoundaryCertificate {
+    long double retained_mass{};
+    long double previous_retained_mass{};
+    long double retained_threshold_lhs{};
+    long double previous_threshold_lhs{};
+    long double threshold_rhs{};
+  };
+  std::optional<MassBoundaryCertificate> mass_boundary_certificate;
+};
+
+struct ReferenceMassGateEvidence {
+  std::uint64_t gate_index{};
+  long double reference_norm2{};
+  std::string sorted_nonzero_block_payload_digest;
+  std::uint64_t exact_nonzero_blocks{};
+  double exact_nonzero_block_ratio{};
+  std::array<ReferenceMassTierEvidence, 5U> tiers{};
+};
+
+struct ReferenceMassTierSummary {
+  sparseq::AccuracyContractId contract_id{
+      sparseq::AccuracyContractId::kExact};
+  std::uint64_t target_numerator{};
+  std::uint64_t target_denominator{};
+  std::uint64_t retained_blocks_auc_block_gate_steps{};
+  double retained_block_ratio_auc_gate_steps{};
+  double mean_retained_blocks{};
+  double mean_retained_block_ratio{};
+  std::uint64_t minimum_retained_blocks{};
+  std::uint64_t maximum_retained_blocks{};
+};
+
+struct ReferenceBlockMassConcentrationEvidence {
+  std::uint32_t block_bits{};
+  std::uint64_t block_amplitudes{};
+  std::uint64_t logical_blocks{};
+  double elapsed_ns{};
+  std::vector<ReferenceMassGateEvidence> gates;
+  std::array<ReferenceMassTierSummary, 5U> summaries{};
 };
 
 struct NumericalBudget {
@@ -2054,6 +2104,524 @@ LoadPortfolioCalibration(
   };
 }
 
+[[nodiscard]] constexpr std::array<sparseq::AccuracyContractId, 5U>
+ReferenceMassContracts() noexcept {
+  return {
+      sparseq::AccuracyContractId::kExact,
+      sparseq::AccuracyContractId::kF9999,
+      sparseq::AccuracyContractId::kF99,
+      sparseq::AccuracyContractId::kF95,
+      sparseq::AccuracyContractId::kF90,
+  };
+}
+
+[[nodiscard]] std::string LongDoubleDecimal(long double value) {
+  if (!std::isfinite(value)) {
+    throw std::runtime_error(
+        "reference mass witness cannot serialize a nonfinite value");
+  }
+  std::ostringstream stream;
+  stream.imbue(std::locale::classic());
+  stream << std::scientific
+         << std::setprecision(
+                std::numeric_limits<long double>::max_digits10)
+         << value;
+  if (!stream) {
+    throw std::runtime_error(
+        "reference mass witness decimal serialization failed");
+  }
+  return stream.str();
+}
+
+[[nodiscard]] ReferenceBlockMassConcentrationEvidence
+MakeReferenceBlockMassConcentrationEvidence(
+    std::uint32_t num_qubits, std::uint32_t block_bits,
+    std::size_t gate_count) {
+  if (block_bits > num_qubits || num_qubits >= 63U) {
+    throw std::logic_error(
+        "reference mass concentration received invalid block geometry");
+  }
+  ReferenceBlockMassConcentrationEvidence evidence;
+  evidence.block_bits = block_bits;
+  evidence.block_amplitudes = std::uint64_t{1} << block_bits;
+  evidence.logical_blocks =
+      std::uint64_t{1} << (num_qubits - block_bits);
+  evidence.gates.reserve(gate_count);
+  const auto contracts = ReferenceMassContracts();
+  for (std::size_t index = 0U; index < contracts.size(); ++index) {
+    const sparseq::AccuracyContract contract =
+        sparseq::MakeAccuracyContract(contracts[index]);
+    evidence.summaries[index].contract_id = contract.id;
+    evidence.summaries[index].target_numerator =
+        contract.target_fidelity_squared_numerator;
+    evidence.summaries[index].target_denominator =
+        contract.target_fidelity_squared_denominator;
+    evidence.summaries[index].minimum_retained_blocks =
+        std::numeric_limits<std::uint64_t>::max();
+  }
+  return evidence;
+}
+
+void AppendReferenceBlockMassConcentration(
+    ReferenceBlockMassConcentrationEvidence& evidence,
+    std::uint64_t gate_index,
+    std::span<const std::complex<double>> physical_reference_state) {
+  const std::uint64_t expected_amplitudes =
+      evidence.block_amplitudes * evidence.logical_blocks;
+  if (physical_reference_state.size() != expected_amplitudes) {
+    throw std::logic_error(
+        "reference mass concentration state geometry mismatch");
+  }
+
+  struct BlockMass {
+    long double norm2{};
+    std::uint64_t logical_block_id{};
+  };
+  std::vector<BlockMass> nonzero_masses;
+  nonzero_masses.reserve(
+      static_cast<std::size_t>(evidence.logical_blocks));
+  long double reference_norm2 = 0.0L;
+  for (std::uint64_t block_id = 0U;
+       block_id < evidence.logical_blocks; ++block_id) {
+    const std::uint64_t begin = block_id * evidence.block_amplitudes;
+    long double block_norm2 = 0.0L;
+    bool exact_nonzero = false;
+    for (std::uint64_t offset = 0U;
+         offset < evidence.block_amplitudes; ++offset) {
+      const std::complex<double> amplitude =
+          physical_reference_state[
+              static_cast<std::size_t>(begin + offset)];
+      if (!std::isfinite(amplitude.real()) ||
+          !std::isfinite(amplitude.imag())) {
+        throw std::runtime_error(
+            "reference mass concentration rejects NaN/Inf");
+      }
+      exact_nonzero =
+          exact_nonzero || amplitude.real() != 0.0 ||
+          amplitude.imag() != 0.0;
+      const long double real =
+          static_cast<long double>(amplitude.real());
+      const long double imaginary =
+          static_cast<long double>(amplitude.imag());
+      block_norm2 += real * real + imaginary * imaginary;
+    }
+    if (!std::isfinite(block_norm2) || block_norm2 < 0.0L) {
+      throw std::runtime_error(
+          "reference block mass is not finite and nonnegative");
+    }
+    reference_norm2 += block_norm2;
+    if (exact_nonzero) {
+      // A nonzero IEEE-754 component whose square is unrepresentable in the
+      // accumulator is a fail-closed condition. It must never silently become
+      // an exact-zero block in this descriptive oracle.
+      if (!(block_norm2 > 0.0L)) {
+        throw std::runtime_error(
+            "nonzero reference block has unrepresentable mass");
+      }
+      nonzero_masses.push_back({block_norm2, block_id});
+    }
+  }
+  if (!std::isfinite(reference_norm2) || !(reference_norm2 > 0.0L)) {
+    throw std::runtime_error(
+        "reference mass concentration requires a finite nonzero state");
+  }
+  std::sort(
+      nonzero_masses.begin(), nonzero_masses.end(),
+      [](const BlockMass& left, const BlockMass& right) noexcept {
+        if (left.norm2 != right.norm2) {
+          return left.norm2 > right.norm2;
+        }
+        return left.logical_block_id < right.logical_block_id;
+      });
+
+  ReferenceMassGateEvidence gate;
+  gate.gate_index = gate_index;
+  gate.reference_norm2 = reference_norm2;
+  Sha256 payload_digest;
+  HashDomain(
+      payload_digest,
+      "sparseq-reference-mass-sorted-nonzero-block-payload-v1");
+  payload_digest.UpdateUint64(evidence.block_amplitudes);
+  payload_digest.UpdateUint64(evidence.logical_blocks);
+  payload_digest.UpdateUint64(
+      static_cast<std::uint64_t>(nonzero_masses.size()));
+  for (const BlockMass& block : nonzero_masses) {
+    payload_digest.UpdateUint64(block.logical_block_id);
+    const std::uint64_t begin =
+        block.logical_block_id * evidence.block_amplitudes;
+    for (std::uint64_t offset = 0U;
+         offset < evidence.block_amplitudes; ++offset) {
+      const std::complex<double> amplitude =
+          physical_reference_state[
+              static_cast<std::size_t>(begin + offset)];
+      HashDoubleBits(payload_digest, amplitude.real(), true);
+      HashDoubleBits(payload_digest, amplitude.imag(), true);
+    }
+  }
+  gate.sorted_nonzero_block_payload_digest =
+      "sha256:" + payload_digest.Finalize();
+  gate.exact_nonzero_blocks =
+      static_cast<std::uint64_t>(nonzero_masses.size());
+  gate.exact_nonzero_block_ratio =
+      static_cast<double>(
+          static_cast<long double>(gate.exact_nonzero_blocks) /
+          static_cast<long double>(evidence.logical_blocks));
+
+  std::vector<long double> prefix_mass;
+  prefix_mass.reserve(nonzero_masses.size() + 1U);
+  prefix_mass.push_back(0.0L);
+  for (const BlockMass& block : nonzero_masses) {
+    const long double next = prefix_mass.back() + block.norm2;
+    if (!std::isfinite(next) || next < prefix_mass.back()) {
+      throw std::runtime_error(
+          "reference mass prefix is not finite and monotone");
+    }
+    prefix_mass.push_back(next);
+  }
+
+  const auto contracts = ReferenceMassContracts();
+  std::array<std::uint64_t, 5U> retained_blocks{};
+  std::array<
+      std::optional<
+          ReferenceMassTierEvidence::MassBoundaryCertificate>,
+      5U>
+      boundary_certificates{};
+  retained_blocks[0] = gate.exact_nonzero_blocks;
+  for (std::size_t tier_index = 1U;
+       tier_index < contracts.size(); ++tier_index) {
+    const sparseq::AccuracyContract contract =
+        sparseq::MakeAccuracyContract(contracts[tier_index]);
+    const long double threshold_rhs =
+        reference_norm2 *
+        static_cast<long double>(
+            contract.target_fidelity_squared_numerator);
+    const long double denominator =
+        static_cast<long double>(
+            contract.target_fidelity_squared_denominator);
+    for (std::size_t retained = 1U;
+         retained < prefix_mass.size(); ++retained) {
+      if (prefix_mass[retained] * denominator >=
+          threshold_rhs) {
+        retained_blocks[tier_index] =
+            static_cast<std::uint64_t>(retained);
+        break;
+      }
+    }
+    if (retained_blocks[tier_index] == 0U ||
+        retained_blocks[tier_index] > gate.exact_nonzero_blocks) {
+      throw std::logic_error(
+          "reference mass concentration could not satisfy a tier");
+    }
+    const std::size_t retained =
+        static_cast<std::size_t>(retained_blocks[tier_index]);
+    ReferenceMassTierEvidence::MassBoundaryCertificate
+        certificate;
+    certificate.retained_mass = prefix_mass[retained];
+    certificate.previous_retained_mass =
+        prefix_mass[retained - 1U];
+    certificate.retained_threshold_lhs =
+        certificate.retained_mass * denominator;
+    certificate.previous_threshold_lhs =
+        certificate.previous_retained_mass * denominator;
+    certificate.threshold_rhs = threshold_rhs;
+    if (!std::isfinite(certificate.retained_threshold_lhs) ||
+        !std::isfinite(certificate.previous_threshold_lhs) ||
+        !std::isfinite(certificate.threshold_rhs) ||
+        certificate.retained_mass <
+            certificate.previous_retained_mass ||
+        certificate.retained_threshold_lhs <
+            certificate.threshold_rhs ||
+        certificate.previous_threshold_lhs >=
+            certificate.threshold_rhs) {
+      throw std::logic_error(
+          "reference mass boundary certificate is invalid");
+    }
+    boundary_certificates[tier_index] = certificate;
+  }
+
+  for (std::size_t tier_index = 0U;
+       tier_index < contracts.size(); ++tier_index) {
+    const sparseq::AccuracyContract contract =
+        sparseq::MakeAccuracyContract(contracts[tier_index]);
+    ReferenceMassTierEvidence tier;
+    tier.contract_id = contract.id;
+    tier.target_numerator =
+        contract.target_fidelity_squared_numerator;
+    tier.target_denominator =
+        contract.target_fidelity_squared_denominator;
+    tier.retained_blocks = retained_blocks[tier_index];
+    tier.retained_block_ratio =
+        static_cast<double>(
+            static_cast<long double>(tier.retained_blocks) /
+            static_cast<long double>(evidence.logical_blocks));
+    tier.mass_boundary_certificate =
+        boundary_certificates[tier_index];
+    gate.tiers[tier_index] = tier;
+
+    ReferenceMassTierSummary& summary =
+        evidence.summaries[tier_index];
+    if (summary.retained_blocks_auc_block_gate_steps >
+        std::numeric_limits<std::uint64_t>::max() -
+            tier.retained_blocks) {
+      throw std::overflow_error(
+          "reference mass concentration block-gate AUC overflow");
+    }
+    summary.retained_blocks_auc_block_gate_steps +=
+        tier.retained_blocks;
+    summary.retained_block_ratio_auc_gate_steps +=
+        tier.retained_block_ratio;
+    summary.minimum_retained_blocks =
+        std::min(summary.minimum_retained_blocks,
+                 tier.retained_blocks);
+    summary.maximum_retained_blocks =
+        std::max(summary.maximum_retained_blocks,
+                 tier.retained_blocks);
+  }
+  evidence.gates.push_back(std::move(gate));
+}
+
+void FinalizeReferenceBlockMassConcentration(
+    ReferenceBlockMassConcentrationEvidence& evidence) {
+  if (evidence.gates.empty()) {
+    for (ReferenceMassTierSummary& summary : evidence.summaries) {
+      summary.minimum_retained_blocks = 0U;
+    }
+    return;
+  }
+  const double gate_count =
+      static_cast<double>(evidence.gates.size());
+  for (ReferenceMassTierSummary& summary : evidence.summaries) {
+    summary.mean_retained_blocks =
+        static_cast<double>(
+            summary.retained_blocks_auc_block_gate_steps) /
+        gate_count;
+    summary.mean_retained_block_ratio =
+        summary.retained_block_ratio_auc_gate_steps /
+        gate_count;
+  }
+}
+
+[[nodiscard]] json_object* ReferenceMassTierJson(
+    const ReferenceMassTierEvidence& tier) {
+  json_object* object = json_object_new_object();
+  json_object_object_add(
+      object, "contract_id",
+      json_object_new_string(sparseq::ToString(tier.contract_id)));
+  json_object_object_add(
+      object, "target_squared_fidelity_numerator",
+      json_object_new_uint64(tier.target_numerator));
+  json_object_object_add(
+      object, "target_squared_fidelity_denominator",
+      json_object_new_uint64(tier.target_denominator));
+  json_object_object_add(
+      object, "k_f", json_object_new_uint64(tier.retained_blocks));
+  json_object_object_add(
+      object, "rho_f",
+      json_object_new_double(tier.retained_block_ratio));
+  if (tier.mass_boundary_certificate.has_value()) {
+    const ReferenceMassTierEvidence::MassBoundaryCertificate&
+        certificate = *tier.mass_boundary_certificate;
+    json_object* witness = json_object_new_object();
+    json_object_object_add(
+        witness, "numeric_format",
+        json_object_new_string(
+            "scientific_decimal_long_double_max_digits10"));
+    const std::string retained_mass =
+        LongDoubleDecimal(certificate.retained_mass);
+    const std::string previous_retained_mass =
+        LongDoubleDecimal(certificate.previous_retained_mass);
+    const std::string retained_threshold_lhs =
+        LongDoubleDecimal(certificate.retained_threshold_lhs);
+    const std::string previous_threshold_lhs =
+        LongDoubleDecimal(certificate.previous_threshold_lhs);
+    const std::string threshold_rhs =
+        LongDoubleDecimal(certificate.threshold_rhs);
+    json_object_object_add(
+        witness, "retained_mass_decimal",
+        json_object_new_string(retained_mass.c_str()));
+    json_object_object_add(
+        witness, "previous_retained_mass_decimal",
+        json_object_new_string(previous_retained_mass.c_str()));
+    json_object_object_add(
+        witness, "retained_threshold_lhs_decimal",
+        json_object_new_string(retained_threshold_lhs.c_str()));
+    json_object_object_add(
+        witness, "previous_threshold_lhs_decimal",
+        json_object_new_string(previous_threshold_lhs.c_str()));
+    json_object_object_add(
+        witness, "threshold_rhs_decimal",
+        json_object_new_string(threshold_rhs.c_str()));
+    json_object_object_add(
+        object, "mass_boundary_certificate", witness);
+  } else {
+    json_object_object_add(
+        object, "mass_boundary_certificate", nullptr);
+  }
+  return object;
+}
+
+[[nodiscard]] json_object* ReferenceBlockMassConcentrationJson(
+    const ReferenceBlockMassConcentrationEvidence& evidence) {
+  json_object* object = json_object_new_object();
+  json_object_object_add(
+      object, "schema_version", json_object_new_uint64(1U));
+  json_object_object_add(
+      object, "scope",
+      json_object_new_string(
+          "timer_external_post_gate_cpu_dense_reference_physical_block_"
+          "mass_concentration"));
+  json_object_object_add(
+      object, "role",
+      json_object_new_string(
+          "one_step_exact_reference_descriptive_oracle_headroom_only"));
+  json_object_object_add(
+      object, "deletion_authority",
+      json_object_new_string("none"));
+  json_object_object_add(
+      object, "realized_performance",
+      json_object_new_boolean(false));
+  json_object_object_add(
+      object, "block_coordinate_system",
+      json_object_new_string(
+          "post_layout_physical_state_index_high_bits"));
+  json_object_object_add(
+      object, "mass_definition",
+      json_object_new_string(
+          "sum_of_binary64_complex_component_squares_in_long_double"));
+  json_object_object_add(
+      object, "rho_definition",
+      json_object_new_string(
+          "minimum_retained_blocks_divided_by_all_logical_blocks"));
+  json_object_object_add(
+      object, "ranking_and_tie_break",
+      json_object_new_string(
+          "descending_block_mass_then_ascending_logical_block_id"));
+  json_object_object_add(
+      object, "exact_zero_definition",
+      json_object_new_string(
+          "both_components_compare_equal_to_zero_signed_zero_is_zero"));
+  json_object_object_add(
+      object, "nonfinite_policy",
+      json_object_new_string("fail_closed"));
+  json_object_object_add(
+      object, "auc_definition",
+      json_object_new_string(
+          "right_endpoint_rectangle_over_unit_post_gate_intervals"));
+  json_object_object_add(
+      object, "mass_boundary_certificate_semantics",
+      json_object_new_string(
+          "approximate_tiers_store_long_double_decimal_boundary_products_"
+          "retained_lhs_ge_rhs_previous_lhs_lt_rhs"));
+  json_object_object_add(
+      object, "sorted_payload_digest_semantics",
+      json_object_new_string(
+          "sha256_over_domain_geometry_and_mass_sorted_nonzero_block_ids_"
+          "with_canonical_zero_binary64_payload_bits"));
+  json_object_object_add(
+      object, "long_double_max_digits10",
+      json_object_new_uint64(
+          std::numeric_limits<long double>::max_digits10));
+  json_object_object_add(
+      object, "block_bits",
+      json_object_new_uint64(evidence.block_bits));
+  json_object_object_add(
+      object, "block_amplitudes",
+      json_object_new_uint64(evidence.block_amplitudes));
+  json_object_object_add(
+      object, "logical_blocks",
+      json_object_new_uint64(evidence.logical_blocks));
+  json_object_object_add(
+      object, "gate_count",
+      json_object_new_uint64(evidence.gates.size()));
+  json_object_object_add(
+      object, "evidence_elapsed_ns",
+      json_object_new_double(evidence.elapsed_ns));
+
+  json_object* gates = json_object_new_array_ext(
+      JsonArrayCapacity(evidence.gates.size()));
+  for (const ReferenceMassGateEvidence& gate : evidence.gates) {
+    json_object* gate_object = json_object_new_object();
+    const double reference_norm2 =
+        static_cast<double>(gate.reference_norm2);
+    if (!std::isfinite(reference_norm2) ||
+        !(reference_norm2 > 0.0)) {
+      json_object_put(gate_object);
+      json_object_put(gates);
+      json_object_put(object);
+      throw std::runtime_error(
+          "reference norm2 is not representable in JSON binary64");
+    }
+    json_object_object_add(
+        gate_object, "gate_index",
+        json_object_new_uint64(gate.gate_index));
+    json_object_object_add(
+        gate_object, "reference_norm2",
+        json_object_new_double(reference_norm2));
+    const std::string reference_norm2_decimal =
+        LongDoubleDecimal(gate.reference_norm2);
+    json_object_object_add(
+        gate_object, "reference_norm2_decimal",
+        json_object_new_string(reference_norm2_decimal.c_str()));
+    json_object_object_add(
+        gate_object, "sorted_nonzero_block_payload_digest",
+        json_object_new_string(
+            gate.sorted_nonzero_block_payload_digest.c_str()));
+    json_object_object_add(
+        gate_object, "exact_nonzero_blocks",
+        json_object_new_uint64(gate.exact_nonzero_blocks));
+    json_object_object_add(
+        gate_object, "exact_nonzero_block_ratio",
+        json_object_new_double(gate.exact_nonzero_block_ratio));
+    json_object* tiers = json_object_new_array_ext(
+        JsonArrayCapacity(gate.tiers.size()));
+    for (const ReferenceMassTierEvidence& tier : gate.tiers) {
+      json_object_array_add(tiers, ReferenceMassTierJson(tier));
+    }
+    json_object_object_add(gate_object, "tiers", tiers);
+    json_object_array_add(gates, gate_object);
+  }
+  json_object_object_add(object, "gates", gates);
+
+  json_object* summaries = json_object_new_array_ext(
+      JsonArrayCapacity(evidence.summaries.size()));
+  for (const ReferenceMassTierSummary& summary : evidence.summaries) {
+    json_object* summary_object = json_object_new_object();
+    json_object_object_add(
+        summary_object, "contract_id",
+        json_object_new_string(
+            sparseq::ToString(summary.contract_id)));
+    json_object_object_add(
+        summary_object, "target_squared_fidelity_numerator",
+        json_object_new_uint64(summary.target_numerator));
+    json_object_object_add(
+        summary_object, "target_squared_fidelity_denominator",
+        json_object_new_uint64(summary.target_denominator));
+    json_object_object_add(
+        summary_object, "gate_lifetime_k_f_auc_block_gate_steps",
+        json_object_new_uint64(
+            summary.retained_blocks_auc_block_gate_steps));
+    json_object_object_add(
+        summary_object, "gate_lifetime_rho_f_auc_gate_steps",
+        json_object_new_double(
+            summary.retained_block_ratio_auc_gate_steps));
+    json_object_object_add(
+        summary_object, "mean_k_f",
+        json_object_new_double(summary.mean_retained_blocks));
+    json_object_object_add(
+        summary_object, "mean_rho_f",
+        json_object_new_double(summary.mean_retained_block_ratio));
+    json_object_object_add(
+        summary_object, "minimum_k_f",
+        json_object_new_uint64(summary.minimum_retained_blocks));
+    json_object_object_add(
+        summary_object, "maximum_k_f",
+        json_object_new_uint64(summary.maximum_retained_blocks));
+    json_object_array_add(summaries, summary_object);
+  }
+  json_object_object_add(object, "tier_gate_lifetime_summaries", summaries);
+  return object;
+}
+
 [[nodiscard]] json_object* TraceJson(const sparseq::GateTrace& trace,
                                      std::uint64_t logical_blocks,
                                      const sparseq::Gate& gate) {
@@ -2709,6 +3277,9 @@ void WriteResult(const Options& options,
                  const std::optional<FinalStateObservableAccuracy>&
                      final_state_observable_accuracy,
                  const std::optional<FinalStateEvidence>& final_state_evidence,
+                 const std::optional<
+                     ReferenceBlockMassConcentrationEvidence>&
+                     reference_mass_concentration,
                  const std::string& accuracy_scope,
                  const NumericalBudget& numerical_budget,
                  const PlatformInfo& platform,
@@ -2735,15 +3306,17 @@ void WriteResult(const Options& options,
         "scheduled backend and CPU-dense gate application loops plus "
         "scheduled CPU-dense per-gate differential verification, "
         "original-order CPU-dense gate application loop, and explicit "
-        "finalization; scheduled and original-order final-state exports and "
-        "comparisons, distribution, and observable metrics are performed "
-        "after and excluded from this timer";
+        "finalization; exact-reference block-mass concentration is paused "
+        "out of this interval; scheduled and original-order final-state "
+        "exports and comparisons, distribution, and observable metrics are "
+        "performed after and excluded from this timer";
   } else if (accuracy_scope == kPerGateAccuracyScope) {
     timing_scope =
         "backend gate application plus CPU per-gate differential "
-        "verification and explicit backend finalization; final-state "
-        "exports, comparison, distribution, and observable metrics are "
-        "performed after and excluded from this timer";
+        "verification and explicit backend finalization; exact-reference "
+        "block-mass concentration is paused out of this interval; "
+        "final-state exports, comparison, distribution, and observable "
+        "metrics are performed after and excluded from this timer";
   } else if (accuracy_scope.rfind("final_state_", 0U) == 0U) {
     timing_scope =
         "backend and verification-backend gate application loops plus "
@@ -3198,6 +3771,12 @@ void WriteResult(const Options& options,
       root.get(), "verified_gate_count",
       json_object_new_uint64(
           verified_each_gate ? execution_circuit.gates.size() : 0U));
+  if (reference_mass_concentration.has_value()) {
+    json_object_object_add(
+        root.get(), "reference_block_mass_concentration_trace",
+        ReferenceBlockMassConcentrationJson(
+            *reference_mass_concentration));
+  }
   json_object_object_add(
       root.get(), "verified_final_state",
       json_object_new_boolean(verified_final_state));
@@ -4102,6 +4681,17 @@ int main(int argc, char** argv) {
     std::optional<double> achieved_final_fidelity;
     std::optional<FinalStateObservableAccuracy>
         final_state_observable_accuracy;
+    std::optional<ReferenceBlockMassConcentrationEvidence>
+        reference_mass_concentration;
+    if (options->verify_each_gate && reference) {
+      reference_mass_concentration =
+          MakeReferenceBlockMassConcentrationEvidence(
+              circuit->num_qubits, options->block_bits,
+              circuit->gates.size());
+    }
+    std::optional<std::vector<std::complex<double>>>
+        last_per_gate_reference_state;
+    double reference_mass_concentration_elapsed_ns = 0.0;
     std::string accuracy_scope = "not_computed";
     execution_start = std::chrono::steady_clock::now();
     for (std::size_t gate_index = 0U;
@@ -4114,11 +4704,13 @@ int main(int argc, char** argv) {
                       .gates[gate_index]
                 : circuit->gates[gate_index]);
         if (options->verify_each_gate) {
+          std::vector<std::complex<double>> reference_state =
+              reference->ExportState();
           const Accuracy current =
               CompareStates(
                   CanonicalExportState(
                       *backend, layout_plan->logical_to_physical),
-                  reference->ExportState());
+                  reference_state);
           worst_accuracy.relative_l2 =
               std::max(worst_accuracy.relative_l2, current.relative_l2);
           worst_accuracy.norm_drift =
@@ -4128,6 +4720,35 @@ int main(int argc, char** argv) {
           ValidateMeasuredAccuracy(
               "per-gate differential", current, *options,
               numerical_budget);
+          if (!reference_mass_concentration.has_value()) {
+            throw std::logic_error(
+                "per-gate reference mass concentration was not initialized");
+          }
+          const auto concentration_start =
+              std::chrono::steady_clock::now();
+          if (IsIdentityWireLayout(
+                  layout_plan->logical_to_physical)) {
+            AppendReferenceBlockMassConcentration(
+                *reference_mass_concentration, gate_index,
+                reference_state);
+          } else {
+            const std::vector<std::complex<double>> physical_state =
+                sparseq::PermuteStateLogicalToPhysical(
+                    reference_state,
+                    layout_plan->logical_to_physical);
+            AppendReferenceBlockMassConcentration(
+                *reference_mass_concentration, gate_index,
+                physical_state);
+          }
+          reference_mass_concentration_elapsed_ns +=
+              std::chrono::duration<double, std::nano>(
+                  std::chrono::steady_clock::now() -
+                  concentration_start)
+                  .count();
+          if (gate_index + 1U == circuit->gates.size()) {
+            last_per_gate_reference_state =
+                std::move(reference_state);
+          }
         }
       }
       if (original_order_reference) {
@@ -4151,15 +4772,36 @@ int main(int argc, char** argv) {
           "false-zero decision");
     }
     const auto end = std::chrono::steady_clock::now();
-    const double elapsed_ns = std::chrono::duration<double, std::nano>(
-                                  end - *execution_start)
-                                  .count();
+    const double elapsed_ns_before_mass_exclusion =
+        std::chrono::duration<double, std::nano>(
+            end - *execution_start)
+            .count();
+    const double elapsed_ns = std::max(
+        0.0, elapsed_ns_before_mass_exclusion -
+                 reference_mass_concentration_elapsed_ns);
+    if (reference_mass_concentration.has_value()) {
+      const auto concentration_finalize_start =
+          std::chrono::steady_clock::now();
+      FinalizeReferenceBlockMassConcentration(
+          *reference_mass_concentration);
+      reference_mass_concentration_elapsed_ns +=
+          std::chrono::duration<double, std::nano>(
+              std::chrono::steady_clock::now() -
+              concentration_finalize_start)
+              .count();
+      reference_mass_concentration->elapsed_ns =
+          reference_mass_concentration_elapsed_ns;
+    }
     if (options->verify_each_gate && reference) {
       const std::vector<std::complex<double>> canonical_state =
           CanonicalExportState(
               *backend, layout_plan->logical_to_physical);
-      const std::vector<std::complex<double>> scheduled_reference_state =
-          reference->ExportState();
+      if (!last_per_gate_reference_state.has_value()) {
+        last_per_gate_reference_state = reference->ExportState();
+      }
+      const std::vector<std::complex<double>>&
+          scheduled_reference_state =
+              *last_per_gate_reference_state;
       const Accuracy final_accuracy =
           CompareStates(canonical_state, scheduled_reference_state);
       ValidateMeasuredAccuracy(
@@ -4263,6 +4905,7 @@ int main(int argc, char** argv) {
                 layout_preprocessing_elapsed_ns, *backend, elapsed_ns,
                 measured_accuracy, achieved_final_fidelity,
                 final_state_observable_accuracy, final_state_evidence,
+                reference_mass_concentration,
                 accuracy_scope, numerical_budget, *platform, "PASS",
                 std::nullopt);
   } catch (const std::exception& error) {
@@ -4282,7 +4925,8 @@ int main(int argc, char** argv) {
                     *execution_circuit, *layout_plan,
                     layout_preprocessing_elapsed_ns, *backend, elapsed_ns,
                     std::nullopt, std::nullopt, std::nullopt,
-                    std::nullopt, "failed_before_accuracy_validation",
+                    std::nullopt, std::nullopt,
+                    "failed_before_accuracy_validation",
                     numerical_budget, *platform, "FAIL",
                     std::string{"exception"});
       } catch (const std::exception& write_error) {

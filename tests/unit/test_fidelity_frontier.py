@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -67,6 +68,189 @@ def minimal_checkpoint_item(
             "started_at_monotonic_ns": 1,
             "completed_at_monotonic_ns": 2,
         },
+    }
+
+
+def fake_reference_mass_concentration(
+    config: dict[str, Any],
+    workload: dict[str, Any],
+    *,
+    gate_count: int = 1,
+) -> dict[str, Any]:
+    block_bits = int(config["block_bits"])
+    logical_blocks = 1 << (int(workload["qubits"]) - block_bits)
+    max_digits10 = 36
+
+    def decimal_text(value: Decimal) -> str:
+        return format(value, f".{max_digits10}e")
+
+    base_masses = (
+        Decimal("0.91"),
+        Decimal("0.04"),
+        Decimal("0.025"),
+        Decimal("0.015"),
+        Decimal("0.006"),
+        Decimal("0.003"),
+        Decimal("0.0009"),
+        Decimal("0.0001"),
+    )
+    exact_nonzero = min(logical_blocks, len(base_masses))
+    with localcontext() as context:
+        context.prec = 128
+        selected = base_masses[:exact_nonzero]
+        selected_norm = sum(selected, Decimal(0))
+        masses = [mass / selected_norm for mass in selected]
+        cumulative: list[Decimal] = []
+        running = Decimal(0)
+        for mass in masses:
+            running += mass
+            cumulative.append(running)
+        cumulative[-1] = Decimal(1)
+
+        retained: list[int] = []
+        certificates: list[dict[str, Any] | None] = []
+        for contract_id, numerator, denominator in (
+            runner.REFERENCE_MASS_CONCENTRATION_TIERS
+        ):
+            if contract_id == "exact":
+                retained.append(exact_nonzero)
+                certificates.append(None)
+                continue
+            target = Decimal(numerator) / Decimal(denominator)
+            retained_blocks = next(
+                index + 1
+                for index, mass in enumerate(cumulative)
+                if mass >= target
+            )
+            retained_mass = cumulative[retained_blocks - 1]
+            previous_mass = (
+                Decimal(0)
+                if retained_blocks == 1
+                else cumulative[retained_blocks - 2]
+            )
+            retained.append(retained_blocks)
+            certificates.append(
+                {
+                    "numeric_format":
+                        runner.REFERENCE_MASS_DECIMAL_FORMAT,
+                    "retained_mass_decimal":
+                        decimal_text(retained_mass),
+                    "previous_retained_mass_decimal":
+                        decimal_text(previous_mass),
+                    "retained_threshold_lhs_decimal":
+                        decimal_text(
+                            retained_mass * Decimal(denominator)
+                        ),
+                    "previous_threshold_lhs_decimal":
+                        decimal_text(
+                            previous_mass * Decimal(denominator)
+                        ),
+                    "threshold_rhs_decimal":
+                        decimal_text(Decimal(numerator)),
+                }
+            )
+    gates: list[dict[str, Any]] = []
+    for gate_index in range(gate_count):
+        tiers = [
+            {
+                "contract_id": contract_id,
+                "target_squared_fidelity_numerator": numerator,
+                "target_squared_fidelity_denominator": denominator,
+                "k_f": retained[tier_index],
+                "rho_f": retained[tier_index] / logical_blocks,
+                "mass_boundary_certificate":
+                    certificates[tier_index],
+            }
+            for tier_index, (
+                contract_id,
+                numerator,
+                denominator,
+            ) in enumerate(runner.REFERENCE_MASS_CONCENTRATION_TIERS)
+        ]
+        gates.append(
+            {
+                "gate_index": gate_index,
+                "reference_norm2": 1.0,
+                "reference_norm2_decimal":
+                    decimal_text(Decimal(1)),
+                "sorted_nonzero_block_payload_digest":
+                    "sha256:"
+                    + hashlib.sha256(
+                        json.dumps(
+                            {
+                                "domain": "fake-reference-mass",
+                                "gate_index": gate_index,
+                                "logical_blocks": logical_blocks,
+                                "masses": [
+                                    decimal_text(mass)
+                                    for mass in masses
+                                ],
+                            },
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                    ).hexdigest(),
+                "exact_nonzero_blocks": exact_nonzero,
+                "exact_nonzero_block_ratio":
+                    exact_nonzero / logical_blocks,
+                "tiers": tiers,
+            }
+        )
+    summaries = [
+        {
+            "contract_id": contract_id,
+            "target_squared_fidelity_numerator": numerator,
+            "target_squared_fidelity_denominator": denominator,
+            "gate_lifetime_k_f_auc_block_gate_steps":
+                retained[tier_index] * gate_count,
+            "gate_lifetime_rho_f_auc_gate_steps":
+                (retained[tier_index] / logical_blocks) * gate_count,
+            "mean_k_f": float(retained[tier_index]),
+            "mean_rho_f": retained[tier_index] / logical_blocks,
+            "minimum_k_f": retained[tier_index],
+            "maximum_k_f": retained[tier_index],
+        }
+        for tier_index, (
+            contract_id,
+            numerator,
+            denominator,
+        ) in enumerate(runner.REFERENCE_MASS_CONCENTRATION_TIERS)
+    ]
+    return {
+        "schema_version": 1,
+        "scope": (
+            "timer_external_post_gate_cpu_dense_reference_physical_"
+            "block_mass_concentration"
+        ),
+        "role":
+            "one_step_exact_reference_descriptive_oracle_headroom_only",
+        "deletion_authority": "none",
+        "realized_performance": False,
+        "block_coordinate_system":
+            "post_layout_physical_state_index_high_bits",
+        "mass_definition":
+            "sum_of_binary64_complex_component_squares_in_long_double",
+        "rho_definition":
+            "minimum_retained_blocks_divided_by_all_logical_blocks",
+        "ranking_and_tie_break":
+            "descending_block_mass_then_ascending_logical_block_id",
+        "exact_zero_definition":
+            "both_components_compare_equal_to_zero_signed_zero_is_zero",
+        "nonfinite_policy": "fail_closed",
+        "auc_definition":
+            "right_endpoint_rectangle_over_unit_post_gate_intervals",
+        "mass_boundary_certificate_semantics":
+            runner.REFERENCE_MASS_BOUNDARY_CERTIFICATE_SEMANTICS,
+        "sorted_payload_digest_semantics":
+            runner.REFERENCE_MASS_SORTED_PAYLOAD_DIGEST_SEMANTICS,
+        "long_double_max_digits10": max_digits10,
+        "block_bits": block_bits,
+        "block_amplitudes": 1 << block_bits,
+        "logical_blocks": logical_blocks,
+        "gate_count": gate_count,
+        "evidence_elapsed_ns": 11.0,
+        "gates": gates,
+        "tier_gate_lifetime_summaries": summaries,
     }
 
 
@@ -230,9 +414,11 @@ def fake_execution(
         ),
         "timing_scope": (
             "backend gate application plus CPU per-gate differential "
-            "verification and explicit backend finalization; final-state "
-            "exports, comparison, distribution, and observable metrics "
-            "are performed after and excluded from this timer"
+            "verification and explicit backend finalization; "
+            "exact-reference block-mass concentration is paused out of "
+            "this interval; final-state exports, comparison, distribution, "
+            "and observable metrics are performed after and excluded from "
+            "this timer"
             if verified
             else "backend gate application; final validation excluded"
         ),
@@ -352,6 +538,8 @@ def fake_execution(
                 0.0 if target == 1.0 else math.sqrt(1.0 - achieved),
             "hamming_weight_expectation_error":
                 0.0 if target == 1.0 else math.sqrt(1.0 - achieved),
+            runner.REFERENCE_MASS_CONCENTRATION_FIELD:
+                fake_reference_mass_concentration(config, workload),
         }
     )
     return record
@@ -614,8 +802,324 @@ class FidelityFrontierTest(unittest.TestCase):
             "max_single_qubit_z_expectation_error",
             "hamming_weight_expectation_error",
             "verification_mode",
+            "reference_block_mass_concentration",
         ):
             self.assertIn(key, metrics)
+        concentration = metrics["reference_block_mass_concentration"]
+        self.assertEqual(concentration["gate_count"], 1)
+        self.assertEqual(
+            [tier["contract_id"] for tier in concentration["tiers"]],
+            ["exact", "f9999", "f99", "f95", "f90"],
+        )
+        self.assertEqual(
+            concentration["tiers"][0][
+                "gate_lifetime_k_f_auc_block_gate_steps"
+            ],
+            concentration["exact_nonzero_blocks_by_gate"][0],
+        )
+        self.assertEqual(
+            concentration["mass_boundary_certificate_semantics"],
+            runner.REFERENCE_MASS_BOUNDARY_CERTIFICATE_SEMANTICS,
+        )
+        self.assertEqual(
+            concentration["sorted_payload_digest_semantics"],
+            runner.REFERENCE_MASS_SORTED_PAYLOAD_DIGEST_SEMANTICS,
+        )
+        self.assertEqual(
+            {
+                field: concentration[field]
+                for field in (
+                    "block_coordinate_system",
+                    "mass_definition",
+                    "rho_definition",
+                    "ranking_and_tie_break",
+                    "exact_zero_definition",
+                    "nonfinite_policy",
+                    "auc_definition",
+                )
+            },
+            {
+                "block_coordinate_system":
+                    "post_layout_physical_state_index_high_bits",
+                "mass_definition":
+                    "sum_of_binary64_complex_component_squares_in_"
+                    "long_double",
+                "rho_definition":
+                    "minimum_retained_blocks_divided_by_all_logical_"
+                    "blocks",
+                "ranking_and_tie_break":
+                    "descending_block_mass_then_ascending_logical_"
+                    "block_id",
+                "exact_zero_definition":
+                    "both_components_compare_equal_to_zero_signed_zero_"
+                    "is_zero",
+                "nonfinite_policy": "fail_closed",
+                "auc_definition":
+                    "right_endpoint_rectangle_over_unit_post_gate_"
+                    "intervals",
+            },
+        )
+        self.assertEqual(concentration["long_double_max_digits10"], 36)
+        self.assertRegex(
+            concentration[
+                "sorted_nonzero_block_payload_digest_by_gate"
+            ][0],
+            r"^sha256:[0-9a-f]{64}$",
+        )
+        self.assertEqual(
+            concentration["tiers"][0][
+                "mass_boundary_certificates_by_gate"
+            ],
+            [None],
+        )
+        self.assertEqual(
+            concentration["tiers"][2][
+                "mass_boundary_certificates_by_gate"
+            ][0]["numeric_format"],
+            runner.REFERENCE_MASS_DECIMAL_FORMAT,
+        )
+
+    def test_reference_mass_trace_is_correctness_only_and_required(
+        self,
+    ) -> None:
+        replay_task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[replay_task["workload"]]
+        variant = self.variants[replay_task["variant"]]
+        replay = fake_execution(
+            self.config,
+            workload,
+            variant,
+            replay_task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        del replay[runner.REFERENCE_MASS_CONCENTRATION_FIELD]
+        with self.assertRaisesRegex(
+            ValueError, "reference mass trace is absent"
+        ):
+            runner.validate_execution_record(
+                replay,
+                self.config,
+                workload,
+                variant,
+                replay_task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+
+        timed_task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        timed_workload = self.workloads[timed_task["workload"]]
+        timed_variant = self.variants[timed_task["variant"]]
+        timed = fake_execution(
+            self.config,
+            timed_workload,
+            timed_variant,
+            timed_task,
+            role=runner.TIMED_ROLE,
+        )
+        timed[runner.REFERENCE_MASS_CONCENTRATION_FIELD] = (
+            fake_reference_mass_concentration(
+                self.config, timed_workload
+            )
+        )
+        with self.assertRaisesRegex(
+            ValueError, "timed execution exported timer-external"
+        ):
+            runner.validate_execution_record(
+                timed,
+                self.config,
+                timed_workload,
+                timed_variant,
+                timed_task,
+                role=runner.TIMED_ROLE,
+            )
+
+    def test_reference_mass_trace_mutations_fail_closed(self) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+
+        def add_unknown_root(trace: dict[str, Any]) -> None:
+            trace["unregistered"] = 1
+
+        def change_scope(trace: dict[str, Any]) -> None:
+            trace["scope"] = "backend_timed"
+
+        def change_gate_order(trace: dict[str, Any]) -> None:
+            trace["gates"][0]["gate_index"] = 1
+
+        def change_rho(trace: dict[str, Any]) -> None:
+            trace["gates"][0]["tiers"][2]["rho_f"] = 0.75
+
+        def break_tier_monotonicity(trace: dict[str, Any]) -> None:
+            logical_blocks = trace["logical_blocks"]
+            exact_blocks = trace["gates"][0]["exact_nonzero_blocks"]
+            trace["gates"][0]["tiers"][1].update(
+                {"k_f": 1, "rho_f": 1 / logical_blocks}
+            )
+            trace["gates"][0]["tiers"][2].update(
+                {
+                    "k_f": exact_blocks,
+                    "rho_f": exact_blocks / logical_blocks,
+                }
+            )
+
+        def change_lifetime_auc(trace: dict[str, Any]) -> None:
+            summary_record = trace["tier_gate_lifetime_summaries"][2]
+            summary_record[
+                "gate_lifetime_k_f_auc_block_gate_steps"
+            ] += 1
+
+        mutations = (
+            ("root schema differs", add_unknown_root),
+            ("authority or semantics differ", change_scope),
+            ("gate order differs", change_gate_order),
+            ("rho_F differs from k_F geometry", change_rho),
+            (
+                "mass boundary certificate inequality differs",
+                break_tier_monotonicity,
+            ),
+            ("lifetime AUC or extrema differ", change_lifetime_auc),
+        )
+        for message, mutate in mutations:
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+            mutate(record[runner.REFERENCE_MASS_CONCENTRATION_FIELD])
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    runner.validate_execution_record(
+                        record,
+                        self.config,
+                        workload,
+                        variant,
+                        task,
+                        role=runner.CORRECTNESS_ROLE,
+                    )
+
+    def test_reference_mass_boundary_certificates_fail_closed(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+
+        def decimal_text(trace: dict[str, Any], value: Decimal) -> str:
+            digits = trace["long_double_max_digits10"]
+            return format(value, f".{digits}e")
+
+        monotone_k = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        monotone_trace = monotone_k[
+            runner.REFERENCE_MASS_CONCENTRATION_FIELD
+        ]
+        monotone_tiers = monotone_trace["gates"][0]["tiers"]
+        monotone_tiers[2]["k_f"] = monotone_tiers[3]["k_f"]
+        monotone_tiers[2]["rho_f"] = monotone_tiers[3]["rho_f"]
+        self.assertTrue(
+            all(
+                monotone_tiers[index]["k_f"]
+                >= monotone_tiers[index + 1]["k_f"]
+                for index in range(len(monotone_tiers) - 1)
+            )
+        )
+        with self.assertRaisesRegex(
+            ValueError, "equal k_F has a different mass boundary"
+        ):
+            runner.validate_execution_record(
+                monotone_k,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+
+        invalid_boundary = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        boundary_trace = invalid_boundary[
+            runner.REFERENCE_MASS_CONCENTRATION_FIELD
+        ]
+        boundary_certificate = boundary_trace["gates"][0]["tiers"][2][
+            "mass_boundary_certificate"
+        ]
+        boundary_certificate["previous_retained_mass_decimal"] = (
+            decimal_text(boundary_trace, Decimal("0.99"))
+        )
+        boundary_certificate["previous_threshold_lhs_decimal"] = (
+            decimal_text(boundary_trace, Decimal("9900"))
+        )
+        with self.assertRaisesRegex(
+            ValueError, "mass boundary certificate inequality differs"
+        ):
+            runner.validate_execution_record(
+                invalid_boundary,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+
+        invalid_product = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        product_trace = invalid_product[
+            runner.REFERENCE_MASS_CONCENTRATION_FIELD
+        ]
+        product_certificate = product_trace["gates"][0]["tiers"][3][
+            "mass_boundary_certificate"
+        ]
+        retained_lhs = Decimal(
+            product_certificate["retained_threshold_lhs_decimal"]
+        )
+        product_certificate["retained_threshold_lhs_decimal"] = (
+            decimal_text(product_trace, retained_lhs + Decimal(1))
+        )
+        with self.assertRaisesRegex(
+            ValueError, "decimal product differs"
+        ):
+            runner.validate_execution_record(
+                invalid_product,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
 
     def test_trace_v2_authority_and_receipt_schema_are_mandatory(
         self,

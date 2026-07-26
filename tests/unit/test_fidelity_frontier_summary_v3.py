@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 import tempfile
@@ -426,6 +427,85 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
             self.assertTrue(
                 exact["target_compliance"]["all_replays_compliant"]
             )
+            mass = first["reference_block_mass_concentration"][
+                "heavy_tail_monomial"
+            ]
+            self.assertEqual(
+                mass["cross_variant_reference_agreement"], "PASS"
+            )
+            self.assertEqual(mass["independent_instance_seeds"], 1)
+            self.assertEqual(
+                mass["variant_replays_per_seed"],
+                len(runner.VARIANT_CONTRACT),
+            )
+            self.assertEqual(
+                mass["mass_boundary_certificate_semantics"],
+                runner.REFERENCE_MASS_BOUNDARY_CERTIFICATE_SEMANTICS,
+            )
+            self.assertEqual(
+                mass["sorted_payload_digest_semantics"],
+                runner.REFERENCE_MASS_SORTED_PAYLOAD_DIGEST_SEMANTICS,
+            )
+            self.assertEqual(
+                {
+                    field: mass[field]
+                    for field in (
+                        "block_coordinate_system",
+                        "mass_definition",
+                        "rho_definition",
+                        "ranking_and_tie_break",
+                        "exact_zero_definition",
+                        "nonfinite_policy",
+                        "auc_definition",
+                    )
+                },
+                {
+                    "block_coordinate_system":
+                        "post_layout_physical_state_index_high_bits",
+                    "mass_definition":
+                        "sum_of_binary64_complex_component_squares_in_"
+                        "long_double",
+                    "rho_definition":
+                        "minimum_retained_blocks_divided_by_all_logical_"
+                        "blocks",
+                    "ranking_and_tie_break":
+                        "descending_block_mass_then_ascending_logical_"
+                        "block_id",
+                    "exact_zero_definition":
+                        "both_components_compare_equal_to_zero_signed_"
+                        "zero_is_zero",
+                    "nonfinite_policy": "fail_closed",
+                    "auc_definition":
+                        "right_endpoint_rectangle_over_unit_post_gate_"
+                        "intervals",
+                },
+            )
+            self.assertEqual(mass["long_double_max_digits10"], 36)
+            self.assertRegex(
+                mass["per_seed_curves"][0][
+                    "sorted_nonzero_block_payload_digest_by_gate"
+                ][0],
+                r"^sha256:[0-9a-f]{64}$",
+            )
+            self.assertEqual(len(mass["aggregate_gate_curves"]), 1)
+            self.assertEqual(
+                [
+                    tier["contract_id"]
+                    for tier in mass[
+                        "tier_gate_lifetime_distributions"
+                    ]
+                ],
+                ["exact", "f9999", "f99", "f95", "f90"],
+            )
+            exact_curve = mass["aggregate_gate_curves"][0][
+                "tiers"
+            ][0]
+            self.assertEqual(
+                exact_curve["k_f"]["mean"],
+                mass["aggregate_gate_curves"][0][
+                    "exact_nonzero_blocks"
+                ]["mean"],
+            )
 
     def test_natural_q10_smoke_uses_all_three_workloads(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -462,6 +542,10 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
             self.assertEqual(result["correctness_records"], 18)
             self.assertEqual(result["paired_cells"], 3)
             self.assertEqual(len(result["groups"]), 18)
+            self.assertEqual(
+                set(result["reference_block_mass_concentration"]),
+                {"fixed_hamming", "qaoa_ring", "qft"},
+            )
             self.assertTrue(
                 all(
                     len(group["per_seed_thermal_block"]) == 1
@@ -477,6 +561,76 @@ class FidelityFrontierSummaryV3Test(unittest.TestCase):
                 ),
             )
             self.assertFalse(result["paper_promotion_eligible"])
+
+    def test_reference_mass_summary_rejects_cross_variant_drift(
+        self,
+    ) -> None:
+        config = runner.load_config(self.config_path)
+        workloads = {
+            str(item["id"]): item
+            for item in runner.effective_workloads(
+                config, production=False
+            )
+        }
+        variants = {
+            str(item["id"]): item for item in config["variants"]
+        }
+        correctness: list[dict[str, Any]] = []
+        for task in runner.build_correctness_schedule(
+            config, production=False
+        ):
+            workload = workloads[str(task["workload"])]
+            variant = variants[str(task["variant"])]
+            record = _adapt_c9_record(
+                fake_execution(
+                    config,
+                    workload,
+                    variant,
+                    task,
+                    role=runner.CORRECTNESS_ROLE,
+                ),
+                correctness=True,
+            )
+            metrics = runner.validate_execution_record(
+                record,
+                config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+            correctness.append({**task, "metrics": metrics})
+        second_seed = copy.deepcopy(correctness)
+        for item in second_seed:
+            item["instance_seed"] = 73
+            item["metrics"]["reference_block_mass_concentration"][
+                "auc_definition"
+            ] = "left_endpoint_invalid"
+        with self.assertRaisesRegex(
+            ValueError, "geometry or authority differs across seeds"
+        ):
+            processor._summarize_reference_block_mass_concentration(
+                [*correctness, *second_seed],
+                workloads=workloads,
+                instance_seeds=[41, 73],
+            )
+
+        corrupted = next(
+            item
+            for item in correctness
+            if item["variant"] == "f99_sparse"
+        )
+        corrupted["metrics"]["reference_block_mass_concentration"][
+            "sorted_nonzero_block_payload_digest_by_gate"
+        ][0] = "sha256:" + ("0" * 64)
+        with self.assertRaisesRegex(
+            ValueError, "CPU-reference mass trace differs"
+        ):
+            processor._summarize_reference_block_mass_concentration(
+                correctness,
+                workloads=workloads,
+                instance_seeds=[41],
+            )
 
     def test_hardened_production_cardinality_contracts(self) -> None:
         expected = {

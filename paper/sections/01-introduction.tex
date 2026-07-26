@@ -41,15 +41,18 @@ and reorder matrices.  Bitmap--payload separation, grouped scheduling, cost
 prediction, and charged reordering transfer; deletion authority does not.  A
 ReLU zero is elementwise, whereas a unitary couples a two- or four-amplitude
 complex orbit.  Prediction may rank layouts or backends, but only gate
-semantics or an approximation contract authorizes omission.
+semantics authorizes exact omission; approximate omission requires measured
+removed mass that the fidelity ledger admits, not merely the existence of a
+declared contract.
 
-Sparse quantum systems provide complementary pieces.  Sorted index--amplitude
-arrays suit multicore CPUs~\cite{qblaze2025}; GPU blocks expose structural
-zeros; decision diagrams share substructure; and truncation trades size for
-quality.  None of the audited families in Table~\ref{tab:intro-prior}
-combines exact-orbit authority, packed GPU payload, squared-fidelity
-contracts, legal reordering, and charged dense fallback.  Imposing AI 2:4
-sparsity on a \(2\times2\) gate would instead change the operator.
+Sparse quantum systems provide complementary pieces: sorted index--amplitude
+arrays~\cite{qblaze2025}, GPU blocks, decision diagrams, compressed/tiered
+states, and truncation.  These remain required comparison families.  Our
+bounded-audit distinction is their \emph{intersection}: no row in
+Table~\ref{tab:intro-prior} combines exact-orbit authority, packed GPU payload,
+squared-fidelity receipts, legal reordering, and charged dense fallback.
+Forcing a nonconforming \(2\times2\) gate into AI 2:4 structure by deleting
+nonzero entries instead changes the operator.
 
 Our insight is to separate \emph{authority} from \emph{profitability}.
 \system packs active blocks and GPU-resident IDs, proves complete gate orbits,
@@ -59,7 +62,8 @@ density, expansion, compaction, transformation, and conversion costs choose
 sparse execution or a charged one-way dense path.  Physical-slot repacking and
 truncating basis adaptation remain unimplemented.
 
-Approximation is a separate lane.  Trace-v2 implements exact-rational
+Approximation is separate: the implemented path is retained-mass block
+projection, not yet a basis/codec/decision-diagram portfolio.  Trace-v2 uses
 squared-fidelity floors
 \(F_{\min}\in\{9999/10000,99/100,19/20,9/10\}\), reduced here only for
 exposition while receipts bind denominator-10000 canonical pairs.  Each
@@ -69,7 +73,8 @@ downward-rounded budget.  The contract and boundary cases are tested; achieved
 fidelity and other error metrics remain separate.  Because an earlier
 campaign exposed a few-ULP boundary defect, we make no approximate-performance
 claim until a fresh planner-on trace-v2 campaign and its strong-baseline
-eligibility gates complete.
+eligibility gates complete.  C9 compares four tiers of this one mechanism,
+not all approximation schemes.
 
 \noindent\textbf{Contributions.} This paper makes four contributions:
 

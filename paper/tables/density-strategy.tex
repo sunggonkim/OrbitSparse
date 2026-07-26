@@ -1,27 +1,32 @@
-\begin{table}[t]
+\begin{table*}[t]
   \centering
   \footnotesize
-  \setlength{\tabcolsep}{3pt}
-  \caption{Density is a strategy input, not deletion authority.  The
-  calibrated controller asks which charged path avoids future work; dashed
-  schemes remain future work.}
+  \setlength{\tabcolsep}{2.4pt}
+  \renewcommand{\arraystretch}{1.02}
+  \caption{AI-to-quantum transfer matrix.  Density and mass concentration
+  select among authorized paths; they do not create deletion authority.
+  I/F denote implemented/future.}
   \label{tab:density-strategy}
-  \begin{tabular}{@{}p{0.25\columnwidth}p{0.30\columnwidth}p{0.34\columnwidth}@{}}
+  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}
+      p{0.12\textwidth}p{0.30\textwidth}p{0.20\textwidth}
+      p{0.22\textwidth}p{0.07\textwidth}@{}}
     \toprule
-    Observed regime & Preferred path & Stop/switch signal \\
+    AI lever & Quantum transfer & Useful signal & Omission authority & Status \\
     \midrule
-    Low block/orbit density & exact complete-orbit sparse & join and launch
-      exceed avoided payload \\
-    Support-preserving epoch & affine/phase frame & boundary cost exceeds
-      remaining epoch \\
-    Low block, high in-block density & retained-mass blocks & future skips do
-      not repay norm/sort/publish \\
-    High block, low in-block density & \emph{amplitude/subtile} (future) &
-      selection workspace exceeds saving \\
-    Moderate irregular support & \emph{regular core+residual} (future) &
-      reorder/restore exceeds regularity gain \\
-    High orbit density/collapse & cuStateVec dense & conversion amortizes over
-      calibrated suffix \\
+    Known zero & complete two-/four-input orbit & low \(\rho_o\) &
+      all inputs absent or gate proof & I \\
+    Prediction & rank layout, prefetch, backend & density/lifetime &
+      cost-only; never deletion & I/F \\
+    Threshold/top-\(k\) & measured block mass & low \(\kappa_F^{(b)}\) &
+      mass interval + ledger receipt & I/F \\
+    N:M pattern & regular core + residual & irregular support &
+      format only; residual keeps values & F \\
+    Reordering & legal wire/index/schedule & sparse-epoch lifetime &
+      dependency/bijection proof & I/F \\
+    Rotation & conjugated basis, then optional truncation & mass concentration &
+      transform exact; truncation debited & F \\
+    Switching & sparse/approximate/dense portfolio & charged suffix cost &
+      no new deletion authority & I/F \\
     \bottomrule
-  \end{tabular}
-\end{table}
+  \end{tabular*}
+\end{table*}

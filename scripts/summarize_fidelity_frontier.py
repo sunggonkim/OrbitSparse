@@ -805,6 +805,301 @@ def _seed_block_summaries(
     return result
 
 
+def _mass_concentration_semantics(
+    trace: dict[str, Any],
+) -> dict[str, Any]:
+    require(
+        isinstance(trace, dict),
+        "reference block-mass concentration metric is absent",
+    )
+    return {
+        key: value
+        for key, value in trace.items()
+        if key != "evidence_elapsed_ns"
+    }
+
+
+def _summarize_reference_block_mass_concentration(
+    correctness: list[dict[str, Any]],
+    *,
+    workloads: dict[str, dict[str, Any]],
+    instance_seeds: list[int],
+) -> dict[str, Any]:
+    expected_variants = tuple(runner.VARIANT_CONTRACT)
+    expected_seed_set = set(instance_seeds)
+    by_workload_seed: dict[
+        tuple[str, int], dict[str, dict[str, Any]]
+    ] = defaultdict(dict)
+    for item in correctness:
+        workload_id = str(item.get("workload"))
+        require(
+            workload_id in workloads,
+            "reference mass trace names an unknown workload",
+        )
+        seed = runner.integer(
+            item.get("instance_seed"),
+            f"{workload_id}: reference mass instance seed",
+        )
+        variant_id = str(item.get("variant"))
+        require(
+            variant_id in expected_variants
+            and variant_id not in by_workload_seed[(workload_id, seed)],
+            f"{workload_id}/seed {seed}: reference mass variant is "
+            "unknown or duplicated",
+        )
+        metrics = item.get("metrics")
+        require(
+            isinstance(metrics, dict),
+            f"{workload_id}/seed {seed}: correctness metrics are absent",
+        )
+        trace = metrics.get("reference_block_mass_concentration")
+        require(
+            isinstance(trace, dict),
+            f"{workload_id}/seed {seed}/{variant_id}: reference mass "
+            "metric is absent",
+        )
+        by_workload_seed[(workload_id, seed)][variant_id] = trace
+
+    result: dict[str, Any] = {}
+    for workload_id in workloads:
+        observed_seeds = {
+            seed
+            for candidate_workload, seed in by_workload_seed
+            if candidate_workload == workload_id
+        }
+        require(
+            observed_seeds == expected_seed_set,
+            f"{workload_id}: reference mass seed coverage differs",
+        )
+        per_seed: list[dict[str, Any]] = []
+        canonical_by_seed: list[dict[str, Any]] = []
+        for seed in sorted(observed_seeds):
+            variants = by_workload_seed[(workload_id, seed)]
+            require(
+                tuple(
+                    variant
+                    for variant in expected_variants
+                    if variant in variants
+                )
+                == expected_variants
+                and len(variants) == len(expected_variants),
+                f"{workload_id}/seed {seed}: reference mass variant "
+                "coverage differs",
+            )
+            canonical = variants["vendor_dense"]
+            canonical_semantics = _mass_concentration_semantics(canonical)
+            for variant_id in expected_variants:
+                require(
+                    _mass_concentration_semantics(variants[variant_id])
+                    == canonical_semantics,
+                    f"{workload_id}/seed {seed}: CPU-reference mass "
+                    f"trace differs for {variant_id}",
+                )
+            canonical_by_seed.append(canonical)
+            per_seed.append(
+                {
+                    "instance_seed": seed,
+                    "cross_variant_reference_agreement": "PASS",
+                    "evidence_elapsed_ns_by_variant": {
+                        variant_id: finite(
+                            variants[variant_id].get(
+                                "evidence_elapsed_ns"
+                            ),
+                            (
+                                f"{workload_id}/seed {seed}/"
+                                f"{variant_id}: reference mass elapsed"
+                            ),
+                        )
+                        for variant_id in expected_variants
+                    },
+                    "reference_norm2_by_gate": canonical[
+                        "reference_norm2_by_gate"
+                    ],
+                    "reference_norm2_decimal_by_gate": canonical[
+                        "reference_norm2_decimal_by_gate"
+                    ],
+                    "sorted_nonzero_block_payload_digest_by_gate":
+                        canonical[
+                            "sorted_nonzero_block_payload_digest_by_gate"
+                        ],
+                    "exact_nonzero_blocks_by_gate": canonical[
+                        "exact_nonzero_blocks_by_gate"
+                    ],
+                    "exact_nonzero_block_ratio_by_gate": canonical[
+                        "exact_nonzero_block_ratio_by_gate"
+                    ],
+                    "tiers": canonical["tiers"],
+                }
+            )
+
+        first = canonical_by_seed[0]
+        gate_count = runner.integer(
+            first.get("gate_count"),
+            f"{workload_id}: reference mass gate count",
+            minimum=1,
+        )
+        logical_blocks = runner.integer(
+            first.get("logical_blocks"),
+            f"{workload_id}: reference mass logical blocks",
+            minimum=1,
+        )
+        for trace in canonical_by_seed:
+            require(
+                trace.get("schema_version") == 1
+                and trace.get("scope") == first.get("scope")
+                and trace.get("role") == first.get("role")
+                and trace.get("deletion_authority") == "none"
+                and trace.get("realized_performance") is False
+                and trace.get("block_coordinate_system")
+                == first.get("block_coordinate_system")
+                and trace.get("mass_definition")
+                == first.get("mass_definition")
+                and trace.get("rho_definition")
+                == first.get("rho_definition")
+                and trace.get("ranking_and_tie_break")
+                == first.get("ranking_and_tie_break")
+                and trace.get("exact_zero_definition")
+                == first.get("exact_zero_definition")
+                and trace.get("nonfinite_policy")
+                == first.get("nonfinite_policy")
+                and trace.get("auc_definition")
+                == first.get("auc_definition")
+                and trace.get("mass_boundary_certificate_semantics")
+                == first.get("mass_boundary_certificate_semantics")
+                and trace.get("sorted_payload_digest_semantics")
+                == first.get("sorted_payload_digest_semantics")
+                and trace.get("long_double_max_digits10")
+                == first.get("long_double_max_digits10")
+                and trace.get("block_bits") == first.get("block_bits")
+                and trace.get("block_amplitudes")
+                == first.get("block_amplitudes")
+                and trace.get("logical_blocks") == logical_blocks
+                and trace.get("gate_count") == gate_count,
+                f"{workload_id}: reference mass geometry or authority "
+                "differs across seeds",
+            )
+        aggregate_curves: list[dict[str, Any]] = []
+        for gate_index in range(gate_count):
+            tier_curves: list[dict[str, Any]] = []
+            for tier_index, (
+                contract_id,
+                target_numerator,
+                target_denominator,
+            ) in enumerate(runner.REFERENCE_MASS_CONCENTRATION_TIERS):
+                tier_curves.append(
+                    {
+                        "contract_id": contract_id,
+                        "target_squared_fidelity_numerator":
+                            target_numerator,
+                        "target_squared_fidelity_denominator":
+                            target_denominator,
+                        "k_f": distribution(
+                            trace["tiers"][tier_index][
+                                "k_f_by_gate"
+                            ][gate_index]
+                            for trace in canonical_by_seed
+                        ),
+                        "rho_f": distribution(
+                            trace["tiers"][tier_index][
+                                "rho_f_by_gate"
+                            ][gate_index]
+                            for trace in canonical_by_seed
+                        ),
+                    }
+                )
+            aggregate_curves.append(
+                {
+                    "gate_index": gate_index,
+                    "reference_norm2": distribution(
+                        trace["reference_norm2_by_gate"][gate_index]
+                        for trace in canonical_by_seed
+                    ),
+                    "exact_nonzero_blocks": distribution(
+                        trace["exact_nonzero_blocks_by_gate"][
+                            gate_index
+                        ]
+                        for trace in canonical_by_seed
+                    ),
+                    "exact_nonzero_block_ratio": distribution(
+                        trace["exact_nonzero_block_ratio_by_gate"][
+                            gate_index
+                        ]
+                        for trace in canonical_by_seed
+                    ),
+                    "tiers": tier_curves,
+                }
+            )
+        lifetime_summaries: list[dict[str, Any]] = []
+        for tier_index, (
+            contract_id,
+            target_numerator,
+            target_denominator,
+        ) in enumerate(runner.REFERENCE_MASS_CONCENTRATION_TIERS):
+            lifetime_summaries.append(
+                {
+                    "contract_id": contract_id,
+                    "target_squared_fidelity_numerator":
+                        target_numerator,
+                    "target_squared_fidelity_denominator":
+                        target_denominator,
+                    **{
+                        metric: distribution(
+                            trace["tiers"][tier_index][metric]
+                            for trace in canonical_by_seed
+                        )
+                        for metric in (
+                            "gate_lifetime_k_f_auc_block_gate_steps",
+                            "gate_lifetime_rho_f_auc_gate_steps",
+                            "mean_k_f",
+                            "mean_rho_f",
+                            "minimum_k_f",
+                            "maximum_k_f",
+                        )
+                    },
+                }
+            )
+        result[workload_id] = {
+            "schema_version": 1,
+            "scope": first["scope"],
+            "role": first["role"],
+            "deletion_authority": "none",
+            "realized_performance": False,
+            "block_coordinate_system": first[
+                "block_coordinate_system"
+            ],
+            "mass_definition": first["mass_definition"],
+            "rho_definition": first["rho_definition"],
+            "ranking_and_tie_break": first[
+                "ranking_and_tie_break"
+            ],
+            "exact_zero_definition": first[
+                "exact_zero_definition"
+            ],
+            "nonfinite_policy": first["nonfinite_policy"],
+            "auc_definition": first["auc_definition"],
+            "mass_boundary_certificate_semantics": first[
+                "mass_boundary_certificate_semantics"
+            ],
+            "sorted_payload_digest_semantics": first[
+                "sorted_payload_digest_semantics"
+            ],
+            "long_double_max_digits10": first[
+                "long_double_max_digits10"
+            ],
+            "block_bits": first["block_bits"],
+            "block_amplitudes": first["block_amplitudes"],
+            "logical_blocks": logical_blocks,
+            "gate_count": gate_count,
+            "independent_instance_seeds": len(canonical_by_seed),
+            "variant_replays_per_seed": len(expected_variants),
+            "cross_variant_reference_agreement": "PASS",
+            "per_seed_curves": per_seed,
+            "aggregate_gate_curves": aggregate_curves,
+            "tier_gate_lifetime_distributions": lifetime_summaries,
+        }
+    return result
+
+
 def summarize(
     input_dir: Path,
     config_path: Path,
@@ -1146,6 +1441,13 @@ def summarize(
                 correctness_records=expected_correctness,
             )
 
+    reference_mass_concentration = (
+        _summarize_reference_block_mass_concentration(
+            correctness,
+            workloads=workloads,
+            instance_seeds=axis_instance_seeds,
+        )
+    )
     ratios: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     timed_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for members in pairs.values():
@@ -1752,6 +2054,8 @@ def summarize(
         "budgeted_witness_totals": budgeted_witness_totals,
         "projection_controller_totals":
             projection_controller_totals,
+        "reference_block_mass_concentration":
+            reference_mass_concentration,
         "groups": group_summaries,
         "pareto_by_workload": pareto_by_workload,
         "negative_results_preserved": negative_results,
