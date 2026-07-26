@@ -32,6 +32,7 @@ import os
 import pathlib
 import re
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -70,12 +71,48 @@ _UTC_RE = re.compile(
 )
 _CLOCK_KEYS = frozenset({"cpu", "gpu", "emc"})
 _PREFLIGHT_OUTPUT_LIMIT = 64 * 1024
+_JETSON_CLOCKS_COMMAND = ("/usr/bin/jetson_clocks", "--show")
+_NVPMODEL_COMMAND = ("/usr/sbin/nvpmodel", "-q")
+_SYSFS_SNAPSHOT_COMMAND = ("jetson_sysfs", "snapshot")
 
 
 def utc_now() -> str:
     """Return a canonical UTC timestamp."""
 
     return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _executable_identity(executable: str) -> dict[str, Any]:
+    """Seal the absolute, root-owned executable used by a preflight query."""
+
+    requested = pathlib.Path(executable)
+    if not requested.is_absolute():
+        raise ValueError("clock preflight executable must be an absolute path")
+    resolved = requested.resolve(strict=True)
+    metadata = resolved.stat()
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("clock preflight executable must be a regular file")
+    digest = hashlib.sha256()
+    with resolved.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {
+        "requested_path": str(requested),
+        "resolved_path": str(resolved),
+        "sha256": digest.hexdigest(),
+        "size_bytes": metadata.st_size,
+        "device": metadata.st_dev,
+        "inode": metadata.st_ino,
+        "mode": stat.S_IMODE(metadata.st_mode),
+        "uid": metadata.st_uid,
+        "gid": metadata.st_gid,
+        "mtime_ns": metadata.st_mtime_ns,
+        "root_owned": metadata.st_uid == 0,
+        "group_or_world_writable": (
+            stat.S_IMODE(metadata.st_mode) & 0o022
+        )
+        != 0,
+    }
 
 
 def capture_clock_preflight(
@@ -97,25 +134,48 @@ def capture_clock_preflight(
         raise ValueError("clock preflight timeout must be positive")
     started_utc = utc_now()
     started_ns = time.monotonic_ns()
+    executable_before: dict[str, Any] | None
+    launch_error: str | None = None
     try:
-        completed = subprocess.run(
-            list(command), text=True, capture_output=True, check=False,
-            timeout=float(timeout_seconds),
-        )
-        stdout, stderr = completed.stdout, completed.stderr
-        returncode: int | None = completed.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired as error:
-        stdout = error.stdout or ""
-        stderr = error.stderr or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode("utf-8", errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", errors="replace")
+        executable_before = _executable_identity(command[0])
+    except (OSError, ValueError) as error:
+        executable_before = None
+        stdout = ""
+        stderr = f"executable identity failed: {type(error).__name__}"
         returncode = None
-        timed_out = True
+        timed_out = False
+        launch_error = "executable_identity_failed"
+    else:
+        try:
+            completed = subprocess.run(
+                list(command), text=True, capture_output=True, check=False,
+                timeout=float(timeout_seconds),
+            )
+            stdout, stderr = completed.stdout, completed.stderr
+            returncode = completed.returncode
+            timed_out = False
+        except subprocess.TimeoutExpired as error:
+            stdout = error.stdout or ""
+            stderr = error.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            returncode = None
+            timed_out = True
+            launch_error = "timeout"
+        except OSError as error:
+            stdout = ""
+            stderr = f"command launch failed: {type(error).__name__}"
+            returncode = None
+            timed_out = False
+            launch_error = "command_launch_failed"
     completed_ns = time.monotonic_ns()
     completed_utc = utc_now()
+    try:
+        executable_after = _executable_identity(command[0])
+    except (OSError, ValueError):
+        executable_after = None
 
     def bounded(value: str) -> tuple[str, bool]:
         encoded = value.encode("utf-8", errors="replace")
@@ -138,12 +198,18 @@ def capture_clock_preflight(
         "completed_at_monotonic_ns": completed_ns,
         "returncode": returncode,
         "timed_out": timed_out,
+        "launch_error": launch_error,
         "stdout": stdout,
         "stderr": stderr,
         "stdout_sha256": hashlib.sha256(stdout.encode("utf-8")).hexdigest(),
         "stderr_sha256": hashlib.sha256(stderr.encode("utf-8")).hexdigest(),
         "stdout_truncated": stdout_truncated,
         "stderr_truncated": stderr_truncated,
+        "executable_identity": executable_before,
+        "executable_identity_stable": (
+            executable_before is not None
+            and executable_before == executable_after
+        ),
     }
 
 
@@ -400,6 +466,90 @@ def capture_jetson_sysfs_observation(
     }
 
 
+def _boot_id_sha256(proc_root: pathlib.Path) -> str | None:
+    """Hash the current boot identifier without retaining the identifier."""
+
+    value = _read_sysfs_text(proc_root / "sys/kernel/random/boot_id")
+    if value is None:
+        return None
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _capture_fan_pwm_observations(
+    sysfs_root: pathlib.Path,
+) -> list[dict[str, Any]]:
+    """Capture every readable hwmon pwm1 value with its stable evidence path."""
+
+    observations: list[dict[str, Any]] = []
+    for hwmon in sorted((sysfs_root / "class/hwmon").glob("hwmon*")):
+        raw_pwm = _read_sysfs_text(hwmon / "pwm1")
+        if raw_pwm is None:
+            continue
+        try:
+            pwm = int(raw_pwm, 10)
+        except ValueError:
+            continue
+        if pwm < 0 or pwm > 255:
+            continue
+        try:
+            relative_path = (hwmon / "pwm1").relative_to(sysfs_root)
+        except ValueError:
+            continue
+        observations.append(
+            {
+                "hwmon_name": _read_sysfs_text(hwmon / "name"),
+                "sysfs_path": relative_path.as_posix(),
+                "pwm": pwm,
+            }
+        )
+    return observations
+
+
+def capture_readonly_clock_snapshot(
+    *,
+    sysfs_root: pathlib.Path = pathlib.Path("/sys"),
+    proc_root: pathlib.Path = pathlib.Path("/proc"),
+) -> dict[str, Any]:
+    """Seal an unprivileged Jetson clock, thermal, fan, and boot snapshot.
+
+    Unlike ``jetson_clocks --show``, every source read here is a read-only
+    sysfs/procfs attribute.  Qualification remains contract-driven: capturing
+    a snapshot never by itself proves that clocks are locked or in range.
+    """
+
+    started_utc = utc_now()
+    started_ns = time.monotonic_ns()
+    snapshot = {
+        "source": "jetson_readonly_sysfs_v1",
+        "boot_id_sha256": _boot_id_sha256(proc_root),
+        "sysfs_observation": capture_jetson_sysfs_observation(sysfs_root),
+        "fan_pwm_observations": _capture_fan_pwm_observations(sysfs_root),
+    }
+    stdout = json.dumps(
+        snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    completed_ns = time.monotonic_ns()
+    completed_utc = utc_now()
+    return {
+        "schema_version": 1,
+        "record_type": "clock_preflight",
+        "command": list(_SYSFS_SNAPSHOT_COMMAND),
+        "started_at_utc": started_utc,
+        "completed_at_utc": completed_utc,
+        "started_at_monotonic_ns": started_ns,
+        "completed_at_monotonic_ns": completed_ns,
+        "returncode": 0,
+        "timed_out": False,
+        "stdout": stdout,
+        "stderr": "",
+        "stdout_sha256": hashlib.sha256(stdout.encode("utf-8")).hexdigest(),
+        "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "snapshot": snapshot,
+    }
+
+
 def _merge_sysfs_observation(
     parsed: dict[str, Any], observation: dict[str, Any]
 ) -> dict[str, Any]:
@@ -529,6 +679,7 @@ def _validate_contract(contract: Any) -> tuple[dict[str, Any] | None, list[str]]
         "minimum_thermal_trip_margin_celsius",
         "required_power_mode",
         "required_fan_pwm",
+        "required_fan_hwmon_name",
         "maximum_preflight_age_seconds",
     }
     if not required.issubset(contract) or not set(contract).issubset(
@@ -618,6 +769,11 @@ def _validate_contract(contract: Any) -> tuple[dict[str, Any] | None, list[str]]
         or fan_pwm > 255
     ):
         return None, ["required_fan_pwm_invalid"]
+    fan_name = contract.get("required_fan_hwmon_name")
+    if fan_pwm is not None and (
+        not isinstance(fan_name, str) or not fan_name.strip()
+    ):
+        return None, ["required_fan_hwmon_name_invalid"]
     preflight_age = contract.get("maximum_preflight_age_seconds")
     if preflight_age is not None and (
         isinstance(preflight_age, bool)
@@ -629,11 +785,94 @@ def _validate_contract(contract: Any) -> tuple[dict[str, Any] | None, list[str]]
     return contract, []
 
 
+def _parse_preflight_utc(value: Any) -> dt.datetime | None:
+    if not isinstance(value, str) or _UTC_RE.fullmatch(value) is None:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(
+            value.removesuffix("Z") + "+00:00"
+        )
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo == dt.timezone.utc else None
+
+
+def _validate_preflight_record_envelope(
+    record: dict[str, Any], command: tuple[str, ...]
+) -> list[str]:
+    """Validate timestamps, output seals, and executable identity."""
+
+    reasons: list[str] = []
+    if (
+        record.get("schema_version") != 1
+        or record.get("record_type") != "clock_preflight"
+    ):
+        reasons.append("clock_preflight_record_schema_invalid")
+
+    started_utc = _parse_preflight_utc(record.get("started_at_utc"))
+    completed_utc = _parse_preflight_utc(record.get("completed_at_utc"))
+    started_ns = record.get("started_at_monotonic_ns")
+    completed_ns = record.get("completed_at_monotonic_ns")
+    valid_monotonic = all(
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
+        for value in (started_ns, completed_ns)
+    )
+    if started_utc is None or completed_utc is None:
+        reasons.append("clock_preflight_utc_timestamp_invalid")
+    elif completed_utc < started_utc:
+        reasons.append("clock_preflight_utc_interval_invalid")
+    if not valid_monotonic:
+        reasons.append("clock_preflight_monotonic_timestamp_invalid")
+    elif completed_ns < started_ns:
+        reasons.append("clock_preflight_monotonic_interval_invalid")
+
+    for stream in ("stdout", "stderr"):
+        value = record.get(stream)
+        digest = record.get(f"{stream}_sha256")
+        if (
+            not isinstance(value, str)
+            or not isinstance(digest, str)
+            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or hashlib.sha256(value.encode("utf-8")).hexdigest() != digest
+        ):
+            reasons.append("clock_preflight_output_digest_mismatch")
+    if (
+        record.get("stdout_truncated") is not False
+        or record.get("stderr_truncated") is not False
+    ):
+        reasons.append("clock_preflight_output_truncated")
+
+    if command != _SYSFS_SNAPSHOT_COMMAND:
+        identity = record.get("executable_identity")
+        if not isinstance(identity, dict):
+            reasons.append("clock_preflight_executable_identity_missing")
+        else:
+            try:
+                current_identity = _executable_identity(command[0])
+            except (OSError, ValueError):
+                current_identity = None
+            if current_identity is None or identity != current_identity:
+                reasons.append("clock_preflight_executable_identity_mismatch")
+            if (
+                identity.get("requested_path") != command[0]
+                or identity.get("resolved_path") != command[0]
+                or identity.get("root_owned") is not True
+                or identity.get("group_or_world_writable") is not False
+            ):
+                reasons.append("clock_preflight_executable_untrusted")
+        if record.get("executable_identity_stable") is not True:
+            reasons.append("clock_preflight_executable_identity_unstable")
+    return reasons
+
+
 def validate_clock_preflight(
     records: Iterable[dict[str, Any]],
     *,
     contract: dict[str, Any] | None = None,
     first_sample_monotonic_ns: int | None = None,
+    proc_root: pathlib.Path = pathlib.Path("/proc"),
 ) -> list[str]:
     """Validate the sealed read-only preflight required by the runner.
 
@@ -643,46 +882,338 @@ def validate_clock_preflight(
     power-mode query failed, timed out, or had truncated output.
     """
 
-    required = {
-        ("jetson_clocks", "--show"),
-        ("nvpmodel", "-q"),
-    }
     observed: dict[tuple[str, ...], dict[str, Any]] = {}
+    reasons: list[str] = []
     for record in records:
         if not isinstance(record, dict):
             return ["clock_preflight_record_invalid"]
         command = record.get("command")
         if not isinstance(command, list) or not all(isinstance(item, str) for item in command):
             return ["clock_preflight_command_invalid"]
-        observed[tuple(command)] = record
-    reasons: list[str] = []
+        command_key = tuple(command)
+        if command_key in observed:
+            reasons.append("clock_preflight_duplicate_command")
+            continue
+        observed[command_key] = record
+
+    snapshot_command = _SYSFS_SNAPSHOT_COMMAND
+    root_command = _JETSON_CLOCKS_COMMAND
+    snapshot_mode = snapshot_command in observed
+    required = {
+        snapshot_command if snapshot_mode else root_command,
+        _NVPMODEL_COMMAND,
+    }
+    if snapshot_mode and root_command in observed:
+        required.add(root_command)
+    unexpected = set(observed) - required
+    if unexpected:
+        reasons.append("clock_preflight_unexpected_command")
     for command in sorted(required):
         record = observed.get(command)
         if record is None:
             reasons.append("clock_preflight_command_missing")
             continue
+        reasons.extend(_validate_preflight_record_envelope(record, command))
         if record.get("timed_out") is not False:
             reasons.append("clock_preflight_command_timed_out")
         if record.get("returncode") != 0:
             reasons.append("clock_preflight_command_failed")
-        if record.get("stdout_truncated") is not False or record.get("stderr_truncated") is not False:
-            reasons.append("clock_preflight_output_truncated")
-        for stream in ("stdout", "stderr"):
-            value = record.get(stream)
-            digest = record.get(f"{stream}_sha256")
-            if digest is not None and (
-                not isinstance(value, str)
-                or not isinstance(digest, str)
-                or hashlib.sha256(value.encode("utf-8")).hexdigest() != digest
+        if (
+            command != snapshot_command
+            and record.get("launch_error") is not None
+        ):
+            reasons.append("clock_preflight_command_launch_error")
+
+    validated_snapshot_contract: dict[str, Any] | None = contract
+    if snapshot_mode:
+        validated_snapshot_contract, contract_reasons = _validate_contract(
+            contract
+        )
+        reasons.extend(contract_reasons)
+        if validated_snapshot_contract is None:
+            reasons.append("clock_preflight_snapshot_contract_missing")
+        snapshot_record = observed[snapshot_command]
+        snapshot = snapshot_record.get("snapshot")
+        if (
+            snapshot_record.get("schema_version") != 1
+            or snapshot_record.get("record_type") != "clock_preflight"
+            or not isinstance(snapshot, dict)
+            or set(snapshot)
+            != {
+                "source",
+                "boot_id_sha256",
+                "sysfs_observation",
+                "fan_pwm_observations",
+            }
+            or snapshot.get("source") != "jetson_readonly_sysfs_v1"
+        ):
+            reasons.append("clock_preflight_snapshot_schema_invalid")
+            snapshot = None
+        if snapshot is not None:
+            sealed_stdout = json.dumps(
+                snapshot,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            if snapshot_record.get("stdout") != sealed_stdout:
+                reasons.append("clock_preflight_snapshot_seal_mismatch")
+
+            boot_digest = snapshot.get("boot_id_sha256")
+            current_boot_digest = _boot_id_sha256(proc_root)
+            if (
+                not isinstance(boot_digest, str)
+                or re.fullmatch(r"[0-9a-f]{64}", boot_digest) is None
+                or current_boot_digest is None
             ):
-                reasons.append("clock_preflight_output_digest_mismatch")
+                reasons.append("clock_preflight_boot_id_unavailable")
+            elif boot_digest != current_boot_digest:
+                reasons.append("clock_preflight_boot_id_mismatch")
+
+            observation = snapshot.get("sysfs_observation")
+            if (
+                not isinstance(observation, dict)
+                or observation.get("source") != "jetson_sysfs_v1"
+                or observation.get("source_status") != "complete"
+            ):
+                reasons.append("clock_preflight_sysfs_snapshot_incomplete")
+                observation = None
+
+            if observation is not None and validated_snapshot_contract is not None:
+                expected = validated_snapshot_contract["expected_clocks_mhz"]
+                all_clocks = observation.get("clock_observations_mhz")
+                all_limits = observation.get("clock_limits_mhz")
+                for domain, bounds in sorted(expected.items()):
+                    currents = (
+                        all_clocks.get(domain)
+                        if isinstance(all_clocks, dict)
+                        else None
+                    )
+                    limits = (
+                        all_limits.get(domain)
+                        if isinstance(all_limits, dict)
+                        else None
+                    )
+                    minima = (
+                        limits.get("minimum")
+                        if isinstance(limits, dict)
+                        else None
+                    )
+                    maxima = (
+                        limits.get("maximum")
+                        if isinstance(limits, dict)
+                        else None
+                    )
+                    vectors = (currents, minima, maxima)
+                    valid_vectors = all(
+                        isinstance(values, list)
+                        and bool(values)
+                        and all(
+                            isinstance(value, (int, float))
+                            and not isinstance(value, bool)
+                            and math.isfinite(float(value))
+                            for value in values
+                        )
+                        for values in vectors
+                    )
+                    if not valid_vectors:
+                        reasons.append(
+                            f"clock_preflight_{domain}_snapshot_missing"
+                        )
+                        continue
+                    assert isinstance(currents, list)
+                    assert isinstance(minima, list)
+                    assert isinstance(maxima, list)
+                    numeric_currents = [float(value) for value in currents]
+                    numeric_minima = [float(value) for value in minima]
+                    numeric_maxima = [float(value) for value in maxima]
+                    if not (
+                        len(numeric_currents)
+                        == len(numeric_minima)
+                        == len(numeric_maxima)
+                    ) or any(
+                        current != minimum or minimum != maximum
+                        for current, minimum, maximum in zip(
+                            numeric_currents,
+                            numeric_minima,
+                            numeric_maxima,
+                        )
+                    ):
+                        reasons.append(
+                            f"clock_preflight_{domain}_limits_not_locked"
+                        )
+                    lower = float(bounds["minimum"])
+                    upper = float(bounds["maximum"])
+                    if any(
+                        value < lower or value > upper
+                        for values in (
+                            numeric_currents,
+                            numeric_minima,
+                            numeric_maxima,
+                        )
+                        for value in values
+                    ):
+                        reasons.append(
+                            f"clock_preflight_{domain}_out_of_expected_range"
+                        )
+
+                thermal = observation.get("thermal_trip_observation")
+                signals = (
+                    thermal.get("signals")
+                    if isinstance(thermal, dict)
+                    else None
+                )
+                valid_signals = (
+                    isinstance(signals, list)
+                    and bool(signals)
+                    and all(
+                        isinstance(signal, dict)
+                        and set(signal)
+                        == {
+                            "name",
+                            "value",
+                            "temperature_celsius",
+                            "threshold_celsius",
+                            "margin_celsius",
+                        }
+                        and isinstance(signal.get("name"), str)
+                        and bool(signal["name"])
+                        and signal.get("value") == "off"
+                        and all(
+                            isinstance(signal.get(field), (int, float))
+                            and not isinstance(signal.get(field), bool)
+                            and math.isfinite(float(signal[field]))
+                            for field in (
+                                "temperature_celsius",
+                                "threshold_celsius",
+                                "margin_celsius",
+                            )
+                        )
+                        and float(signal["margin_celsius"]) > 0.0
+                        and math.isclose(
+                            float(signal["threshold_celsius"])
+                            - float(signal["temperature_celsius"]),
+                            float(signal["margin_celsius"]),
+                            rel_tol=0.0,
+                            abs_tol=1.0e-9,
+                        )
+                        for signal in signals
+                    )
+                )
+                if (
+                    not isinstance(thermal, dict)
+                    or thermal.get("status") != "clear"
+                    or not valid_signals
+                ):
+                    reasons.append(
+                        "clock_preflight_thermal_status_not_clear"
+                    )
+                reported_margin = (
+                    thermal.get("minimum_margin_celsius")
+                    if isinstance(thermal, dict)
+                    else None
+                )
+                computed_margin = (
+                    min(float(signal["margin_celsius"]) for signal in signals)
+                    if valid_signals
+                    else None
+                )
+                if (
+                    isinstance(reported_margin, bool)
+                    or not isinstance(reported_margin, (int, float))
+                    or not math.isfinite(float(reported_margin))
+                    or computed_margin is None
+                    or not math.isclose(
+                        float(reported_margin),
+                        computed_margin,
+                        rel_tol=0.0,
+                        abs_tol=1.0e-9,
+                    )
+                ):
+                    reasons.append(
+                        "clock_preflight_thermal_margin_inconsistent"
+                    )
+                required_margin = validated_snapshot_contract.get(
+                    "minimum_thermal_trip_margin_celsius"
+                )
+                if required_margin is not None:
+                    if (
+                        isinstance(reported_margin, bool)
+                        or not isinstance(reported_margin, (int, float))
+                        or not math.isfinite(float(reported_margin))
+                    ):
+                        reasons.append(
+                            "clock_preflight_thermal_margin_missing"
+                        )
+                    elif float(reported_margin) < float(required_margin):
+                        reasons.append(
+                            "clock_preflight_thermal_margin_insufficient"
+                        )
+
+            if validated_snapshot_contract is not None:
+                required_fan_pwm = validated_snapshot_contract.get(
+                    "required_fan_pwm"
+                )
+                if required_fan_pwm is not None:
+                    fans = snapshot.get("fan_pwm_observations")
+                    valid_fans = (
+                        isinstance(fans, list)
+                        and bool(fans)
+                        and all(
+                            isinstance(fan, dict)
+                            and set(fan)
+                            == {"hwmon_name", "sysfs_path", "pwm"}
+                            and isinstance(fan.get("hwmon_name"), str)
+                            and bool(fan["hwmon_name"])
+                            and isinstance(fan.get("sysfs_path"), str)
+                            and re.fullmatch(
+                                r"class/hwmon/hwmon[0-9]+/pwm1",
+                                fan["sysfs_path"],
+                            )
+                            is not None
+                            and isinstance(fan.get("pwm"), int)
+                            and not isinstance(fan.get("pwm"), bool)
+                            and 0 <= fan["pwm"] <= 255
+                            for fan in fans
+                        )
+                        and len(
+                            {
+                                (fan["hwmon_name"], fan["sysfs_path"])
+                                for fan in fans
+                            }
+                        )
+                        == len(fans)
+                    )
+                    if not valid_fans:
+                        reasons.append("clock_preflight_fan_pwm_missing")
+                    else:
+                        required_fan_name = str(
+                            validated_snapshot_contract[
+                                "required_fan_hwmon_name"
+                            ]
+                        )
+                        matching_fans = [
+                            fan
+                            for fan in fans
+                            if fan["hwmon_name"] == required_fan_name
+                        ]
+                        if not matching_fans:
+                            reasons.append(
+                                "clock_preflight_fan_identity_mismatch"
+                            )
+                        elif any(
+                            fan["pwm"] != int(required_fan_pwm)
+                            for fan in matching_fans
+                        ):
+                            reasons.append(
+                                "clock_preflight_fan_pwm_mismatch"
+                            )
 
     if contract is not None:
-        outputs = "\n".join(
-            str(record.get("stdout", "")) for record in observed.values()
-        )
         required_power_mode = contract.get("required_power_mode")
         if required_power_mode is not None:
+            power_record = observed.get(_NVPMODEL_COMMAND, {})
+            outputs = str(power_record.get("stdout", ""))
             modes = re.findall(
                 r"\bNV Power Mode:\s*([^\s]+)", outputs, re.IGNORECASE
             )
@@ -694,7 +1225,10 @@ def validate_clock_preflight(
             ):
                 reasons.append("clock_preflight_power_mode_mismatch")
         required_fan_pwm = contract.get("required_fan_pwm")
-        if required_fan_pwm is not None:
+        if required_fan_pwm is not None and not snapshot_mode:
+            outputs = "\n".join(
+                str(record.get("stdout", "")) for record in observed.values()
+            )
             pwm_values = [
                 int(value)
                 for value in re.findall(
@@ -711,10 +1245,13 @@ def validate_clock_preflight(
         if maximum_age is not None:
             completed = [
                 record.get("completed_at_monotonic_ns")
-                for record in observed.values()
+                for command, record in observed.items()
+                if command in required
             ]
             if (
                 first_sample_monotonic_ns is None
+                or isinstance(first_sample_monotonic_ns, bool)
+                or not isinstance(first_sample_monotonic_ns, int)
                 or not completed
                 or any(
                     isinstance(value, bool) or not isinstance(value, int)
@@ -723,10 +1260,10 @@ def validate_clock_preflight(
             ):
                 reasons.append("clock_preflight_freshness_unavailable")
             else:
-                age_ns = first_sample_monotonic_ns - min(completed)
-                if age_ns < 0:
+                if max(completed) > first_sample_monotonic_ns:
                     reasons.append("clock_preflight_after_telemetry")
-                elif age_ns > float(maximum_age) * 1_000_000_000.0:
+                age_ns = first_sample_monotonic_ns - min(completed)
+                if age_ns > float(maximum_age) * 1_000_000_000.0:
                     reasons.append("clock_preflight_too_old")
     return list(dict.fromkeys(reasons))
 

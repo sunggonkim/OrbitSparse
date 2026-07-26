@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -43,6 +44,31 @@ def main() -> int:
         calibration = temporary_path / "calibration.json"
         circuit = temporary_path / "circuit.json"
 
+        help_result = run(
+            [str(sparseq_run), "--help"], environment=environment
+        )
+        require(help_result.returncode == 0, help_result.stderr)
+        require(
+            "--budgeted-signed-monomial-fast-path"
+            in help_result.stdout
+            and "--no-budgeted-signed-monomial-fast-path"
+            in help_result.stdout
+            and "--budgeted-support-only-fast-path"
+            in help_result.stdout
+            and "--no-budgeted-support-only-fast-path"
+            in help_result.stdout,
+            "CLI help omitted a CUDA budgeted fast-path control",
+        )
+        require(
+            "--gate-scratch-reuse" in help_result.stdout
+            and "--no-gate-scratch-reuse" in help_result.stdout
+            and "--external-diagonal-support-fast-path"
+            in help_result.stdout
+            and "--no-external-diagonal-support-fast-path"
+            in help_result.stdout,
+            "CLI help omitted a same-binary exact-backend control",
+        )
+
         builtin_cases = (
             ("affine-reversible", 7, 3, 7, 1),
             ("phase-heavy", 7, 2, 9, 4),
@@ -77,8 +103,61 @@ def main() -> int:
             second_record = json.loads(second.stdout)
             require(first_record["status"] == "PASS", f"{builtin} did not pass")
             require(
+                first_record["accuracy_contract_id"] == "exact"
+                and first_record[
+                    "accuracy_contract_target_squared_fidelity"
+                ]
+                == 1.0
+                and first_record["approximation_policy_name"] is None
+                and first_record["approximation_backend_role"] is None
+                and first_record["approximation_policy_digest"] is None
+                and first_record[
+                    "approximation_policy_digest_algorithm"
+                ]
+                is None
+                and first_record["approximation_receipts"] is None,
+                f"{builtin} changed the default exact execution contract",
+            )
+            require(
                 first_record["active_id_orbit_planner"] is False,
                 f"{builtin} lost the default-off planner invariant",
+            )
+            require(
+                first_record["external_diagonal_support_fast_path"] is True
+                and first_record[
+                    "external_diagonal_support_fast_path_commits"
+                ]
+                == 0
+                and isinstance(
+                    first_record["execution_policy_digest"], str
+                )
+                and first_record["execution_policy_digest"].startswith(
+                    "sha256:"
+                )
+                and len(first_record["execution_policy_digest"]) == 71
+                and first_record[
+                    "execution_policy_digest_algorithm"
+                ]
+                == "sha256"
+                and first_record["execution_policy_digest_scope"]
+                == "complete_cli_backend_execution_policy_v1",
+                f"{builtin} omitted exact execution-policy evidence",
+            )
+            require(
+                first_record[
+                    "sorted_inverse_publication_fast_path"
+                ]
+                is True
+                and first_record["sparse_inverse_radix_sort_builds"] == 0
+                and first_record[
+                    "sparse_inverse_sorted_validation_builds"
+                ]
+                == 0
+                and first_record[
+                    "external_all_active_direct_commits"
+                ]
+                == 0,
+                f"{builtin} lost default inverse-publication evidence",
             )
             require(
                 first_record["zero_estimator_shadow"] is False,
@@ -131,10 +210,13 @@ def main() -> int:
                 f"{builtin} enabled timer-external evidence without opt-in",
             )
             require(
-                first_record["structural_false_zero_events"] is None
+                first_record["structural_zero_authority"]
+                == "not_applicable"
+                and first_record["structural_zero_decisions"] == 0
+                and first_record["structural_false_zero_events"] == 0
                 and first_record["structural_false_zero_measurement"]
-                == "not_measured_by_final_state_export",
-                f"{builtin} manufactured a structural false-zero count",
+                == "not_applicable_no_structural_zero_deletion",
+                f"{builtin} emitted ambiguous dense structural-zero evidence",
             )
             first_trace = first_record["gate_traces"][0]
             require(
@@ -172,6 +254,956 @@ def main() -> int:
                 and first_trace["zero_estimator_observations"] == 0,
                 f"{builtin} fabricated estimator evidence while disabled",
             )
+            require(
+                first_trace["structural_zero_authority"]
+                == "not_applicable"
+                and first_trace["structural_zero_decisions"] == 0
+                and first_trace["structural_false_zero_events"] == 0,
+                f"{builtin} fabricated a dense structural deletion",
+            )
+            require(
+                first_trace["sparse_inverse_radix_sort_builds"] == 0
+                and first_trace[
+                    "sparse_inverse_sorted_validation_builds"
+                ]
+                == 0
+                and first_trace[
+                    "external_all_active_direct_commits"
+                ]
+                == 0
+                and first_trace[
+                    "external_diagonal_support_fast_path_commits"
+                ]
+                == 0,
+                f"{builtin} fabricated sparse-inverse construction",
+            )
+
+        explicit_exact = run(
+            [
+                str(sparseq_run),
+                "--builtin",
+                "ghz",
+                "--qubits",
+                "4",
+                "--backend",
+                "cpu_reference",
+                "--accuracy-contract",
+                "exact",
+                "--output",
+                "-",
+            ],
+            environment=environment,
+        )
+        require(
+            explicit_exact.returncode == 0,
+            "a non-budgeted backend rejected the common explicit exact "
+            f"contract: {explicit_exact.stderr}",
+        )
+        explicit_exact_record = json.loads(explicit_exact.stdout)
+        require(
+            explicit_exact_record["accuracy_contract_id"] == "exact"
+            and explicit_exact_record[
+                "accuracy_contract_target_squared_fidelity"
+            ]
+            == 1.0
+            and explicit_exact_record["approximation_policy_digest"] is None,
+            "the explicit exact contract fabricated approximation evidence",
+        )
+
+        budgeted_circuit = temporary_path / "budgeted-rx.json"
+        angle = 0.01
+        cosine = math.cos(angle / 2.0)
+        sine = math.sin(angle / 2.0)
+        budgeted_circuit.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "num_qubits": 4,
+                    "seed": 90210,
+                    "gates": [
+                        {
+                            "name": "small-rx",
+                            "targets": [2],
+                            "controls": [],
+                            "matrix": [
+                                [cosine, 0.0],
+                                [0.0, -sine],
+                                [0.0, -sine],
+                                [cosine, 0.0],
+                            ],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        diagonal_circuit = temporary_path / "external-rz.json"
+        diagonal_circuit.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "num_qubits": 4,
+                    "seed": 90211,
+                    "gates": [
+                        {
+                            "name": "external-rz",
+                            "targets": [2],
+                            "controls": [],
+                            "matrix": [
+                                [cosine, -sine],
+                                [0.0, 0.0],
+                                [0.0, 0.0],
+                                [cosine, sine],
+                            ],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        budgeted_base = [
+            str(sparseq_run),
+            "--circuit",
+            str(budgeted_circuit),
+            "--backend",
+            "block_sparse_budgeted",
+            "--precision",
+            "fp64",
+            "--block-bits",
+            "1",
+            "--approximation-interval",
+            "1",
+            "--output",
+            "-",
+        ]
+        contract_targets = {
+            "exact": 1.0,
+            "f9999": 0.9999,
+            "f99": 0.99,
+            "f95": 0.95,
+            "f90": 0.90,
+        }
+        policy_digests: set[str] = set()
+        contract_policy_digests: dict[str, str] = {}
+        for contract_id, target in contract_targets.items():
+            policy_arguments = (
+                [
+                    "--approximation-policy",
+                    "block-l2",
+                    "--block-l2-threshold",
+                    "0.006",
+                ]
+                if contract_id == "f90"
+                else [
+                    "--approximation-policy",
+                    "retained-mass",
+                    "--minimum-retained-mass",
+                    "0",
+                ]
+            )
+            result = run(
+                budgeted_base
+                + ["--accuracy-contract", contract_id]
+                + policy_arguments,
+                environment=environment,
+            )
+            require(result.returncode == 0, result.stderr)
+            record = json.loads(result.stdout)
+            require(
+                record["status"] == "PASS"
+                and record["backend"] == "block_sparse_budgeted",
+                f"{contract_id} did not execute the budgeted backend",
+            )
+            require(
+                record["approximation_backend_role"]
+                == (
+                    "export_based_cpu_correctness_oracle_"
+                    "not_performance_backend"
+                ),
+                f"{contract_id} could be mistaken for a performance backend",
+            )
+            require(
+                record["accuracy_contract_id"] == contract_id
+                and abs(
+                    record[
+                        "accuracy_contract_target_squared_fidelity"
+                    ]
+                    - target
+                )
+                <= 1.0e-15,
+                f"{contract_id} lost its immutable accuracy contract",
+            )
+            require(
+                record["accuracy_validated"] is True
+                and record["achieved_final_fidelity"] is not None
+                and record["achieved_final_fidelity_squared"]
+                == record["achieved_final_fidelity"]
+                and record["achieved_final_fidelity"] + 2.0e-12
+                >= target
+                and record["norm_drift"]
+                <= record["norm_drift_tolerance"],
+                f"{contract_id} did not satisfy the registered acceptance rule",
+            )
+            digest = record["approximation_policy_digest"]
+            require(
+                isinstance(digest, str)
+                and digest.startswith("sha256:")
+                and len(digest) == 71
+                and set(digest[7:]) != {"0"},
+                f"{contract_id} emitted an unbound policy digest",
+            )
+            require(
+                record["approximation_policy_digest_algorithm"]
+                == "sha256"
+                and record[
+                    "approximation_experiment_policy_digest_algorithm"
+                ]
+                == "sha256",
+                f"{contract_id} mislabeled a policy digest algorithm",
+            )
+            policy_digests.add(digest)
+            contract_policy_digests[contract_id] = digest
+            require(
+                record["approximation_semantic_generation"] == 1
+                and record["approximation_counters"]["policy_attempts"]
+                == (0 if contract_id == "exact" else 1),
+                f"{contract_id} emitted inconsistent ledger counters",
+            )
+            if contract_id == "exact":
+                require(
+                    record["approximation_receipt_count"] == 0
+                    and record["approximation_cumulative_debit"] == 0.0
+                    and record["relative_l2"] <= 1.0e-12,
+                    "exact contract performed a deliberate deletion",
+                )
+            else:
+                require(
+                    record["approximation_receipt_count"] == 1
+                    and record["approximation_cumulative_debit"] > 0.0
+                    and record["approximation_counters"][
+                        "approximation_commits"
+                    ]
+                    == 1
+                    and record["approximation_receipts"][0][
+                        "policy_digest"
+                    ]
+                    == digest
+                    and record["approximation_receipts"][0][
+                        "policy_digest_algorithm"
+                    ]
+                    == "sha256"
+                    and record["approximation_receipts"][0][
+                        "contract_id"
+                    ]
+                    == contract_id,
+                    f"{contract_id} did not publish a bound receipt",
+                )
+        require(
+            len(policy_digests) == len(contract_targets),
+            "policy digest did not bind every accuracy contract and policy",
+        )
+        digest_variants = (
+            [
+                "--accuracy-contract",
+                "f99",
+                "--approximation-policy",
+                "retained-mass",
+                "--minimum-retained-mass",
+                "0.5",
+            ],
+            [
+                "--accuracy-contract",
+                "f99",
+                "--approximation-policy",
+                "retained-mass",
+                "--minimum-retained-mass",
+                "0",
+                "--approximation-interval",
+                "2",
+            ],
+            [
+                "--accuracy-contract",
+                "f90",
+                "--approximation-policy",
+                "block-l2",
+                "--block-l2-threshold",
+                "0.004",
+            ],
+        )
+        variant_digests: set[str] = set()
+        for arguments in digest_variants:
+            variant = run(
+                budgeted_base + arguments,
+                environment=environment,
+            )
+            require(variant.returncode == 0, variant.stderr)
+            variant_record = json.loads(variant.stdout)
+            variant_digests.add(
+                variant_record["approximation_policy_digest"]
+            )
+        require(
+            len(variant_digests) == len(digest_variants)
+            and contract_policy_digests["f99"] not in variant_digests
+            and contract_policy_digests["f90"] not in variant_digests,
+            "policy digest did not bind every policy parameter",
+        )
+
+        invalid_budgeted_cases = (
+            (
+                budgeted_base
+                + [
+                    "--accuracy-contract",
+                    "f99",
+                    "--precision",
+                    "fp32",
+                ],
+                "require fp64",
+            ),
+            (
+                budgeted_base
+                + [
+                    "--accuracy-contract",
+                    "f99",
+                    "--minimum-retained-mass",
+                    "1.1",
+                ],
+                "must be in [0, 1]",
+            ),
+            (
+                budgeted_base
+                + [
+                    "--accuracy-contract",
+                    "f99",
+                    "--approximation-policy",
+                    "block-l2",
+                    "--minimum-retained-mass",
+                    "0.9",
+                ],
+                "requires --approximation-policy retained-mass",
+            ),
+            (
+                budgeted_base
+                + [
+                    "--accuracy-contract",
+                    "f99",
+                    "--approximation-interval",
+                    "0",
+                ],
+                "must be positive",
+            ),
+            (
+                [
+                    str(sparseq_run),
+                    "--builtin",
+                    "ghz",
+                    "--qubits",
+                    "4",
+                    "--backend",
+                    "block_sparse",
+                    "--accuracy-contract",
+                    "f99",
+                    "--output",
+                    "-",
+                ],
+                "require --backend block_sparse_budgeted",
+            ),
+            (
+                budgeted_base
+                + [
+                    "--verification-backend",
+                    "block_sparse_budgeted",
+                ],
+                "cannot be used as a verification backend",
+            ),
+            (
+                [
+                    str(sparseq_run),
+                    "--builtin",
+                    "ghz",
+                    "--qubits",
+                    "4",
+                    "--backend",
+                    "cpu_reference",
+                    "--budgeted-signed-monomial-fast-path",
+                    "--output",
+                    "-",
+                ],
+                "require --backend block_sparse_budgeted_cuda",
+            ),
+            (
+                budgeted_base
+                + ["--no-budgeted-signed-monomial-fast-path"],
+                "require --backend block_sparse_budgeted_cuda",
+            ),
+            (
+                [
+                    str(sparseq_run),
+                    "--builtin",
+                    "ghz",
+                    "--qubits",
+                    "4",
+                    "--backend",
+                    "cpu_reference",
+                    "--budgeted-support-only-fast-path",
+                    "--output",
+                    "-",
+                ],
+                "require --backend block_sparse_budgeted_cuda",
+            ),
+            (
+                budgeted_base
+                + ["--no-budgeted-support-only-fast-path"],
+                "require --backend block_sparse_budgeted_cuda",
+            ),
+            (
+                budgeted_base
+                + [
+                    "--budgeted-projection-mode",
+                    "mass_epoch_scoped",
+                ],
+                "require --backend block_sparse_budgeted_cuda",
+            ),
+            (
+                [
+                    str(sparseq_run),
+                    "--circuit",
+                    str(budgeted_circuit),
+                    "--backend",
+                    "block_sparse_budgeted_cuda",
+                    "--precision",
+                    "fp64",
+                    "--block-bits",
+                    "1",
+                    "--accuracy-contract",
+                    "f99",
+                    "--budgeted-projection-mode",
+                    "fixed_scoped",
+                    "--minimum-avoided-block-gate-uses",
+                    "1",
+                    "--output",
+                    "-",
+                ],
+                "requires --budgeted-projection-mode mass_epoch_scoped",
+            ),
+        )
+        for command, diagnostic in invalid_budgeted_cases:
+            invalid_budgeted = run(command, environment=environment)
+            require(
+                invalid_budgeted.returncode == 1,
+                f"invalid budgeted arguments passed: {command}",
+            )
+            require(
+                diagnostic in invalid_budgeted.stderr,
+                "invalid budgeted arguments lacked diagnostic "
+                f"{diagnostic!r}: {invalid_budgeted.stderr}",
+            )
+
+        cuda_budgeted_base = [
+            str(sparseq_run),
+            "--circuit",
+            str(budgeted_circuit),
+            "--backend",
+            "block_sparse_budgeted_cuda",
+            "--precision",
+            "fp64",
+            "--block-bits",
+            "1",
+            "--accuracy-contract",
+            "exact",
+            "--approximation-interval",
+            "2",
+            "--output",
+            "-",
+        ]
+        cuda_fast = run(
+            cuda_budgeted_base
+            + [
+                "--budgeted-signed-monomial-fast-path",
+                "--budgeted-support-only-fast-path",
+            ],
+            environment=environment,
+        )
+        if cuda_fast.returncode == 0:
+            diagonal_base = [
+                str(sparseq_run),
+                "--circuit",
+                str(diagonal_circuit),
+                "--backend",
+                "block_sparse_cuda",
+                "--precision",
+                "fp64",
+                "--block-bits",
+                "1",
+                "--no-certified-support",
+                "--final-state-evidence",
+                "--output",
+                "-",
+            ]
+            diagonal_fast = run(
+                diagonal_base
+                + ["--external-diagonal-support-fast-path"],
+                environment=environment,
+            )
+            diagonal_slow = run(
+                diagonal_base
+                + ["--no-external-diagonal-support-fast-path"],
+                environment=environment,
+            )
+            require(diagonal_fast.returncode == 0, diagonal_fast.stderr)
+            require(diagonal_slow.returncode == 0, diagonal_slow.stderr)
+            diagonal_fast_record = json.loads(diagonal_fast.stdout)
+            diagonal_slow_record = json.loads(diagonal_slow.stdout)
+            fast_trace = diagonal_fast_record["gate_traces"][0]
+            slow_trace = diagonal_slow_record["gate_traces"][0]
+            require(
+                diagonal_fast_record["final_state_digest"]
+                == diagonal_slow_record["final_state_digest"]
+                and diagonal_fast_record["exact_support_digest"]
+                == diagonal_slow_record["exact_support_digest"],
+                "external diagonal fast-path A/B changed exact state evidence",
+            )
+            require(
+                diagonal_fast_record["execution_policy_digest"]
+                != diagonal_slow_record["execution_policy_digest"],
+                "execution-policy digest did not bind the external diagonal "
+                "fast-path ablation",
+            )
+            require(
+                fast_trace["support_proof"]
+                == "diagonal_support_nonexpanding"
+                and fast_trace["data_motion"]
+                == "sparse_payload_support_nonexpanding"
+                and fast_trace["candidate_blocks"] == 1
+                and fast_trace[
+                    "external_diagonal_support_fast_path_commits"
+                ]
+                == 1
+                and slow_trace["support_proof"]
+                == "post_gate_exact_reduction"
+                and slow_trace["candidate_blocks"] == 2
+                and slow_trace[
+                    "external_diagonal_support_fast_path_commits"
+                ]
+                == 0
+                and diagonal_fast_record["peak_allocated_bytes"]
+                < diagonal_slow_record["peak_allocated_bytes"],
+                "external diagonal fast-path CLI evidence did not expose "
+                "support and memory savings",
+            )
+            cuda_default_support = run(
+                cuda_budgeted_base
+                + ["--budgeted-signed-monomial-fast-path"],
+                environment=environment,
+            )
+            require(
+                cuda_default_support.returncode == 0,
+                cuda_default_support.stderr,
+            )
+            cuda_slow = run(
+                cuda_budgeted_base
+                + [
+                    "--no-budgeted-signed-monomial-fast-path",
+                    "--budgeted-support-only-fast-path",
+                ],
+                environment=environment,
+            )
+            require(cuda_slow.returncode == 0, cuda_slow.stderr)
+            cuda_support_slow = run(
+                cuda_budgeted_base
+                + [
+                    "--budgeted-signed-monomial-fast-path",
+                    "--no-budgeted-support-only-fast-path",
+                ],
+                environment=environment,
+            )
+            require(
+                cuda_support_slow.returncode == 0,
+                cuda_support_slow.stderr,
+            )
+            cuda_scratch_off = run(
+                cuda_budgeted_base
+                + [
+                    "--budgeted-signed-monomial-fast-path",
+                    "--budgeted-support-only-fast-path",
+                    "--no-gate-scratch-reuse",
+                ],
+                environment=environment,
+            )
+            require(
+                cuda_scratch_off.returncode == 0,
+                cuda_scratch_off.stderr,
+            )
+            cuda_fixed_scoped = run(
+                cuda_budgeted_base
+                + [
+                    "--accuracy-contract",
+                    "f99",
+                    "--approximation-interval",
+                    "1",
+                    "--budgeted-projection-mode",
+                    "fixed_scoped",
+                ],
+                environment=environment,
+            )
+            require(
+                cuda_fixed_scoped.returncode == 0,
+                cuda_fixed_scoped.stderr,
+            )
+            cuda_mass_epoch = run(
+                cuda_budgeted_base
+                + [
+                    "--accuracy-contract",
+                    "f99",
+                    "--budgeted-projection-mode",
+                    "mass_epoch_scoped",
+                    "--minimum-avoided-block-gate-uses",
+                    "0",
+                ],
+                environment=environment,
+            )
+            require(
+                cuda_mass_epoch.returncode == 0,
+                cuda_mass_epoch.stderr,
+            )
+            fast_record = json.loads(cuda_fast.stdout)
+            default_support_record = json.loads(
+                cuda_default_support.stdout
+            )
+            slow_record = json.loads(cuda_slow.stdout)
+            support_slow_record = json.loads(
+                cuda_support_slow.stdout
+            )
+            scratch_off_record = json.loads(cuda_scratch_off.stdout)
+            fixed_scoped_record = json.loads(cuda_fixed_scoped.stdout)
+            mass_epoch_record = json.loads(cuda_mass_epoch.stdout)
+            expected_scope = (
+                "cuda_backend_contract_trigger_retained_mass_precision_"
+                "geometry_signed_monomial_support_only_projection_mode_"
+                "ordered_epoch_plan_roi_threshold"
+            )
+            require(
+                fast_record["approximation_policy_config"][
+                    "budgeted_signed_monomial_fast_path"
+                ]
+                is True
+                and slow_record["approximation_policy_config"][
+                    "budgeted_signed_monomial_fast_path"
+                ]
+                is False,
+                "CUDA budgeted CLI did not record the explicit fast-path "
+                "ablation",
+            )
+            require(
+                fast_record["approximation_policy_config"][
+                    "budgeted_support_only_fast_path"
+                ]
+                is True
+                and slow_record["approximation_policy_config"][
+                    "budgeted_support_only_fast_path"
+                ]
+                is True
+                and support_slow_record[
+                    "approximation_policy_config"
+                ]["budgeted_support_only_fast_path"]
+                is False,
+                "CUDA budgeted records omitted the explicit support-only "
+                "classifier ablation",
+            )
+            require(
+                default_support_record[
+                    "approximation_policy_config"
+                ]["budgeted_support_only_fast_path"]
+                is True
+                and default_support_record[
+                    "approximation_policy_digest"
+                ]
+                == fast_record["approximation_policy_digest"]
+                and default_support_record[
+                    "approximation_experiment_policy_digest"
+                ]
+                == fast_record[
+                    "approximation_experiment_policy_digest"
+                ],
+                "CUDA budgeted support-only default differs from explicit "
+                "enablement",
+            )
+            require(
+                fast_record["approximation_policy_digest"]
+                != slow_record["approximation_policy_digest"]
+                and fast_record[
+                    "approximation_experiment_policy_digest"
+                ]
+                != slow_record[
+                    "approximation_experiment_policy_digest"
+                ],
+                "CUDA and experiment policy digests did not bind the "
+                "fast-path ablation",
+            )
+            require(
+                fast_record["approximation_policy_digest"]
+                != support_slow_record[
+                    "approximation_policy_digest"
+                ]
+                and fast_record[
+                    "approximation_experiment_policy_digest"
+                ]
+                != support_slow_record[
+                    "approximation_experiment_policy_digest"
+                ],
+                "CUDA and experiment policy digests did not bind the "
+                "support-only ablation",
+            )
+            require(
+                fast_record["gate_scratch_reuse"] is True
+                and fast_record["approximation_policy_config"][
+                    "gate_scratch_reuse"
+                ]
+                is True
+                and scratch_off_record["gate_scratch_reuse"] is False
+                and scratch_off_record["approximation_policy_config"][
+                    "gate_scratch_reuse"
+                ]
+                is False
+                and fast_record["approximation_policy_config"][
+                    "gate_scratch_reuse_effective"
+                ]
+                is False
+                and scratch_off_record["approximation_policy_config"][
+                    "gate_scratch_reuse_effective"
+                ]
+                is False
+                and fast_record["approximation_policy_digest"]
+                == scratch_off_record["approximation_policy_digest"]
+                and fast_record[
+                    "approximation_experiment_policy_digest"
+                ]
+                == scratch_off_record[
+                    "approximation_experiment_policy_digest"
+                ],
+                "unused exact-backend gate scratch flag leaked into the "
+                "CUDA budgeted semantic policy digest",
+            )
+            require(
+                fast_record["approximation_policy_digest_scope"]
+                == expected_scope
+                and slow_record["approximation_policy_digest_scope"]
+                == expected_scope
+                and support_slow_record[
+                    "approximation_policy_digest_scope"
+                ]
+                == expected_scope
+                and scratch_off_record[
+                    "approximation_policy_digest_scope"
+                ]
+                == expected_scope,
+                "CUDA policy digest scope omitted the fast path",
+            )
+            require(
+                fixed_scoped_record["approximation_policy_config"][
+                    "budgeted_projection_mode"
+                ]
+                == "fixed_scoped"
+                and mass_epoch_record["approximation_policy_config"][
+                    "budgeted_projection_mode"
+                ]
+                == "mass_epoch_scoped"
+                and mass_epoch_record["approximation_policy_config"][
+                    "minimum_avoided_block_gate_uses"
+                ]
+                == 0
+                and len(
+                    mass_epoch_record["approximation_policy_config"][
+                        "projection_opportunities"
+                    ]
+                )
+                == 1
+                and fixed_scoped_record["approximation_policy_digest"]
+                != mass_epoch_record["approximation_policy_digest"]
+                and fixed_scoped_record[
+                    "approximation_experiment_policy_digest"
+                ]
+                != mass_epoch_record[
+                    "approximation_experiment_policy_digest"
+                ],
+                "CUDA projection mode/epoch plan was not bound to evidence",
+            )
+            mass_counters = mass_epoch_record[
+                "cuda_budgeted_pruning_counters"
+            ]
+            require(
+                mass_counters["mass_epoch_opportunities"] == 1
+                and mass_counters["roi_preflight_vetoes"] == 1
+                and mass_counters["roi_evaluations"] == 0
+                and mass_epoch_record["approximation_receipt_count"] == 0,
+                "zero-horizon mass epoch did not fail closed before selection",
+            )
+            for label, record in (
+                ("fast", fast_record),
+                ("slow", slow_record),
+            ):
+                counters = record.get(
+                    "cuda_budgeted_pruning_counters"
+                )
+                require(
+                    isinstance(counters, dict)
+                    and counters.get("support_only_scans") == 1
+                    and counters.get("support_only_candidate_blocks") == 2
+                    and counters.get("mass_measurements") == 0
+                    and counters.get("device_radix_sorts") == 0
+                    and counters.get(
+                        "structural_zero_witnessed_decisions"
+                    )
+                    == 0
+                    and counters.get(
+                        "structural_false_zero_vetoes"
+                    )
+                    == 0
+                    and counters.get(
+                        "structural_zero_witness_payload_bytes_read"
+                    )
+                    == 0,
+                    f"CUDA budgeted {label} record did not serialize the "
+                    "all-active support-only scan exactly",
+                )
+            support_slow_counters = support_slow_record.get(
+                "cuda_budgeted_pruning_counters"
+            )
+            require(
+                isinstance(support_slow_counters, dict)
+                and support_slow_counters.get("support_only_scans") == 0
+                and support_slow_counters.get(
+                    "support_only_candidate_blocks"
+                )
+                == 0
+                and support_slow_counters.get("mass_measurements") == 1
+                and support_slow_counters.get("device_radix_sorts") == 0
+                and support_slow_counters.get(
+                    "structural_zero_witnessed_decisions"
+                )
+                == 0,
+                "disabled support-only CLI ablation did not recover the "
+                "legacy exact mass scan",
+            )
+        else:
+            require(
+                "unknown backend: block_sparse_budgeted_cuda"
+                in cuda_fast.stderr,
+                "CUDA budgeted CLI test failed for an unexpected reason: "
+                + cuda_fast.stderr,
+            )
+
+        schedule_circuit = temporary_path / "schedule.json"
+        hadamard_scale = 1.0 / math.sqrt(2.0)
+        schedule_circuit.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "num_qubits": 3,
+                    "seed": 4401,
+                    "gates": [
+                        {
+                            "name": "h0",
+                            "targets": [0],
+                            "controls": [],
+                            "matrix": [
+                                [hadamard_scale, 0.0],
+                                [hadamard_scale, 0.0],
+                                [hadamard_scale, 0.0],
+                                [-hadamard_scale, 0.0],
+                            ],
+                        },
+                        {
+                            "name": "x1",
+                            "targets": [1],
+                            "controls": [],
+                            "matrix": [
+                                [0.0, 0.0],
+                                [1.0, 0.0],
+                                [1.0, 0.0],
+                                [0.0, 0.0],
+                            ],
+                        },
+                        {
+                            "name": "z0",
+                            "targets": [0],
+                            "controls": [],
+                            "matrix": [
+                                [1.0, 0.0],
+                                [0.0, 0.0],
+                                [0.0, 0.0],
+                                [-1.0, 0.0],
+                            ],
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        scheduled = run(
+            [
+                str(sparseq_run),
+                "--circuit",
+                str(schedule_circuit),
+                "--backend",
+                "block_sparse",
+                "--precision",
+                "fp64",
+                "--block-bits",
+                "0",
+                "--gate-schedule",
+                "greedy-locality",
+                "--output",
+                "-",
+            ],
+            environment=environment,
+        )
+        require(scheduled.returncode == 0, scheduled.stderr)
+        scheduled_record = json.loads(scheduled.stdout)
+        require(
+            scheduled_record["status"] == "PASS"
+            and scheduled_record["gate_schedule"]
+            == "greedy_payload_locality"
+            and scheduled_record[
+                "gate_schedule_scheduled_to_original"
+            ]
+            == [0, 2, 1]
+            and scheduled_record[
+                "gate_schedule_reordered_pair_proof_count"
+            ]
+            == 1
+            and scheduled_record[
+                "gate_schedule_reordered_pair_proofs"
+            ][0]["kind"]
+            == "disjoint_resources"
+            and scheduled_record["accuracy_validated"] is True
+            and scheduled_record["accuracy_scope"]
+            == (
+                "per_gate_scheduled_cpu_dense_and_"
+                "original_order_final_differential"
+            )
+            and scheduled_record["verified_each_gate"] is True
+            and scheduled_record["verified_final_state"] is True
+            and scheduled_record["relative_l2"] <= 1.0e-12
+            and scheduled_record[
+                "elapsed_ns_including_transformation_preprocessing"
+            ]
+            >= scheduled_record[
+                "elapsed_ns_including_layout_preprocessing"
+            ],
+            "proof-valid CLI scheduling did not preserve original semantics",
+        )
+        require(
+            (
+                "scheduled CPU-dense per-gate differential verification"
+                in scheduled_record["timing_scope"]
+            )
+            and (
+                "original-order final-state exports and comparisons are "
+                "performed after and excluded from this timer"
+                in scheduled_record["timing_scope"]
+            ),
+            "scheduled verification timing scope is ambiguous",
+        )
 
         shadow_flag = run(
             builtin_command + ["--zero-estimator-shadow"],
@@ -265,8 +1297,29 @@ def main() -> int:
                 f"{backend} evidence contaminated the performance scope",
             )
             require(
-                record["structural_false_zero_events"] is None,
-                f"{backend} inferred false-zero events from a final export",
+                record["structural_false_zero_events"] == 0
+                and record["structural_zero_decisions"] >= 0
+                and (
+                    (
+                        backend == "block_sparse"
+                        and record["structural_zero_authority"]
+                        == "exact_candidate_payload_witness"
+                        and record["structural_false_zero_measurement"]
+                        == (
+                            "backend_internal_prepublication_"
+                            "exact_candidate_payload_witness"
+                        )
+                    )
+                    or (
+                        backend == "cpu_reference"
+                        and record["structural_zero_authority"]
+                        == "not_applicable"
+                        and record["structural_zero_decisions"] == 0
+                        and record["structural_false_zero_measurement"]
+                        == "not_applicable_no_structural_zero_deletion"
+                    )
+                ),
+                f"{backend} omitted backend-internal structural-zero evidence",
             )
         for field in (
             "circuit_digest",
@@ -445,7 +1498,7 @@ def main() -> int:
             calibration.read_text(encoding="utf-8")
         )
         require(
-            calibration_payload["schema_version"] == 2
+            calibration_payload["schema_version"] == 3
             and calibration_payload["domain"]["arity"] == 1
             and calibration_payload["domain"]["target_signature"] == "0"
             and calibration_payload["domain"]["control_count"] == 0
@@ -537,9 +1590,28 @@ def main() -> int:
             "legacy unbound calibration schema was accepted",
         )
         require(
-            "legacy calibration schema_version 1 is not executable"
+            "legacy calibration schema_version is not executable"
             in legacy_result.stderr,
             "legacy calibration rejection lacked a precise diagnostic",
+        )
+        legacy_v2 = dict(calibration_payload)
+        legacy_v2["schema_version"] = 2
+        legacy_v2_path = temporary_path / "legacy-v2-calibration.json"
+        legacy_v2_path.write_text(
+            json.dumps(legacy_v2), encoding="utf-8"
+        )
+        legacy_v2_command = list(base_command)
+        legacy_v2_command[
+            legacy_v2_command.index(str(calibration))
+        ] = str(legacy_v2_path)
+        legacy_v2_result = run(
+            legacy_v2_command, environment=environment
+        )
+        require(
+            legacy_v2_result.returncode == 1
+            and "regenerate a schema-v3 exact-policy-bound calibration"
+            in legacy_v2_result.stderr,
+            "schema-v2 calibration migration was not fail-closed",
         )
 
         mismatched = json.loads(calibration.read_text(encoding="utf-8"))

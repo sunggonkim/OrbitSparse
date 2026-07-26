@@ -1,119 +1,133 @@
 \section{Related Work}
 \label{sec:related}
 
-\paragraph{Dense and GPU simulation.}
-Dense state-vector simulators such as QuEST and qsim optimize CPU, GPU, and
-distributed memory execution~\cite{quest2019,qsim2020}; cuQuantum provides
-vendor GPU kernels and distributed interfaces~\cite{cuquantum2026}; and
-ScaleQsim targets exascale orchestration and scaling~\cite{scaleqsim2025}.
-cuStateVec exposes generalized permutations and wire reordering.  Exact dense
-\textsc{phase2} groups Pauli rotations~\cite{phase2_2026}; compile-once and
-DAG fusion amortize traversal~\cite{vqcsim2026,dagfusion2026}; and DiaQ
-compresses diagonal operators~\cite{diaq2024}.  \system therefore claims
-neither these algebraic forms nor fusion, but asks when a compact exact state
-can eliminate an entire payload pass and still beat dense execution after its
-boundary cost.
-Maestro predicts a simulator backend from circuit and hardware features
-~\cite{maestro2025}.  This establishes backend prediction as prior art; our
-selector must instead be judged by same-GPU regret, conversion cost,
-out-of-distribution fallback, and whether its accuracy contract is met.
+\subsection{Quantum Simulation}
 
-\paragraph{Exact sparse simulation.}
-Jaques and H\"aner represent controlled Pauli and phase operations as
-phase/permutation functions and queue them in an exact sparse
-simulator~\cite{jaques2022}.  qblaze demonstrates that exact sparse state
-vectors using sorted index--amplitude arrays~\cite{qblaze2025}; its sampled
-eager-flush estimate changes scheduling, not semantics, and is our direct
-cost-policy baseline.  GraFeyn's branching classes~\cite{grafeyn2024}
-likewise preclude claims on recognizing or batching monomial gates.  SparQSim
-provides register-level nonzero-state execution~\cite{sparqsim2025}, and both
-its public SparQ name and an earlier chemistry tool named SparQ
-~\cite{sparqanalysis2025} predate this work; \system is only an internal
-codename.
-PhasePoly.jl composes a binary map, shift, and phase polynomial for an exact
-monomial backend~\cite{phasepoly2026}.  Our narrower question is whether that
-known algebra pays as a GPU coordinate frame for arbitrary imported sparse
-amplitudes across universal-gate materialization boundaries.
+\paragraph{Dense, operator-structured, and selected execution.} QuEST/qsim optimize dense state
+vectors~\cite{quest2019,qsim2020}; cuQuantum supplies vendor and distributed kernels
+~\cite{cuquantum2026}; and ScaleQsim targets exascale orchestration
+~\cite{scaleqsim2025}.  cuStateVec supports wire permutations; \textsc{phase2} groups Pauli
+rotations~\cite{phase2_2026}; compilation/fusion amortizes traversal
+~\cite{vqcsim2026,dagfusion2026}; DiaQ compresses diagonal gates~\cite{diaq2024}; and Mera
+compresses expanded sparse gates and Hadamard regularity~\cite{mera2024}.  These optimize a dense
+state or sparse \emph{operator}, not runtime state zeros.  Maestro predicts a backend
+~\cite{maestro2025}; \system additionally audits conversion, OOD fallback, and contract acceptance.
 
-Q-GPU already combines GPU zero-amplitude pruning, delayed qubit involvement,
-gate reordering, and compression~\cite{qgpu2022}; its qubit-involvement rule
-is a direct structural baseline.  A GPU sparse state-vector implementation
-with optional truncation~\cite{qstvec2026} supplies an exact no-truncation
-per-amplitude baseline; its approximate modes have a different contract.
+\paragraph{Exact sparse quantum-state execution.} Prior work queues phase/permutation functions
+~\cite{jaques2022}, tracks realized CPU/OpenMP states~\cite{qplayer2023}, stores sorted
+index--amplitude pairs~\cite{qblaze2025}, schedules branching classes~\cite{grafeyn2024}, and
+executes register-level nonzeros~\cite{sparqsim2025}.  SparQSim and chemistry tool SparQ
+~\cite{sparqanalysis2025} collide with the repository codename
+\texttt{sparseQ}; this paper therefore uses the provisional name \system
+pending a final name audit.  PhasePoly.jl composes a binary map, shift, and
+phase polynomial~\cite{phasepoly2026}.  qblaze also samples likely
+post-flush cancellation to choose an eager-flush schedule, while preserving
+the exact logical state; it is the closest cost-only prediction precedent.
+Our narrower distinction is a generation-bound full-candidate witness as
+correctness authority, cost-only prediction as policy, and a common
+GPU/charged-vendor denominator.  Their current joint evaluation is
+exploratory rather than a production-qualified frontier.
 
-\paragraph{Support analyses and structural representations.}
-An affine tracker uses Gaussian elimination on support constraints to select
-a sparse or full-state simulator before execution~\cite{affinetracker2026}.
-Relational quantum-program analyses derive sound affine and nonlinear
-computational-basis transitions for optimization~\cite{amylunderville2025}.
-\system's target is therefore not a new support analysis, but a versioned
-certificate that controls GPU data motion and widens safely.
+Q-GPU legally reorders to extend a structurally zero interval~\cite{qgpu2022}, not predict
+post-interference zeros.  Ferreira separates sparse and truncated modes~\cite{qstvec2026};
+Sparse VQE exploits chemistry support, while Hyperion separates exact SpMSpV from approximate
+SV--MPS~\cite{sparsevqe2024,hyperion2026}; Qrack likewise separates representations
+~\cite{qrack2023}.  Fair comparison therefore fixes one circuit and disjoint contracts.
+Complementary techniques include affine elimination~\cite{affinetracker2026}, sound
+basis-transition analysis~\cite{amylunderville2025}, dynamic Clifford/Pauli frames
+~\cite{clifft2026,pfsr2026}, polynomial Clifford simulation~\cite{aaronson2004}, and LIMDDs
+~\cite{limdd2023}; these are workload-specific representations, not general sparse-vector wins.
 
-Clifft separates an offline Clifford frame, online Pauli frame, and dynamic
-active state vector~\cite{clifft2026}; the Pauli Frame Sparse Representation
-also combines a frame with sparse non-Clifford state~\cite{pfsr2026}.  These
-preclude broad claims on frame-factored sparse state; \system must instead
-show block-level payload-byte avoidance at materialization boundaries.
+\paragraph{Canonical sharing and variable order.}
+QuIDDs and QMDDs canonically share repeated sub-vectors or sub-matrices under a
+normalization and variable order~\cite{quidd2003,qmdd2016}.  MQT exposes DD
+simulation/verification tooling, while FlatDD flattens and parallelizes DD
+execution~\cite{mqtdd2022,flatdd2024}.  This literature already owns exact
+structural sharing and order-sensitive compression.  Our current packed-block
+engine deduplicates candidate \emph{IDs}, not equal payloads.  Collision-verified
+hash interning, reference counts, copy-on-write, and unique-payload density are
+therefore an explicit unimplemented comparison, not a present contribution.
 
-Stabilizer simulators execute Clifford circuits in polynomial time
-~\cite{aaronson2004}, while LIMDDs combine decision diagrams with local
-invertible maps to compactly represent stabilizer and other structured
-states~\cite{limdd2023}.  They are mandatory end-to-end baselines for
-Clifford/reversible workloads, not evidence for general state-vector speedup.
+\paragraph{Compressed storage and approximate states.} SnuQS tiers full states
+~\cite{snuqs2022}; BlkQSim amortizes codec/I/O work and HyQSim selects per-qubit algorithms
+~\cite{blkqsim2025}; BMQSim adds lossy fidelity control~\cite{bmqsim2025}.  \system charges codecs
+separately from exact zero suppression.  BASS rotates before truncation~\cite{bass2026};
+full-state codecs trade capacity for accuracy~\cite{aalc2018,fullstatecompression2019}; and sparse
+tensors/vectors budget retained support~\cite{trusts2026,qstvec2026}.  SWCS magnitude-sorts and
+truncates a chemistry state after UCC factors~\cite{swcs2025}.  Because retained mass, task
+quality, overlap, and normalized squared fidelity differ, current records
+report achieved
+$F=|\langle\psi|\phi\rangle|^2/(\lVert\psi\rVert_2^2\lVert\phi\rVert_2^2)$ at
+0.9999/0.99/0.95/0.90 together with norm and state-vector error.  Sampling
+and observable errors remain required production metrics but are absent from
+the current smoke; exact and approximate records remain separate.
 
-\paragraph{Sparse neural execution.}
-Cnvlutin skips encoded known zeros~\cite{cnvlutin2016}; EIE and SCNN compress
-sparse inputs/weights~\cite{eie2016,scnn2017}; and NullHop pairs a sparsity map
-with packed feature maps~\cite{nullhop2019}.  These known-zero dataflows
-motivate metadata/payload separation, but do not certify a unitary orbit.
+\subsection{Sparse AI}
 
-Gist retains encoded feature maps across their lifetime and decodes them for
-otherwise dense computation~\cite{gist2018}, motivating separate persistent,
-peak, and decode costs.  SnaPEA's exact sign bound and approximate predictive
-mode~\cite{snapea2018}, learned SparseNN~\cite{sparsenn2018}, and spatial ZAP
-~\cite{zap2020} distinguish proof from accuracy-trading prediction.  Because
-a one- or two-target unitary orbit is injective and short, their semantic
-zero predictors cannot authorize exact state deletion in \system.
-PowerInfer combines adaptive activation prediction, hot/cold placement, and
-heterogeneous sparse operators~\cite{powerinfer2023}; ProSparse explicitly
-reports predictor recall and predicted sparsity while accepting a
-model-accuracy tradeoff~\cite{prosparse2025}.  We transfer placement and
-predictor-overhead accounting, never zero authority.  cDMA and Spartan require
-charging transfer, density monitoring, conversion, and compaction
-~\cite{cdma2017,spartan2021}; ExTensor motivates hierarchical exact-index
-intersection~\cite{extensor2019}.  Sparse Tensor Core instead co-designs
-approximate pruning and hardware~\cite{sparsetensorcore2019}.  We keep
-semantic exactness, sparsity-creation approximation, and bitwise
-reproducibility distinct.
+\paragraph{Known zeros, prediction, and quality.} Cnvlutin skips encoded zeros
+~\cite{cnvlutin2016}; EIE/SCNN compress inputs and weights~\cite{eie2016,scnn2017}; and NullHop
+pairs a bitmap with payload~\cite{nullhop2019}.  These motivate representation-level execution,
+not equivalence to an unpruned source.  Gist retains encoded features~\cite{gist2018}; SnaPEA
+separates a sound sign bound from predictive exit~\cite{snapea2018}; SparseNN
+~\cite{sparsenn2018} and ZAP~\cite{zap2020} predict outputs.  An injective unitary orbit denies
+such prediction exact deletion authority.
+SeerNet runs a low-bit shadow convolution to predict a full-precision output
+mask~\cite{seernet2019}.  We may transfer that two-path cost-prediction
+structure, but a quantum shadow can predict only whether selection is likely
+profitable; measured mass and the ledger retain deletion authority.
 
-Recent ReLU-LLM work makes the prediction/layout distinction sharper.
-SparseInfer uses a training-free sign-bit predictor and a tunable conservative
-threshold, while Grasp groups values and accounts for magnitude outliers
-~\cite{sparseinfer2025,grasp2025}.  Their prediction errors are acceptable
-only under an empirical model-quality contract.  oFFN statically reorders FFN
-weight rows and columns to cluster activity and outlier structure, then
-separates hot and cold execution paths~\cite{offn2026}.  We transfer the
-principle of regularizing an irregular sparse workload before dispatch, but
-not the literal transform: quantum gate matrices are only $2\times2$ or
-$4\times4$.  The exact analogue is a consistently tracked wire/index
-permutation or proof-valid gate schedule; value-dependent basis transforms
-and predicted deletion consume an approximation budget.
+PowerInfer combines prediction, sparse operators, and hot/cold placement
+~\cite{powerinfer2023}; ProSparse reports recall--quality tradeoffs~\cite{prosparse2025}; and
+ReLU$^2$ Wins evaluates sparsity, quality, predictability, and hardware affinity
+~\cite{relu2wins2024}.  R-Sparse adds low-rank channels~\cite{rsparse2025}; WiSparse allocates
+inter-/intra-block budgets~\cite{wisparse2026}; and SVD predictors calibrate a shadow path
+~\cite{svdcontext2026}.  \system transfers granularity, calibration, accounting, and audits---not
+tiny-gate approximation or predictor authority.
 
-\paragraph{Storage and approximation.}
-SnuQS scales dense simulation through storage overlays~\cite{snuqs2022}, while
-BMQSim combines GPU execution with lossy compression and fidelity
-control~\cite{bmqsim2025}.  Our planned tiered store differs by suppressing
-exact-zero blocks without a lossy threshold.  BASS adapts the local basis
-before truncation~\cite{bass2026}; its fidelity/performance tradeoff is
-valuable but intentionally outside \system's current exact-zero contract.
-Amplitude-aware and full-state compression trade fidelity and codec work for
-capacity~\cite{aalc2018,fullstatecompression2019}; sparse-tensor and truncated
-state-vector methods use contraction or retained-support budgets
-~\cite{trusts2026,qstvec2026}.  These works do not use a uniform fidelity
-definition: retained probability mass, unsquared overlap, squared overlap,
-and task-level acceptance must not be plotted as the same ``accuracy.''
-\system's proposed approximate study therefore preregisters squared
-normalized state fidelity at 0.9999, 0.99, 0.95, and 0.90, records achieved
-rather than requested fidelity, and reports sampling and observable error
-separately.  Exact and approximate records use different schemas and are
-never pooled.
+DejaVu predicts masks asynchronously; ShadowLLM compares global and per-layer
+allocation~\cite{dejavu2023,shadowllm2024}.  CATS/TEAL threshold activations,
+WINA weights them by next-matrix column norm, and LaRoSA rotates before top-$k$
+~\cite{cats2024,teal2025,wina2025,larosa2026}.  All approximate the dense model.
+Unitary columns have norm one, and later unitaries preserve $L_2$ error, so
+WINA-style saliency collapses to removed amplitude mass: measured mass authorizes deletion, while
+prediction ranks future avoided orbit/byte cost.
+
+\paragraph{Layout and execution regularization.} cDMA charges encoded-transfer lifetime and
+Spartan switches tile formats by density~\cite{cdma2017,spartan2021}.  ExTensor supplies
+hierarchical intersections~\cite{extensor2019}, while Sparse Tensor Core co-designs pruning and
+hardware~\cite{sparsetensorcore2019}.  SIGMA, SpArch, and GAMMA expose routing, partial-product
+merge, and imbalance costs for irregular products~\cite{sigma2020,sparch2020,gamma2021};
+GMR permutes sparse rows/columns to increase fixed-crossbar utilization
+~\cite{gmr2020}.  They motivate charged conversion, regular-core/residual execution, and
+layout accounting, but matrix annihilation cannot prove a support-expanding unitary orbit zero.
+
+SparseInfer/Grasp use training-free predictors~\cite{sparseinfer2025,grasp2025}; oFFN performs
+static activity/outlier-aware FFN reordering, not runtime switching~\cite{offn2026}.  Moderate
+SpMM partitions sparse weights among regular, slot-filled, and residual layers
+~\cite{moderatespmm2026}; multi-layer reordering hypergraph-partitions singly-bordered blocks
+without inter-layer reshuffles~\cite{multilayerreorder2025}.  Their quantum analogue is a charged,
+semantics-preserving wire/index/block map or proven schedule covering controls, samples, and
+exports; value deletion spends fidelity.
+Ampere 2:4 Sparse Tensor Cores increase supported matrix-unit throughput.
+Squared-ReLU 2:4 activation execution and flexible 2:4--16:32 activation
+studies expose a regular-core/residual split and accuracy--structure tradeoff,
+while Realizable N:M co-designs micro-dense kernels with latency-constrained
+sparsity search~\cite{sparse24_2021,activation24_2025,
+flexactivationnm2026,realizablenm2026}.  Quantum gates are mainly
+\(2\times2\)/\(4\times4\), so we transfer regular metadata, permutation, and
+search--kernel accounting rather than treating N:M weight sparsity as exact
+state-zero authority.
+
+\subsection{Positioning}
+
+Prior work covers each ingredient; \system studies their charged conjunction:
+avoided complete-orbit arithmetic/payload, movement across four
+squared-fidelity floors, and the point where mapping or vendor-dense fallback
+wins.  Current exploratory evidence exposes gate algebra, selected
+amplitude/block/orbit density, candidate expansion, transform/conversion cost,
+and achieved fidelity; production-qualified coverage and selector regret
+remain open.
+Decision-diagram sharing remains a required baseline and a future packed-block
+scheme.  The present contribution is the architecture, evidence contract, and
+exploratory speed--memory--fidelity frontier, not any mechanism alone or a
+qualified broad speedup.

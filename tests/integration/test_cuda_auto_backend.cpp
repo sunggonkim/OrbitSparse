@@ -271,6 +271,29 @@ AutoCalibrationModel DomainDenseAlwaysWins(
   model.domain->algebra_class = sparseq::GateAlgebraClass(calibrated_gate);
   model.domain->gate_semantic_digest =
       sparseq::GateSemanticDigest(calibrated_gate);
+  model.domain->external_diagonal_support_fast_path = true;
+  model.domain->finiteness_precondition = "none";
+  return model;
+}
+
+AutoCalibrationModel ExternalDiagonalDenseAlwaysWins(
+    Precision precision, std::uint32_t num_qubits,
+    std::uint32_t block_bits, const Gate& gate) {
+  AutoCalibrationModel model = DomainDenseAlwaysWins(
+      precision, num_qubits, block_bits, gate.name,
+      gate.targets.front());
+  AutoCalibrationDomain& domain = *model.domain;
+  domain.gate_name = gate.name;
+  domain.target = gate.targets.front();
+  domain.gate_arity =
+      static_cast<std::uint32_t>(gate.targets.size());
+  domain.target_signature = sparseq::GateTargetSignature(gate);
+  domain.control_count =
+      static_cast<std::uint32_t>(gate.controls.size());
+  domain.control_signature = sparseq::GateControlSignature(gate);
+  domain.algebra_class = sparseq::GateAlgebraClass(gate);
+  domain.gate_semantic_digest = sparseq::GateSemanticDigest(gate);
+  domain.finiteness_precondition = "known_finite_certificate";
   return model;
 }
 
@@ -621,6 +644,26 @@ void TestCalibrationDomainShapeValidation() {
       "domain with wrong external all-active direct-commit policy is rejected");
   reject_policy_mismatch(
       [](AutoCalibrationDomain& domain) {
+        domain.external_diagonal_support_fast_path = false;
+      },
+      "domain with wrong external diagonal support policy is rejected");
+  reject_policy_mismatch(
+      [](AutoCalibrationDomain& domain) {
+        domain.external_diagonal_support_fast_path.reset();
+      },
+      "domain without an external diagonal support policy is rejected");
+  reject_policy_mismatch(
+      [](AutoCalibrationDomain& domain) {
+        domain.finiteness_precondition.reset();
+      },
+      "domain without a finiteness precondition is rejected");
+  reject_policy_mismatch(
+      [](AutoCalibrationDomain& domain) {
+        domain.finiteness_precondition = "unchecked";
+      },
+      "domain with an unknown finiteness precondition is rejected");
+  reject_policy_mismatch(
+      [](AutoCalibrationDomain& domain) {
         domain.internal_all_active_direct_commit = false;
       },
       "domain with wrong internal all-active direct-commit policy is rejected");
@@ -910,6 +953,108 @@ void TestDeferredFinalizationAccounting() {
         "CUDA auto finalization preserves the exact logical state");
 }
 
+void TestExternalDiagonalTelemetryPropagation() {
+  BackendConfig config = Config(Precision::kFp64);
+  config.enable_certified_support_fast_path = false;
+  config.enable_deferred_monomial_epoch = false;
+  CudaAutoBackend automatic(config, SparseAlwaysWins());
+  automatic.Initialize(5U);
+  automatic.ApplyGate(Rz(4U, 0.37));
+  Check(
+      automatic.stats()
+              .external_diagonal_support_fast_path_commits == 1U &&
+          automatic.stats().gate_traces.back()
+                  .external_diagonal_support_fast_path_commits == 1U,
+      "CUDA auto propagates external diagonal child telemetry");
+  automatic.Initialize(5U);
+  Check(
+      automatic.stats()
+              .external_diagonal_support_fast_path_commits == 0U,
+      "CUDA auto resets external diagonal aggregate telemetry");
+}
+
+void TestExternalDiagonalCalibrationFinitenessIsolation() {
+  constexpr std::uint32_t qubits = 5U;
+  BackendConfig config = Config(Precision::kFp64);
+  config.enable_certified_support_fast_path = false;
+  config.enable_deferred_monomial_epoch = false;
+  const Gate diagonal = Rz(4U, 0.37);
+  CudaAutoBackend automatic(
+      config, ExternalDiagonalDenseAlwaysWins(
+                  Precision::kFp64, qubits, config.block_bits, diagonal));
+  DenseBackend reference(config);
+  automatic.Initialize(qubits);
+  reference.Initialize(qubits);
+
+  // Internal mixing invalidates the resident finite-state certificate. Each
+  // following Rz remains correct and takes the exact support-nonexpanding
+  // path after its own scan, but a fresh-import calibration curve must not
+  // consume any of those underpriced steady-state samples.
+  automatic.ApplyGate(H(0U));
+  reference.ApplyGate(H(0U));
+  for (std::uint32_t repetition = 0U; repetition < 3U; ++repetition) {
+    automatic.ApplyGate(diagonal);
+    reference.ApplyGate(diagonal);
+    Check(!automatic.using_dense_backend(),
+          "unknown pre-gate finiteness cannot consume a fresh-import "
+          "external-diagonal calibration curve");
+  }
+  const auto& traces = automatic.stats().gate_traces;
+  Check(traces.size() == 4U,
+        "finiteness isolation preserves one trace per committed gate");
+  Check(std::all_of(
+            traces.begin() + 1, traces.end(),
+            [](const sparseq::GateTrace& trace) {
+              return trace.finiteness_certificate_scanned &&
+                     trace.external_diagonal_support_fast_path_commits == 1U;
+            }),
+        "isolated steady-state diagonal gates expose their exact scan and "
+        "fast-path commits");
+  Check(automatic.stats().representation_conversions == 0U,
+        "isolated calibration samples cannot trigger dense conversion");
+  Check(RelativeL2(automatic.ExportState(), reference.ExportState()) <=
+            1.0e-12,
+        "finiteness isolation preserves exact external-diagonal semantics");
+}
+
+void TestExternalDiagonalRuntimeScanCalibration() {
+  constexpr std::uint32_t qubits = 5U;
+  BackendConfig config = Config(Precision::kFp64);
+  config.enable_certified_support_fast_path = false;
+  config.enable_deferred_monomial_epoch = false;
+  const Gate diagonal = Rz(4U, 0.37);
+  AutoCalibrationModel model = ExternalDiagonalDenseAlwaysWins(
+      Precision::kFp64, qubits, config.block_bits, diagonal);
+  model.domain->finiteness_precondition = "runtime_scan_included";
+  CudaAutoBackend automatic(config, std::move(model));
+  DenseBackend reference(config);
+  automatic.Initialize(qubits);
+  reference.Initialize(qubits);
+
+  automatic.ApplyGate(H(0U));
+  reference.ApplyGate(H(0U));
+  for (std::uint32_t repetition = 0U; repetition < 3U; ++repetition) {
+    automatic.ApplyGate(diagonal);
+    reference.ApplyGate(diagonal);
+  }
+  Check(automatic.using_dense_backend() &&
+            automatic.stats().representation_conversions == 1U,
+        "scan-inclusive diagonal calibration remains in-domain after the "
+        "fresh-state certificate is invalidated");
+  Check(std::all_of(
+            automatic.stats().gate_traces.begin() + 1,
+            automatic.stats().gate_traces.end(),
+            [](const sparseq::GateTrace& trace) {
+              return trace.finiteness_certificate_scanned &&
+                     trace.external_diagonal_support_fast_path_commits == 1U;
+            }),
+        "scan-inclusive calibration executes each priced scan before "
+        "conversion");
+  Check(RelativeL2(automatic.ExportState(), reference.ExportState()) <=
+            1.0e-12,
+        "scan-inclusive CUDA auto selection preserves exact semantics");
+}
+
 }  // namespace
 
 int main() {
@@ -933,6 +1078,9 @@ int main() {
     TestCalibrationValidation();
     TestMoveSafety();
     TestDeferredFinalizationAccounting();
+    TestExternalDiagonalTelemetryPropagation();
+    TestExternalDiagonalCalibrationFinitenessIsolation();
+    TestExternalDiagonalRuntimeScanCalibration();
   } catch (const std::exception& error) {
     std::cerr << "FAIL: unexpected exception: " << error.what() << '\n';
     ++failures;

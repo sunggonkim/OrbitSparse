@@ -14,8 +14,18 @@ import json
 import math
 import os
 import random
+import re
 from pathlib import Path
 from typing import Any, Iterable
+
+
+CAMPAIGN_POLICY_HISTORY = (
+    "jetson-paper-a-confirmation-execution-policy-v2"
+)
+EXECUTION_POLICY_DIGEST_SCOPE = (
+    "complete_cli_backend_execution_policy_v1"
+)
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 def sha256(path: Path) -> str:
@@ -86,6 +96,47 @@ def _require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def _structural_zero_evidence(
+    evidence: dict[str, Any], *, context: str
+) -> tuple[int | None, int | None]:
+    """Accept frozen legacy evidence or authoritative backend counters."""
+
+    status = evidence.get("structural_false_zero_measurement")
+    decisions = evidence.get("structural_zero_decisions")
+    false_zeros = evidence.get("structural_false_zero_events")
+    authority = evidence.get("structural_zero_authority")
+    if status == "not_measured_by_final_state_export":
+        _require(
+            decisions is None and false_zeros is None and authority is None,
+            f"{context}: legacy export manufactured structural evidence",
+        )
+        return None, None
+    _require(
+        isinstance(decisions, int)
+        and not isinstance(decisions, bool)
+        and decisions >= 0
+        and false_zeros == 0,
+        f"{context}: invalid backend structural-zero counters",
+    )
+    if authority == "exact_candidate_payload_witness":
+        _require(
+            status
+            == (
+                "backend_internal_prepublication_"
+                "exact_candidate_payload_witness"
+            ),
+            f"{context}: exact structural authority has ambiguous status",
+        )
+    else:
+        _require(
+            authority == "not_applicable"
+            and decisions == 0
+            and status == "not_applicable_no_structural_zero_deletion",
+            f"{context}: non-applicable backend fabricated deletion",
+        )
+    return decisions, false_zeros
+
+
 def mean(values: Iterable[float]) -> float:
     checked = list(values)
     if not checked:
@@ -150,6 +201,165 @@ def _validate_schema_two_manifest(manifest: dict[str, Any]) -> None:
     )
 
 
+def _canonical_bytes(value: Any) -> bytes:
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+
+
+def _validate_schema_three_policy(
+    records: list[dict[str, Any]], manifest: dict[str, Any]
+) -> None:
+    """Reject pre-policy-seal records and cross-policy checkpoint mixtures."""
+
+    _validate_schema_two_manifest(manifest)
+    campaign_digest = manifest.get("campaign_policy_digest")
+    _require(
+        manifest.get("campaign_policy_history") == CAMPAIGN_POLICY_HISTORY
+        and isinstance(campaign_digest, str)
+        and SHA256_DIGEST_RE.fullmatch(campaign_digest) is not None,
+        "schema-3 campaign policy seal is invalid",
+    )
+    inventory: set[tuple[str, str, int, str]] = set()
+    for item in records:
+        variant = item.get("variant")
+        _require(
+            variant in {"dense", "certificate"},
+            "schema-3 policy variant is invalid",
+        )
+        _require(
+            item.get("campaign_policy_history") == CAMPAIGN_POLICY_HISTORY
+            and item.get("campaign_policy_digest") == campaign_digest,
+            "schema-3 record belongs to a different campaign policy",
+        )
+        expected_diagonal = variant == "certificate"
+        for role, key in (
+            ("timed", "timed"),
+            ("correctness_replay", "replay"),
+            ("support_trace_replay", "trace_replay"),
+        ):
+            execution = item.get(key)
+            _require(
+                isinstance(execution, dict),
+                f"schema-3 {role} execution is missing",
+            )
+            digest = execution.get("execution_policy_digest")
+            block_bits = execution.get("block_bits")
+            _require(
+                execution.get("external_diagonal_support_fast_path")
+                is expected_diagonal
+                and isinstance(digest, str)
+                and SHA256_DIGEST_RE.fullmatch(digest) is not None
+                and execution.get("execution_policy_digest_algorithm")
+                == "sha256"
+                and execution.get("execution_policy_digest_scope")
+                == EXECUTION_POLICY_DIGEST_SCOPE
+                and isinstance(block_bits, int)
+                and not isinstance(block_bits, bool)
+                and block_bits >= 0,
+                f"schema-3 {role} execution policy seal is invalid",
+            )
+            root_commits = execution.get(
+                "external_diagonal_support_fast_path_commits"
+            )
+            root_direct_commits = execution.get(
+                "external_all_active_direct_commits"
+            )
+            traces = execution.get("gate_traces")
+            _require(
+                isinstance(root_commits, int)
+                and not isinstance(root_commits, bool)
+                and root_commits >= 0
+                and isinstance(root_direct_commits, int)
+                and not isinstance(root_direct_commits, bool)
+                and root_direct_commits >= 0
+                and isinstance(traces, list),
+                f"schema-3 {role} diagonal counters are invalid",
+            )
+            trace_commits = 0
+            trace_direct_commits = 0
+            for trace in traces:
+                _require(
+                    isinstance(trace, dict)
+                    and isinstance(
+                        trace.get(
+                            "external_diagonal_support_fast_path_commits"
+                        ),
+                        int,
+                    )
+                    and not isinstance(
+                        trace.get(
+                            "external_diagonal_support_fast_path_commits"
+                        ),
+                        bool,
+                    )
+                    and trace[
+                        "external_diagonal_support_fast_path_commits"
+                    ]
+                    in {0, 1},
+                    f"schema-3 {role} gate diagonal counter is invalid",
+                )
+                gate_diagonal_commits = trace[
+                    "external_diagonal_support_fast_path_commits"
+                ]
+                gate_direct_commits = trace.get(
+                    "external_all_active_direct_commits"
+                )
+                _require(
+                    isinstance(gate_direct_commits, int)
+                    and not isinstance(gate_direct_commits, bool)
+                    and gate_direct_commits in {0, 1}
+                    and gate_direct_commits + gate_diagonal_commits <= 1,
+                    f"schema-3 {role} external fast paths overlap",
+                )
+                trace_commits += gate_diagonal_commits
+                trace_direct_commits += gate_direct_commits
+            _require(
+                trace_commits == root_commits
+                and trace_direct_commits == root_direct_commits
+                and root_commits + root_direct_commits <= len(traces)
+                and (expected_diagonal or root_commits == 0),
+                f"schema-3 {role} trace/root diagonal counters differ",
+            )
+            inventory.add((str(variant), role, block_bits, digest))
+        _require(
+            item["timed"].get("execution_policy_digest")
+            == item["replay"].get("execution_policy_digest")
+            and item["timed"].get("execution_policy_digest")
+            != item["trace_replay"].get("execution_policy_digest"),
+            "schema-3 invocation roles have mixed execution policies",
+        )
+    normalized = [
+        {
+            "variant": variant,
+            "role": role,
+            "block_bits": block_bits,
+            "execution_policy_digest": digest,
+        }
+        for variant, role, block_bits, digest in sorted(inventory)
+    ]
+    _require(
+        manifest.get("execution_policy_digest_inventory") == normalized
+        and manifest.get("execution_policy_digest_inventory_sha256")
+        == hashlib.sha256(_canonical_bytes(normalized)).hexdigest(),
+        "schema-3 execution policy inventory differs",
+    )
+    expected_binding = "sha256:" + hashlib.sha256(
+        _canonical_bytes(
+            {
+                "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
+                "campaign_policy_digest": campaign_digest,
+                "execution_policy_digest_inventory": normalized,
+            }
+        )
+    ).hexdigest()
+    _require(
+        manifest.get("campaign_execution_policy_binding_digest")
+        == expected_binding,
+        "schema-3 campaign/execution policy binding differs",
+    )
+
+
 def _validate_trace_policy(
     execution: dict[str, Any], *, context: str, traced: bool,
 ) -> None:
@@ -191,7 +401,7 @@ def _execution_sample(
         block_bits, f"{context}: block_bits"
     )
     _require(
-        0 < block_bits_value <= qubits_value < 64,
+        0 <= block_bits_value <= qubits_value < 64,
         f"{context}: invalid state geometry",
     )
     logical_blocks = 1 << (qubits_value - block_bits_value)
@@ -532,13 +742,15 @@ def summarize(
         or (
             isinstance(manifest_schema, int)
             and not isinstance(manifest_schema, bool)
-            and manifest_schema in {1, 2}
+            and manifest_schema in {1, 2, 3}
         ),
         "unsupported confirmation manifest schema",
     )
-    schema_two = manifest_schema == 2
-    if schema_two:
+    schema_two = manifest_schema in {2, 3}
+    if manifest_schema == 2:
         _validate_schema_two_manifest(manifest)
+    elif manifest_schema == 3:
+        _validate_schema_three_policy(records, manifest)
 
     pairs: dict[str, list[dict[str, Any]]] = {}
     for record in records:
@@ -557,6 +769,9 @@ def summarize(
     relative_l2_values: list[float] = []
     fidelity_values: list[float] = []
     norm_drift_values: list[float] = []
+    structural_zero_decisions = 0
+    structural_false_zero_events = 0
+    structural_zero_measured = True
     for pair_id, members in pairs.items():
         _require(len(members) == 2, f"{pair_id}: pair does not have two members")
         variants = {member.get("variant"): member for member in members}
@@ -613,12 +828,14 @@ def summarize(
                     f"{pair_id}: {role} replay {field} is invalid",
                 )
                 destination.append(float(value))
-            _require(
-                evidence.get("structural_false_zero_events") is None
-                and evidence.get("structural_false_zero_measurement")
-                == "not_measured_by_final_state_export",
-                f"{pair_id}: unexpected structural false-zero claim",
+            decisions, false_zeros = _structural_zero_evidence(
+                evidence, context=f"{pair_id}: {role} replay"
             )
+            if decisions is None or false_zeros is None:
+                structural_zero_measured = False
+            else:
+                structural_zero_decisions += decisions
+                structural_false_zero_events += false_zeros
         dense_ns = dense_timed.get("backend_timed_region_ns")
         certificate_ns = certificate_timed.get("backend_timed_region_ns")
         _require(isinstance(dense_ns, (int, float)) and dense_ns > 0
@@ -685,6 +902,9 @@ def summarize(
                     traced=True,
                 )
                 expected_planner = variant == "certificate"
+                expected_wire_layout = (
+                    "planned" if variant == "certificate" else "identity"
+                )
                 for execution_role, execution in (
                     ("timed", timed_execution),
                     ("correctness replay", correctness_execution),
@@ -696,6 +916,13 @@ def summarize(
                         f"{pair_id}: {variant} {execution_role} planner policy "
                         "mismatch",
                     )
+                    if execution.get("wire_layout") is not None:
+                        _require(
+                            execution.get("wire_layout")
+                            == expected_wire_layout,
+                            f"{pair_id}: {variant} {execution_role} "
+                            "wire-layout policy mismatch",
+                        )
                     _require(
                         execution.get("circuit_semantic_digest")
                         == timed_execution.get("circuit_semantic_digest"),
@@ -895,9 +1122,22 @@ def summarize(
             "minimum_fidelity": min(fidelity_values),
             "maximum_norm_drift": max(norm_drift_values),
             "paired_exact_support_digest_matches": len(pairs),
-            "structural_false_zero_events": None,
-            "structural_false_zero_measurement":
-                "not_measured_by_final_state_export",
+            "structural_zero_decisions": (
+                structural_zero_decisions
+                if structural_zero_measured
+                else None
+            ),
+            "structural_false_zero_events": (
+                structural_false_zero_events
+                if structural_zero_measured
+                else None
+            ),
+            "structural_false_zero_measurement": (
+                "backend_internal_prepublication_"
+                "exact_candidate_payload_witness"
+                if structural_zero_measured
+                else "not_measured_by_final_state_export"
+            ),
         },
         "families": families,
     }

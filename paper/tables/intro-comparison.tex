@@ -1,0 +1,50 @@
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{2pt}
+  \renewcommand{\arraystretch}{1.00}
+  \caption{Representative sparse-execution boundaries.  ``Exact'' means zero
+  algorithmic deletion debit within floating-point simulation, not bitwise
+  real arithmetic.  Prediction has cost authority; only proof or an explicit
+  fidelity budget may change quantum-state support.}
+  \label{tab:intro-prior}
+  \begin{tabular}{@{}p{0.23\columnwidth}p{0.24\columnwidth}
+      p{0.47\columnwidth}@{}}
+    \toprule
+    Work & Sparse object & Authority; dense path \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textit{Sparse AI}}\\[-0.5mm]
+    Cnvlutin~\cite{cnvlutin2016}
+      & observed activation
+      & encoded-zero exact; no fallback claim \\
+    SparseInfer~\cite{sparseinfer2025}
+      & predicted ReLU row
+      & task-quality budget; no fallback claim \\
+    Spartan~\cite{spartan2021}
+      & observed GPU tile
+      & density-selected representation; switch/conversion charged \\
+    oFFN~\cite{offn2026}
+      & static FFN weights
+      & preserves supplied sparse model; no runtime switch claim \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textit{Sparse quantum state}}\\[-0.5mm]
+    Q-GPU~\cite{qgpu2022}
+      & structural state chunks
+      & exact in proved never-involved interval; no charged fallback \\
+    qblaze~\cite{qblaze2025}
+      & index--amplitude pairs
+      & exact; sampling chooses flush cost only; no charged fallback \\
+    BASS~\cite{bass2026}
+      & rotated top-\(k\) state
+      & fidelity-budgeted truncation; no common charged fallback \\
+    \midrule
+    \textbf{\system exact}
+      & packed GPU blocks
+      & proof only; cuStateVec conversion charged \\
+    \textbf{\system budgeted}
+      & retained-mass GPU blocks
+      & fidelity ledger; charged fallback; joint control exploratory \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+\FloatBarrier

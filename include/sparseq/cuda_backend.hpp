@@ -39,12 +39,28 @@ class CudaBackend final : public Backend {
   // successful Initialize or ImportState explicitly establishes a new state.
   static void SetPostPublicationFailureForTesting(bool enabled);
 
+  // Test-only classifier fault injection. The next exact compaction
+  // classifier is forced to propose zero for one active candidate. The
+  // independent candidate-payload witness must count the event and publish
+  // the candidate instead of losing it.
+  static void SetStructuralZeroMisclassificationForTesting(bool enabled);
+
   // Test-only physical-layout observation. The returned logical block IDs are
   // in physical payload-slot order; a pending metadata program is intentionally
   // not interpreted. Dense backends reject this operation.
   [[nodiscard]] std::vector<std::uint64_t>
   ExportPhysicalLogicalIdsForTesting() const;
   [[nodiscard]] std::uint64_t DenseDirectoryBytesForTesting() const;
+  // Exact runtime precondition used by sequence-aware calibration selection.
+  // A false result is conservative: the state may still be finite, but the
+  // backend would have to scan the resident payload before using a
+  // nonfinite-sensitive support proof.
+  [[nodiscard]] bool has_finite_state_certificate() const noexcept;
+  // Calibration-only hook: discard the cached certificate without changing
+  // payload bytes. The next nonfinite-sensitive gate then measures its
+  // mandatory resident-payload scan inside ApplyGate. Production execution
+  // must never call this method.
+  void ClearFiniteStateCertificateForCalibration();
 
   [[nodiscard]] std::string_view name() const noexcept override;
   [[nodiscard]] Precision precision() const noexcept override;

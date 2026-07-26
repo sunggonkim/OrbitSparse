@@ -219,6 +219,8 @@ DenseBackend::DenseBackend(BackendConfig config)
       throw std::invalid_argument("DenseBackend received an invalid precision");
   }
   stats_.backend_name = kBackendName;
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kNotApplicable;
   stats_.gate_traces.reserve(config_.gate_trace_reserve);
 }
 
@@ -416,6 +418,10 @@ void DenseBackend::ResetStats() {
   stats_.finalization_metadata_bytes_written = 0U;
   stats_.total_elapsed_ns = 0.0;
   stats_.finalization_elapsed_ns = 0.0;
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kNotApplicable;
+  stats_.structural_zero_decisions = 0U;
+  stats_.structural_false_zero_events = 0U;
   stats_.gate_traces.clear();
 }
 

@@ -78,7 +78,7 @@ class CudaAutoBackend final : public Backend {
   void ValidateCalibration() const;
   void ValidateDomainForInitialization(std::uint32_t num_qubits) const;
   [[nodiscard]] bool GateMatchesCalibrationDomain(
-      const Gate& gate) const;
+      const Gate& gate, bool finite_state_certificate) const;
   [[nodiscard]] CalibrationPoint Predict(double active_block_ratio) const;
   void RecordLatestGate(const BackendStats& child_stats);
   void ConvertToDense();

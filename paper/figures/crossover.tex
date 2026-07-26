@@ -1,39 +1,187 @@
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \begin{tikzpicture}
-    \begin{axis}[
-      width=\columnwidth,
-      height=4.6cm,
-      xmode=log,
-      log basis x=2,
-      ymode=log,
-      xmin=1.4,xmax=110,
-      ymin=0.09,ymax=2.2,
-      xtick={1.5625,6.25,25,100},
-      xticklabels={1.56,6.25,25,100},
-      ytick={0.1,0.25,0.5,1,2},
-      yticklabels={0.1,0.25,0.5,1,2},
-      xlabel={Active-block density (\%)},
-      ylabel={Sparse-over-dense speedup},
-      legend style={font=\footnotesize,at={(0.98,0.98)},anchor=north east},
-      grid=major,
-      tick label style={font=\footnotesize},
-      label style={font=\footnotesize}]
-      \addplot[black,densely dotted,domain=1.5625:100,samples=2] {1};
-      \addlegendentry{break-even}
-      \addplot[black,mark=*,thick] coordinates {\CrossoverPFFiftyCoordinates};
-      \addlegendentry{P50 GMean}
-      \addplot[black,mark=square*,densely dashed,thick]
-        coordinates {\CrossoverPFNinetyNineCoordinates};
-      \addlegendentry{empirical P99 GMean}
-    \end{axis}
-  \end{tikzpicture}
-  \caption{Sparse-over-custom-dense CUDA host-wall speedup for a 22-qubit FP32
-  $X$ gate on Jetson AGX Thor, aggregated over \CellsPerDensity{}
-  block-size/target cells at
-  each density.  The log--log axes show P50 and empirical P99 geometric means
-  from \MeasuredIterations{} timed observations per cell; values above the dotted line favor
-  sparse CUDA.  The P50 benefit appears only at the lowest measured density;
-  the P99 curve is exploratory, not a cross-seed tail-confidence claim.}
+  \input{generated/crossover-current}
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \begin{axis}[
+        width=\linewidth,
+        height=3.95cm,
+        xmode=log,
+        xmin=0.055,xmax=140,
+        ymin=0.20,ymax=1.08,
+        xtick={0.1,1,10,100},
+        xticklabels={0.1,1,10,100},
+        ytick={0.3,0.5,0.7,0.9,1},
+        xlabel={Final blocks (\%)},
+        ylabel={Speedup},
+        title={\textbf{(a) Exact density/capacity}},
+        title style={font=\footnotesize,yshift=-1mm},
+        grid=major,
+        clip=false,
+        tick label style={font=\footnotesize},
+        label style={font=\footnotesize},
+        every axis plot/.append style={line width=0.7pt}]
+        \addplot[black,densely dotted,domain=0.055:140,samples=2] {1};
+
+        \addplot[only marks,blue!70!black,mark=*,
+          mark size=\TeaserExactAffineMarker pt]
+          coordinates {(\TeaserExactAffineDensity,
+                         \TeaserExactAffineSpeedup)};
+        \node[anchor=south west,font=\footnotesize,inner sep=0.5pt]
+          at (axis cs:\TeaserExactAffineDensity,
+                      \TeaserExactAffineSpeedup)
+          {AR};
+
+        \addplot[only marks,blue!70!black,mark=*,
+          mark size=\TeaserExactFixedHammingMarker pt]
+          coordinates {(\TeaserExactFixedHammingDensity,
+                         \TeaserExactFixedHammingSpeedup)};
+        \node[anchor=south west,font=\footnotesize,inner sep=0.5pt]
+          at (axis cs:\TeaserExactFixedHammingDensity,
+                      \TeaserExactFixedHammingSpeedup)
+          {FH};
+
+        \addplot[only marks,blue!70!black,mark=*,
+          mark size=\TeaserExactHeavyTailMarker pt]
+          coordinates {(\TeaserExactHeavyTailDensity,
+                         \TeaserExactHeavyTailSpeedup)};
+        \node[anchor=north east,font=\footnotesize,inner sep=0.5pt]
+          at (axis cs:\TeaserExactHeavyTailDensity,
+                      \TeaserExactHeavyTailSpeedup)
+          {HT};
+
+        \addplot[only marks,black,mark=square,
+          mark size=\TeaserExactQftMarker pt]
+          coordinates {(\TeaserExactQftDensity,
+                         \TeaserExactQftSpeedup)};
+
+        \addplot[only marks,black,mark=triangle,
+          mark size=\TeaserExactQaoaMarker pt]
+          coordinates {(\TeaserExactQaoaDensity,
+                         \TeaserExactQaoaSpeedup)};
+
+        \addplot[only marks,black,mark=diamond,
+          mark size=\TeaserExactRandomMarker pt]
+          coordinates {(\TeaserExactRandomDensity,
+                         \TeaserExactRandomSpeedup)};
+      \end{axis}
+    \end{tikzpicture}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \begin{axis}[
+        width=\linewidth,
+        height=3.95cm,
+        xmin=0.90,xmax=1.003,
+        ymin=0.20,ymax=4.30,
+        xtick={0.90,0.95,0.99,1.00},
+        xticklabels={.90,.95,.99,1},
+        ytick={0.5,1,2,3,4},
+        xlabel={Achieved $F$},
+        ylabel={Speedup},
+        title={\textbf{(b) Budgeted frontier}},
+        title style={font=\footnotesize,yshift=-1mm},
+        grid=major,
+        clip=false,
+        tick label style={font=\footnotesize},
+        label style={font=\footnotesize},
+        every axis plot/.append style={line width=0.7pt}]
+        \addplot[black,densely dotted,domain=0.90:1.003,samples=2] {1};
+
+        \addplot[black,solid,forget plot] coordinates {
+          (\TeaserAffineNinetyFidelity,\TeaserAffineNinetySpeedup)
+          (\TeaserAffineNinetyFiveFidelity,\TeaserAffineNinetyFiveSpeedup)
+          (\TeaserAffineNinetyNineFidelity,\TeaserAffineNinetyNineSpeedup)
+          (\TeaserAffineFourNinesFidelity,\TeaserAffineFourNinesSpeedup)};
+        \addplot[blue!70!black,dashed,forget plot] coordinates {
+          (\TeaserFixedHammingNinetyFidelity,
+           \TeaserFixedHammingNinetySpeedup)
+          (\TeaserFixedHammingNinetyFiveFidelity,
+           \TeaserFixedHammingNinetyFiveSpeedup)
+          (\TeaserFixedHammingNinetyNineFidelity,
+           \TeaserFixedHammingNinetyNineSpeedup)
+          (\TeaserFixedHammingFourNinesFidelity,
+           \TeaserFixedHammingFourNinesSpeedup)};
+        \addplot[orange!90!black,dashdotted,forget plot] coordinates {
+          (\TeaserRandomNinetyFidelity,\TeaserRandomNinetySpeedup)
+          (\TeaserRandomNinetyFiveFidelity,\TeaserRandomNinetyFiveSpeedup)
+          (\TeaserRandomNinetyNineFidelity,\TeaserRandomNinetyNineSpeedup)
+          (\TeaserRandomFourNinesFidelity,\TeaserRandomFourNinesSpeedup)};
+
+        \addplot[only marks,black,mark=*,mark size=2.0pt,forget plot]
+          coordinates {(\TeaserAffineFourNinesFidelity,
+                         \TeaserAffineFourNinesSpeedup)};
+        \addplot[only marks,black,mark=square*,mark size=2.0pt,forget plot]
+          coordinates {(\TeaserAffineNinetyNineFidelity,
+                         \TeaserAffineNinetyNineSpeedup)};
+        \addplot[only marks,black,mark=triangle*,mark size=2.2pt,forget plot]
+          coordinates {(\TeaserAffineNinetyFiveFidelity,
+                         \TeaserAffineNinetyFiveSpeedup)};
+        \addplot[only marks,black,mark=diamond*,mark size=2.2pt,forget plot]
+          coordinates {(\TeaserAffineNinetyFidelity,
+                         \TeaserAffineNinetySpeedup)};
+
+        \addplot[only marks,blue!70!black,mark=*,
+          mark size=2.0pt,forget plot]
+          coordinates {(\TeaserFixedHammingFourNinesFidelity,
+                         \TeaserFixedHammingFourNinesSpeedup)};
+        \addplot[only marks,blue!70!black,mark=square*,
+          mark size=2.0pt,forget plot]
+          coordinates {(\TeaserFixedHammingNinetyNineFidelity,
+                         \TeaserFixedHammingNinetyNineSpeedup)};
+        \addplot[only marks,blue!70!black,mark=triangle*,
+          mark size=2.2pt,forget plot]
+          coordinates {(\TeaserFixedHammingNinetyFiveFidelity,
+                         \TeaserFixedHammingNinetyFiveSpeedup)};
+        \addplot[only marks,blue!70!black,mark=diamond*,
+          mark size=2.2pt,forget plot]
+          coordinates {(\TeaserFixedHammingNinetyFidelity,
+                         \TeaserFixedHammingNinetySpeedup)};
+
+        \addplot[only marks,orange!90!black,mark=*,
+          mark size=2.0pt,forget plot]
+          coordinates {(\TeaserRandomFourNinesFidelity,
+                         \TeaserRandomFourNinesSpeedup)};
+        \addplot[only marks,orange!90!black,mark=square*,
+          mark size=2.0pt,forget plot]
+          coordinates {(\TeaserRandomNinetyNineFidelity,
+                         \TeaserRandomNinetyNineSpeedup)};
+        \addplot[only marks,orange!90!black,mark=triangle*,
+          mark size=2.2pt,forget plot]
+          coordinates {(\TeaserRandomNinetyFiveFidelity,
+                         \TeaserRandomNinetyFiveSpeedup)};
+        \addplot[only marks,orange!90!black,mark=diamond*,
+          mark size=2.2pt,forget plot]
+          coordinates {(\TeaserRandomNinetyFidelity,
+                         \TeaserRandomNinetySpeedup)};
+
+        \node[anchor=south east,font=\footnotesize,inner sep=1pt]
+          at (axis cs:\TeaserFixedHammingNinetyFidelity,
+                      \TeaserFixedHammingNinetySpeedup) {FH};
+        \node[anchor=south,font=\footnotesize,inner sep=1pt]
+          at (axis cs:\TeaserRandomNinetyFidelity,
+                      \TeaserRandomNinetySpeedup) {Rnd};
+        \node[anchor=north east,font=\footnotesize,inner sep=1pt]
+          at (axis cs:\TeaserAffineNinetyNineFidelity,
+                      \TeaserAffineNinetyNineSpeedup) {AR};
+      \end{axis}
+    \end{tikzpicture}
+  \end{minipage}
+  \caption{Sealed exploratory Jetson q\TeaserCurrentQubits{} FP64
+  mass-epoch/ROI-v2 teaser:
+  one seed, one thermal block, and two timed repeats/cell; no confidence
+  inference.  Dotted lines denote cuStateVec parity.  (a) Exact final-block
+  density versus speedup; marker radius encodes dense/sparse
+  persistent-memory reduction $M$ (AR \TeaserExactAffinePersistent\(\times\),
+  FH \TeaserExactFixedHammingPersistent\(\times\), HT
+  \TeaserExactHeavyTailPersistent\(\times\)); square/triangle/diamond at
+  100\% denote QFT/QAOA/random.  AR runs only
+  \TeaserExactAffineSpeedup\(\times\).  (b) Achieved fidelity versus speedup
+  for AR, fixed-Hamming (FH), and random; circle/square/triangle/diamond denotes
+  99.99/99/95/90.  All four AR points are above parity but remain at \(F=1\)
+  with zero approximate deletions, so approximation did not cause their
+  speedup.}
   \label{fig:crossover}
-\end{figure}
+\end{figure*}

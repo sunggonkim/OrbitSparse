@@ -69,6 +69,11 @@ struct AutoCalibrationDomain {
   std::optional<bool> certified_support_fast_path{std::nullopt};
   std::optional<bool> internal_all_active_direct_commit{std::nullopt};
   std::optional<bool> external_all_active_direct_commit{std::nullopt};
+  std::optional<bool> external_diagonal_support_fast_path{std::nullopt};
+  // "known_finite_certificate" isolates an external-diagonal curve to
+  // executions whose resident sparse state carries the same pre-gate
+  // certificate as the benchmark. "none" has no certificate precondition.
+  std::optional<std::string> finiteness_precondition{std::nullopt};
   // Policy switches below alter either the timed sparse path or when deferred
   // work is charged. A calibration curve is therefore valid only for an
   // identical execution policy.
@@ -77,6 +82,7 @@ struct AutoCalibrationDomain {
   std::optional<bool> affine_phase_compiler{std::nullopt};
   std::optional<bool> block_phase_frame{std::nullopt};
   std::optional<bool> active_id_orbit_planner{std::nullopt};
+  std::optional<bool> sorted_inverse_publication_fast_path{std::nullopt};
   std::optional<bool> zero_estimator_shadow{std::nullopt};
   std::optional<std::size_t> max_deferred_monomial_actions{std::nullopt};
 };
@@ -85,7 +91,7 @@ struct AutoCalibrationDomain {
 // strictly increasing active_block_ratio values in [0, 1]. Values outside the
 // measured range are clamped to the nearest endpoint. A missing domain retains
 // permissive behavior only for isolated in-process policy-mechanics tests.
-// Every file-loaded production calibration requires a complete schema-v2
+// Every file-loaded production calibration requires a complete schema-v3
 // domain and is rejected before execution if any semantic identity is absent.
 struct AutoCalibrationModel {
   std::vector<CalibrationPoint> points;

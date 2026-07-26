@@ -223,6 +223,10 @@ std::string_view GateAlgebraClass(const Gate& gate) noexcept {
   return "mixing";
 }
 
+bool GateIsExactlyDiagonal(const Gate& gate) noexcept {
+  return IsDiagonal(gate);
+}
+
 std::string GateSemanticDigest(const Gate& gate) {
   std::uint64_t hash = 14695981039346656037ULL;
   constexpr std::string_view kDomain = "sparseq-gate-semantics-v1";
@@ -248,6 +252,35 @@ std::string GateSemanticDigest(const Gate& gate) {
   stream << "fnv1a64-gate-v1:" << std::hex << std::setfill('0')
          << std::setw(16) << hash;
   return stream.str();
+}
+
+bool GateRequiresFiniteCertificateForExternalDiagonal(
+    const Gate& gate, const BackendConfig& config,
+    std::uint32_t effective_block_bits) noexcept {
+  if (!config.enable_external_diagonal_support_fast_path ||
+      !GateIsExactlyDiagonal(gate)) {
+    return false;
+  }
+  const bool targets_are_internal =
+      std::all_of(gate.targets.begin(), gate.targets.end(),
+                  [effective_block_bits](std::uint32_t target) {
+                    return target < effective_block_bits;
+                  });
+  if (targets_are_internal) {
+    return false;
+  }
+  const bool certified_external_monomial =
+      config.enable_certified_support_fast_path &&
+      IsMonomial(gate, true) &&
+      std::all_of(gate.targets.begin(), gate.targets.end(),
+                  [effective_block_bits](std::uint32_t target) {
+                    return target >= effective_block_bits;
+                  }) &&
+      std::all_of(gate.controls.begin(), gate.controls.end(),
+                  [effective_block_bits](const Control& control) {
+                    return control.qubit >= effective_block_bits;
+                  });
+  return !certified_external_monomial;
 }
 
 void Circuit::Validate() const {
@@ -279,6 +312,8 @@ const char* ToString(SupportProofKind proof) noexcept {
       return "external_xor_permutation";
     case SupportProofKind::kExternalBlockMonomial:
       return "external_block_monomial";
+    case SupportProofKind::kDiagonalSupportNonexpanding:
+      return "diagonal_support_nonexpanding";
   }
   return "unknown";
 }
@@ -295,6 +330,8 @@ const char* ToString(DataMotionKind data_motion) noexcept {
       return "sparse_payload_phase_frame";
     case DataMotionKind::kSparsePayloadDeferredFrame:
       return "sparse_payload_deferred_frame";
+    case DataMotionKind::kSparsePayloadSupportNonexpanding:
+      return "sparse_payload_support_nonexpanding";
     case DataMotionKind::kMetadataOnly:
       return "metadata_only";
     case DataMotionKind::kMetadataProgramAppend:
@@ -311,6 +348,16 @@ const char* ToString(EstimatorAuthority authority) noexcept {
       return "disabled";
     case EstimatorAuthority::kCostOnly:
       return "cost_only";
+  }
+  return "unknown";
+}
+
+const char* ToString(StructuralZeroAuthority authority) noexcept {
+  switch (authority) {
+    case StructuralZeroAuthority::kNotApplicable:
+      return "not_applicable";
+    case StructuralZeroAuthority::kExactCandidatePayloadWitness:
+      return "exact_candidate_payload_witness";
   }
   return "unknown";
 }

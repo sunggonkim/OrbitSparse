@@ -1,427 +1,494 @@
 # sparseQ
 
-`sparseQ`는 NVIDIA Jetson AGX Thor에서 먼저 검증하는 C++20/CUDA exact
-block-sparse state-vector simulator다. 현재 구현은 amplitude를 근사적으로
-버리지 않는다. gate target들이 만드는 전체 orbit의 입력이 exact zero일
-때만 orbit을 생략하고, 영 블록은 persistent state에 할당하지 않는다.
+`sparseQ`는 Jetson AGX Thor에서 먼저 검증하는 C++20/CUDA state-vector
+simulator다. 하나의 packed block substrate에서 다음 두 정확도 영역을 분리한다.
 
-현재 범위는 단일 GPU M1 prototype이다. CPU dense oracle, CPU exact
-block-sparse, custom dense CUDA, compact block-sparse CUDA, 그리고 보정표 기반
-one-way `auto`/`auto_cuda` backend가 구현되어 있다. cuQuantum, NVMe tiering,
-MPI/Perlmutter 실행은 아직 구현하지 않았다.
+- **Exact:** complete gate orbit의 모든 입력이 exact zero일 때만 연산과
+  payload를 생략한다.
+- **Budgeted:** 실제 GPU/CPU block norm으로 제거 mass를 측정하고,
+  `AccuracyLedger`가 허용한 block만 삭제한다.
 
-## 구현된 안전성 경계
+현재 단계는 단일 Jetson GPU prototype이다. CUDA 13, `sm_110`, NVIDIA
+cuStateVec 1.14가 실제 build와 differential test에 포함되어 있다. NVMe
+tiering, MPI, Perlmutter 실행은 아직 구현하지 않았다.
 
-- FP32/FP64, 1–2 target, positive/negative controls와 target의 block
-  내부·경계·외부 배치를 지원한다.
-- `+0`/`-0`만 zero이고, state의 `NaN`/`Inf`와 representable subnormal은
-  active로 분류한다. gate matrix 자체는 finite unitary여야 한다.
-- CPU/CUDA sparse compaction은 candidate allocation, next-index build와
-  validation을 publication 앞에서 끝내고 generation을 한 번에 publish한다.
-  pre-publication allocation failure는 이전 logical state를 보존한다.
-  deferred metadata의 semantics-preserving materialization은 그보다 먼저
-  일어날 수 있다. state semantics가 publication된 뒤 trace/telemetry/CUDA
-  오류가 관측되면 backend는 `poisoned` terminal state가 된다. 그 상태에서는
-  retry·export·sample을 거부하며, 성공한 `Initialize()` 또는 `ImportState()`만
-  명시적 복구 경로다. 이 경계는 deterministic post-publication fault injection으로
-  검사한다.
-- persistent zero block은 없지만, gate 결과를 판정·압축하는 동안 candidate
-  payload와 다음 directory가 transient scratch로 존재할 수 있다.
-- CUDA backend는 control descriptor, processed-orbit counter 및 optional
-  nonzero counter를 `Initialize()` 때 persistent device scratch로 확보한다.
-  따라서 common gate path가 매 invocation마다 `cudaMalloc/cudaFree`를 하지
-  않는다. external/mixed gate의 owner-orbit count도 processed-orbit counter를
-  host-synchronized phase 경계에서 재사용한 뒤 payload phase 전에 exact zeroing
-  한다. 이 scratch는 persistent/peak allocation 회계에 포함되며, exact
-  reduction·transactional compaction·allocation-failure rollback을 생략하지
-  않는다.
-- matrix가 exact signed permutation임을 증명할 수 있는 internal gate는
-  `signed_permutation` support certificate로 불필요한 exact-zero reduction과
-  compaction 및 packed-payload clone을 생략한다. 각 thread가 disjoint pair/four-
-  amplitude orbit을 모두 load한 뒤 store하는 in-place kernel을 사용하며, launch
-  뒤 오류는 poisoned-state contract로 격리한다. all-external signed-unit monomial은 amplitude payload를
-  건드리지 않고 logical block ID와 exact mod-4 phase metadata로 실행한다.
-- deferred metadata는 ordered interpreter와 experimental affine--phase
-  compiler를 제공한다. compiler는 gate 이름이 아니라 local truth table을
-  재검증해 `|x> -> i^p(x)|Mx xor c>`에 닫힌 action만 합성한다.
-  controlled-S와 Fredkin처럼 닫히지 않는 action은 ordered exact path로
-  fallback한다. compiler는 `--affine-phase-compiler`로 명시적으로 켜며 현재
-  default는 off다.
-- external epoch가 만든 block-global phase tag는 block-local H/Rz/general
-  one/two-target unitary와 commute한다. target/control이 모두 internal이면
-  pending ID+phase program도 flush하지 않는다. external/mixed mixing은 각
-  orbit의 첫 active phase를 anchor로 삼고 다른 input의 상대 `±1,±i`를 kernel
-  load에 exact sign/component swap으로 fuse한다. generic payload kernel 뒤
-  exact-zero compaction은 payload/ID/tag를 함께 보존해 별도 full-payload
-  rewrite를 피한다. `--no-block-phase-frame`은 eager materialization
-  ablation이다.
-- `--active-id-orbit-planner`는 active physical slots에서 canonical orbit
-  owner를 열거하는 default-off A/B다. partner lookup은 persistent
-  `CudaSortedSparseInverseIndex`의 CUB radix-sort 기반 deterministic
-  `(logical,slot)[A]`와 binary search를 사용하며 state generation과 함께
-  transactional publish한다. 이 보장은 next-index publication에 한정되며
-  전체 `ApplyGate()` 예외 envelope의 strong rollback을 뜻하지 않는다.
-  planner-on generic compaction은 candidate logical ID radix sort,
-  exact-active flag와 exclusive scan 뒤 payload/phase를 logical-ID 순서로
-  gather하고, 검증된 sparse inverse와 함께 publish한다. 이 경로에는
-  `next_directory[L]`가 없다. planner-on sparse initialize/import,
-  trace-enabled external monomial, point lookup과 metadata publication도
-  dense directory를 만들지 않으며 stale directory를 즉시 해제한다. dense
-  `ImportState`/`ExportState`와 sparse-to-dense conversion의 `O(N)` 데이터
-  이동, planner-off directory 경로는 별도 제한으로 남는다. inverse build는
-  persistent arrays와 unsorted inputs/CUB workspace/validation word의 requested
-  peak를 회계하지만, CUDA allocator-rounded physical peak와 setup/import scope는
-  아직 profiler audit 대상이다. 따라서 아직 end-to-end 대규모 확장 성능을
-  주장하지 않는다.
-- 각 gate JSON trace는 `support_proof`를 기록한다. microbenchmark의
-  `--certified-support off`는 동일 binary에서 generic path를 강제하는
-  mechanism ablation이며 production default는 `on`이다.
-- `--zero-estimator-shadow`는 allocation-free online logistic estimator를
-  켠다. estimator는 generic gate를 실행하기 전에 materialized candidate 집합
-  내부의 zero-block 비율을 예측하고, publication 뒤 기존 exact classifier가 만든
-  `candidate_blocks`/`active_blocks` 관측으로만 갱신된다. 예측의 authority는
-  항상 `cost_only`이며 orbit skip, block allocation/reclaim 또는 publication을
-  바꾸지 않는다. signed-monomial certificate 경로는 예측·학습 표본에서
-  제외된다. JSONL은 input/candidate/output block 수, prediction/observation,
-  count-derived `estimator_model_maturity`, pre-update observation count,
-  estimator host time와 run-level prequential MAE/RMSE를 분리해 기록한다.
-  candidate-scoped ratio는 global density가 아니며, 각 gate trace의
-  `active_block_ratio`/`zero_block_ratio`가 전체 logical-block directory를
-  분모로 하는 representation density를 별도로 기록한다. 실제 nonzero 값을 읽는
-  one-sided witness와 estimator-driven strategy selection은 아직 구현되지 않았다.
-  Run JSON의 `backend_timed_region_scope`는
-  `backend_timed_region_ns`가 backend gate/CUDA-event 구간이며 별도
-  `zero_estimator_total_elapsed_ns`로 보고하는 estimator host shadow 시간을
-  제외한다고 명시한다.
-- `scripts/summarize_zero_estimator_sequences.py`는 동일한 persistent circuit의
-  estimator off/on JSONL을 pair해 final-state/exact-support digest와 gate별
-  support trajectory가 완전히 같은지 fail-closed로 검사한다. 그 뒤에만
-  pre-gate global-density 및 model-maturity 구간별 candidate-zero MAE/RMSE와
-  직접 계측 host overhead를 낸다. 출력은 항상 exploratory이며 paired wall
-  time을 speedup으로 해석하지 않는다.
-- `auto` calibration은 precision, qubit/block shape, gate name과 arity,
-  ordered target signature, ordered control qubit/value signature, algebra
-  class, canonical matrix semantic digest, backend pair, certified-support,
-  orbit tracing, deferred epoch, affine compiler,
-  block-phase frame, active-ID planner, zero-estimator shadow,
-  deferred-action cap 정책, GPU·CUDA·hostname·power
-  profile·timing scope와 source-aware build fingerprint를 검증한다. 측정과 실제
-  circuit 모두 전체 gate trace capacity를 실행 전에 확보해야 calibration을
-  사용할 수 있다. file-loaded production calibration은 schema v2의 완전한 gate
-  identity를 요구하며 schema-v1 artifact는 legacy evidence로만 남고 실행은
-  fail-closed로 거부된다. CUDA
-  sparse→dense 변환은 현재 host staged이며 실패하면 유효한 sparse state를
-  유지하고 이후 변환을 중단한다. 현재 auto policy는 하나의 exact semantic gate
-  signature에 묶인 1차원 density curve만 사용하고 sparse gate가 끝난 뒤 다음
-  gate를 위한 streak를 갱신한다. 여러 signature를 포괄하는
-  `GateCostClass` registry, measured-range OOD fallback과 estimator-driven
-  policy는 후속 항목이지 현재 구현 주장이 아니다.
-- 성공과 runtime validation 실패 모두 machine-readable JSONL 종료 상태를
-  기록한다.
+## 현재 구현
 
-## Thor 빌드
+| Backend | 계약과 역할 |
+|---|---|
+| `cpu_reference` | CPU dense correctness oracle |
+| `block_sparse` | CPU exact block-sparse |
+| `dense_cuda` | custom dense CUDA baseline |
+| `block_sparse_cuda` | GPU exact block-sparse |
+| `dense_cuquantum` | cuStateVec 1.14 dense baseline |
+| `block_sparse_budgeted` | CPU retained-mass/block-L2 correctness path |
+| `block_sparse_budgeted_cuda` | GPU-resident retained-mass + exact support-only/witness path |
+| `auto`, `auto_cuda` | custom dense를 사용하는 calibrated exact transition |
+| `auto_cuda_cuquantum` | 한 gate signature의 sparse→cuStateVec exact transition |
+| `auto_cuda_cuquantum_portfolio` | 여러 semantic gate signature와 남은 horizon을 묶은 exact portfolio |
 
-Thor의 compute capability를 명시해 CUDA toolkit의 잘못된 기본 arch를 피한다.
+공통 IR과 backend API는 FP32/FP64, 1–2 target, positive/negative controls,
+initialization/import, gate execution, sampling, export와 statistics를 제공한다.
+근사 contract는 projection error와 FP32 quantization을 섞지 않기 위해 현재
+FP64만 허용한다.
+
+### Exact sparse authority
+
+- prune 단위는 amplitude나 한쪽 block이 아니라 target bit들이 연결한 complete
+  two-/four-input orbit이다.
+- `+0`과 `-0`만 zero다. representable subnormal, `NaN`, `Inf`는 active다.
+  gate matrix는 finite unitary여야 한다.
+- zero logical block은 payload slot을 소유하지 않는다. candidate payload,
+  radix-sort, scan, next inverse와 validation workspace는 transient peak memory에
+  포함한다.
+- output deletion은 actual candidate payload의 exact classifier와
+  generation-bound witness가 승인한다. witness는 structural-zero decision과
+  false-zero event를 기록하며, nonzero를 발견하면 삭제를 veto한다. fault
+  injection으로 이 경계를 검사한다.
+- candidate allocation, exact flag/scan/scatter와 inverse validation이 끝난 뒤
+  generation을 publish한다. ambiguous post-publication failure는 backend를
+  poisoned 상태로 만들며 재사용을 막는다.
+
+### Exact transformation and planner
+
+- certified internal signed permutation은 support-preserving in-place orbit
+  kernel을 사용한다.
+- all-external signed-unit monomial epoch는 payload를 움직이지 않고 block ID와
+  exact mod-4 phase frame을 갱신한다.
+- `--deferred-monomial-epoch`, `--block-phase-frame`, proof-valid wire layout과
+  gate scheduling이 구현되어 있다.
+- `--affine-phase-compiler`는 truth table을 다시 검증한 뒤
+  \(|x\rangle\mapsto i^{p(x)}|Mx\oplus c\rangle\)에 닫힌 epoch만 합성한다.
+- `--active-id-orbit-planner`는 GPU-resident sorted sparse inverse에서 canonical
+  orbit owner를 만든다. **구현되어 있지만 CLI 기본값은 off**이므로 실험
+  artifact가 이 flag를 반드시 기록한다.
+- finite-sensitive external/mixed diagonal gate는 active payload만 갱신하는
+  support-nonexpanding path를 사용한다. cached finiteness certificate가
+  없으면 resident payload scan을 먼저 실행하며, calibration은 그 scan을
+  타이밍 안에 포함하지 않은 곡선을 재사용할 수 없다.
+- `--zero-estimator-shadow`는 candidate-zero cost telemetry만 만든다.
+  predictor는 exact state를 삭제할 권한이 없다.
+
+### Fidelity-budgeted block projection
+
+고정된 contract는 normalized squared state fidelity를 사용한다.
+
+| Contract | 최소 \(F=|\langle\psi|\widehat\psi\rangle|^2\) |
+|---|---:|
+| `exact` | deliberate deletion 없음 |
+| `f9999` | 0.9999 |
+| `f99` | 0.99 |
+| `f95` | 0.95 |
+| `f90` | 0.90 |
+
+각 projection은 actual removed squared mass를 측정한다. `AccuracyLedger`는
+
+\[
+\sqrt{1-F_{\mathrm{final}}}\leq\sum_i\sqrt{\delta_i}
+\]
+
+를 보수적으로 누적하고, immutable `ApproximationReceipt`를 state generation과
+함께 commit한다. receipt는 contract, semantic generation, method, measured
+mass, local fidelity bound, cumulative debit와 policy digest를 포함한다. budget
+부족, nonfinite norm 또는 arithmetic uncertainty는 exact candidate로
+fail-closed한다.
+
+GPU path는 scaled block-norm reduction, stable radix selection, compaction과
+renormalization을 device에서 수행하고 bounded scalar summary만 host ledger로
+보낸다. signed-monomial bypass는 projection point 사이의 support-preserving
+gate에서 불필요한 post-gate mass classification을 건너뛰며 fidelity budget을
+소비하지 않는다. approximation을 시도할 수 없는 generic gate에서는
+support-only path가 norm/sort 대신 exact support classifier를 실행한다.
+삭제 후보는 classifier와 독립된 second-pass payload witness가 다시 읽고,
+nonzero를 발견하면 publication을 veto한다. 즉 support-only는 norm work만
+생략하며 exact-zero 판정이나 witness를 생략하지 않는다. 이 경로는 기본
+enabled이고 `--budgeted-support-only-fast-path` /
+`--no-budgeted-support-only-fast-path`로 A/B할 수 있으며 그 bit는
+CLI/config/policy digest와 evidence scope에 기록된다. CPU budgeted backend는
+correctness oracle이며 성능 backend로 해석하지 않는다.
+
+### Dense transition
+
+`auto_cuda_cuquantum_portfolio`는 semantic gate digest별 calibration curve,
+planned digest sequence, platform/build policy와 별도로 측정한 host-staged
+sparse→cuStateVec conversion을 하나의 artifact로 검증한다. current sparse gate가
+정확히 commit된 뒤 남은 horizon에서 conversion이 상환될 때만 한 번
+전환하며 다시 sparse로 돌아오지 않는다. signature, schedule, density 또는
+horizon OOD는 exact sparse에 남는다. conversion 실패도 sparse state를
+보존하고 후속 전환을 중단한다.
+
+대각 support fast path의 보정 도메인은 `none`,
+`known_finite_certificate`, `runtime_scan_included`를 구분한다. 마지막 모드는
+각 sparse 측정 전에 캐시된 인증서만 지우고, 필수 GPU payload scan을
+`Backend::ApplyGate`의 측정 구간 안에서 실행한다. calibration processor는
+sparse row에서 실제 scan telemetry가 없거나 dense row에서 scan이 관측되면
+artifact 생성을 거부한다. 런타임은 인증서가 없는 상태에서
+`known_finite_certificate` 곡선을 사용하지 않으며, 맞는 scan-inclusive 곡선이
+없으면 exact sparse에 남는다.
+
+현재 q22/FP32/\(b=12\) external RZ의 `v3-auditable-exploratory` A/B는
+다섯 crossed launch block, context당 10 warm-up/100 sample, 8,000개 timed
+row와 10개 correctness replay를 봉인했다. 필수 scan은 모두 timed scope 안에
+있고 40개 dense/sparse full-state differential의 최대 relative-L2는
+\(3.528\times10^{-8}\), 최소 squared fidelity는
+\(0.9999999999999988\), false-zero는 0이다.
+
+| Block density | fast-off / fast-on [95% CI] | cuStateVec / fast-on [95% CI] | fast-on current / peak 절감 |
+|---:|---:|---:|---:|
+| 1.5625% | 1.346 [1.325, 1.368]× | 4.694 [4.302, 5.273]× | 98.41% / 96.85% |
+| 6.25% | 1.249 [1.227, 1.265]× | 3.751 [3.563, 4.001]× | 93.71% / 87.46% |
+| 25% | 2.445 [2.406, 2.487]× | 2.177 [2.085, 2.290]× | 74.90% / 49.90% |
+| 100% | 1.284 [1.216, 1.324]× | 0.353 [0.337, 0.369]× | -0.31% / -100.31% |
+
+따라서 low density에서는 support-nonexpanding sparse path가 계산과 논리
+allocation을 함께 줄이지만, full density에서는 cuStateVec이 약 2.83×
+빠르고 sparse current/peak allocation도 더 크므로 dense 전환이 필요하다.
+절감률은 backend-owned logical allocation이며 CUDA mempool backing이나
+process RSS가 아니다. raw에 정확한 FLOP·payload/metadata byte counter가
+없으므로 이 값은 추정하지 않는다.
+
+이 run은 fixed-clock read-only preflight는 통과했지만 launch 중 trusted
+telemetry를 join하지 않았고 dirty source, 단일 gate/precision이므로
+`exploratory_only`이며 paper headline으로 승격하지 않는다. 정본은
+[sealed raw manifest](data/raw/jetson/diagonal-support-ab/20260726T193900Z-v3-auditable-exploratory/manifest.json)와
+[canonical processed summary](data/processed/jetson/diagonal-support-ab/20260726T193900Z-v3-auditable-exploratory-summary-v1.json)다.
+processed SHA-256은
+`ff0ffed0fcce428ddf2e1bf3aeaf95e2f650d62b7a1e83489d074c6eb184dd92`다.
+
+이 controller는 **exact sparse/dense 선택기**다. retained-mass, top-\(k\),
+basis, codec 사이를 고르는 approximate portfolio controller는 아직 없다.
+
+## Jetson/cuQuantum build
+
+현재 Jetson의 non-root cuQuantum 설치는
+`/home/thor/.local/opt/cuquantum/26.06.0.17-cuda13-sbsa`이며
+`libcustatevec.so.1.14`를 제공한다. 다른 설치를 쓸 때는 아래 task-specific
+변수만 바꾼다.
 
 ```bash
-cmake -S . -B build/jetson-sm110 -G Ninja \
+SPARSEQ_CUQUANTUM_ROOT=/home/thor/.local/opt/cuquantum/26.06.0.17-cuda13-sbsa
+
+cmake -S . -B build-cuquantum -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CUDA_ARCHITECTURES=110 \
   -DSPARSEQ_ENABLE_CUDA=ON \
+  -DSPARSEQ_ENABLE_CUQUANTUM=ON \
+  -DCUSTATEVEC_ROOT="$SPARSEQ_CUQUANTUM_ROOT" \
   -DSPARSEQ_BUILD_TESTS=ON \
   -DSPARSEQ_BUILD_BENCHMARKS=ON
-cmake --build build/jetson-sm110 --parallel
-ctest --test-dir build/jetson-sm110 --output-on-failure
+cmake --build build-cuquantum --parallel
+ctest --test-dir build-cuquantum --output-on-failure
 ```
 
-CPU-only build는 `-DSPARSEQ_ENABLE_CUDA=OFF`를 사용한다. custom CUDA backend는
-cuQuantum 없이 빌드된다.
+cuQuantum이 필요 없는 custom CUDA build는
+`-DSPARSEQ_ENABLE_CUQUANTUM=OFF`, CPU-only build는
+`-DSPARSEQ_ENABLE_CUDA=OFF`를 사용한다. 현재 cuQuantum Release 구성에는
+46개 CTest가 있으며 CPU/CUDA, retained-mass, cuStateVec, auto/portfolio,
+conversion, evidence schema와 secret scan을 포함한다.
 
-## 실행과 전체 로컬 검증
+## 직접 실행
+
+Planner-on exact sparse와 cuStateVec final-state verification:
 
 ```bash
-./build/jetson-sm110/sparseq-run \
-  --builtin block-monomial-epoch --qubits 12 --depth 64 --seed 41 \
+./build-cuquantum/sparseq-run \
+  --builtin affine-reversible --qubits 18 --depth 256 --seed 41 \
   --backend block_sparse_cuda --precision fp64 --block-bits 8 \
-  --no-trace-orbit-activity --affine-phase-compiler \
+  --certified-support --deferred-monomial-epoch \
+  --affine-phase-compiler --block-phase-frame \
+  --active-id-orbit-planner \
   --platform configs/platforms/jetson-thor.json \
-  --verify-each-gate --output results.jsonl
-
-SPARSEQ_BUILD_DIR="$PWD/build/jetson-sm110" \
-SPARSEQ_POWER_PROFILE='MAXN;clocks=unverified' \
-  scripts/run_jetson_validation.sh
+  --no-verify-each-gate \
+  --verify-final-state --verification-backend dense_cuquantum \
+  --final-state-evidence --output exact-result.jsonl
 ```
 
-성능 invocation은 `--no-final-state-evidence --no-verify-final-state`로 timer를
-오염시키지 않는다. 별도 correctness replay는
-`--final-state-evidence --verify-final-state --verification-backend dense_cuda`를
-사용해 timer 종료 뒤 raw/signed-zero-semantic state와 exact-support SHA-256을
-기록한다. final export만으로 backend 내부 structural false-zero 사건을
-귀속할 수 없으므로 그 counter는 `null/not_measured`이며 tolerance 결과에서
-0을 추론하지 않는다.
-
-confirmation campaign은 세 역할을 섞지 않는다. `timed`와
-`correctness_replay`는 모두 trace-off라 같은 CUDA fast path를 사용한다.
-별도 `support_trace_replay`만 orbit/amplitude trace를 켜 density와 skip
-evidence를 만들며, manifest에
-`execution_path_equivalent_to_timed=false`와
-`timing_claim_eligible=false`를 기록한다.
-
-기본 `--numerical-contract strict`는 FP32/FP64 모두 gate-independent norm
-drift 기준을 사용한다. 장회로 screening을 위한 명시적
-`--numerical-contract accumulated-v1`은 relative-L2 기준은 그대로 두고,
-`gamma_{4g}=4g\epsilon/(1-4g\epsilon)`의 gate-count-aware norm envelope만
-기록·적용한다. 이 옵션은 strict claim을 대체하지 않으며 artifact에 policy와
-두 tolerance를 남긴다.
-
-전체 script는 strict Release CTest, CPU ASan/UBSan, CUDA
-memcheck/initcheck/racecheck/synccheck, 4–20 qubit gate별 CPU differential,
-10회 warm-up/100회 측정, raw 요약과 auto calibration 생성을 순서대로 수행한다.
-benchmark는 trace capacity를 미리 확보해 `Backend::ApplyGate` wall-time에 host
-vector allocation이 섞이지 않게 한다.
-
-## Locked Thor confirmation
-
-성능 campaign은 benchmark 자체를 root로 실행하지 않는다. 이미 인증된 root
-shell에서 고정된 두 query만 캡처하고, 이후 runner는 일반 사용자로 sysfs의
-current/min/max clock과 passive/critical thermal trip을 200\,ms마다 읽는다.
-helper는 임의 command나 password 인자를 받지 않는다.
+GPU retained-mass F99.99 실행:
 
 ```bash
-sudo -s
-jetson_clocks --fan
-python3 scripts/capture_jetson_preflight.py \
-  --output /tmp/sparseq-jetson-preflight.json
-exit
-
-SPARSEQ_CLOCKS_VERIFIED=1 \
-python3 scripts/run_paper_a_confirmation.py \
-  --config configs/experiments/jetson-paper-a-confirmation.json \
-  --build-dir build/jetson-sm110 \
-  --clock-preflight /tmp/sparseq-jetson-preflight.json \
-  --output-dir data/raw/jetson/paper-a-confirmation/<run-id>
+./build-cuquantum/sparseq-run \
+  --builtin fixed-hamming --qubits 18 --depth 128 --seed 41 \
+  --backend block_sparse_budgeted_cuda --precision fp64 --block-bits 8 \
+  --accuracy-contract f9999 \
+  --approximation-policy retained-mass \
+  --minimum-retained-mass 0.0 --approximation-interval 8 \
+  --budgeted-projection-mode mass_epoch_scoped \
+  --minimum-avoided-block-gate-uses 256 \
+  --budgeted-signed-monomial-fast-path \
+  --budgeted-support-only-fast-path \
+  --platform configs/platforms/jetson-thor.json \
+  --numerical-contract accumulated-v1 --no-verify-each-gate \
+  --verify-final-state --verification-backend dense_cuquantum \
+  --final-state-evidence --output f9999-result.jsonl
 ```
 
-현재 Thor contract는 MAXN, fan PWM 255, CPU 2601\,MHz, GPU 1575\,MHz,
-EMC 4266\,MHz의 `min=max=current`, 10$^\circ$C 이상의 passive/critical
-trip margin, task별 telemetry join, 그리고 15분 이내 preflight를 모두
-요구한다. 한 항목이라도 빠지면 성능 측정은 보존하되
-`exploratory_only`로 강등한다.
+`f9999`를 `f99`, `f95`, `f90`으로 바꿔 동일한 squared-fidelity grid를
+실행한다. 성능 run은 state export와 verification을 timer 밖의 별도 replay로
+분리해야 한다.
 
-## 2026-07-26 locked current-source 결과
+## Current mass-epoch/ROI-v2 controller evidence
 
-`20260726T-locked-current-source-v1`은 4 family × 5 circuit instance ×
-5 thermal epoch × 2 variant의 200 records/100 pairs를 봉인했다. 200개
-timer-external dense replay가 통과했고, 285개 telemetry sample 모두
-CPU/GPU/EMC clock contract를 만족했으며 throttle event는 0건, 최소 thermal
-trip margin은 63.782$^\circ$C였다. crossed instance×epoch bootstrap 결과는
-다음과 같다.
+현재 논문 정본은 q18/FP64, block bits 8, 6 workloads ×
+{cuStateVec, exact, F99.99, F99, F95, F90} crossing을 같은 current binary에서
+세 projection policy로 실행한 exploratory controller suite다.
 
-| Family | Dense/certificate median | 95% CI |
+- `legacy_fixed_retain`: fixed interval마다 mass를 측정하고 workspace를 유지
+- `fixed_scoped`: 동일 정책이지만 projection workspace와 publication spare 폐기
+- `mass_epoch_scoped`: gate-semantic mass-stable epoch와 ROI preflight 사용
+
+세 campaign의 432 task가 모두 PASS했고 budgeted repeat key 48개가 동일
+build identity로 pair됐다. Mass-epoch는 8,292 opportunity 중 5,382개를 mass
+측정 전에 veto하고, 2,910번 측정한 뒤 294 proposal을 평가해 48개
+admit/246개 veto했다. OOD fallback과 false-zero veto는 0이다.
+
+Fixed-scoped 대비 mass-epoch의 paired geometric mean은 다음과 같다.
+
+| Regime | Runtime | Peak memory | Persistent memory |
+|---|---:|---:|---:|
+| Favorable | 1.688798× | 1.569945× | 1.029304× |
+| Adverse | 1.070459× | 1.127949× | 1.000170× |
+
+음성 결과도 그대로 보존한다. Random runtime은 0.979995×이고 heavy-tail
+persistent memory는 0.897434×다. 단일 seed, 두 timed repeats, unlocked
+clocks라서 promotion은 `HOLD`이며 production thermal qualification이 남았다.
+
+Mass-v2의 최소 achieved squared fidelity는
+`F99.99=0.999900`, `F99=0.990035`, `F95=0.950195`,
+`F90=0.900391`이다. Affine 네 tier는 cuStateVec 대비
+3.7011/3.9975/3.9651/3.7054×지만 모두 \(F=1\), approximate deletion
+0건이므로 accuracy relaxation의 효과로 주장하지 않는다.
+
+Canonical authority:
+
+- [mass-v2 raw directory](data/raw/jetson/fidelity-frontier/20260726T-controller-mass256-v2-static-preflight-exploratory)
+- [mass-v2 processed summary](data/processed/jetson/fidelity_frontier_20260726T_controller_mass256_v2_static_preflight_exploratory.json)
+- [fixed-v2 raw directory](data/raw/jetson/fidelity-frontier/20260726T-controller-fixed-v2-static-preflight-binary-exploratory)
+- [legacy-v2 raw directory](data/raw/jetson/fidelity-frontier/20260726T-controller-legacy-v2-static-preflight-binary-exploratory)
+- [repeat-level controller A/B](data/processed/jetson/projection_controller_ab_20260726T_static_preflight_v2_exploratory.json)
+
+Processed mass-v2/raw aggregate/controller-A/B SHA-256은 각각
+`7fbc6328214df95c277414fa95791318a34d8f9fa3913ee4e5d251c5de684399`,
+`591f8f42ac8a20eeea6c422eb6e982fddf8ceda7bb055b03128bccaea4c876e7`,
+`c1158684d342e05afe62a10d6cc6b8b03781d9d1e0256b137d00577f982f1f8c`다.
+
+## Historical v12 fixed-interval support-witness smoke
+
+아래 v12는 current controller의 전신인 q18/FP64, block bits 8, six
+workloads, cuStateVec denominator, exact와 네 fidelity tier를 비교한
+`20260726T-exploratory-smoke-v12-direct-counter-audit`다. raw aggregate
+SHA-256은
+`b576b99d4d42a615148a7a0a296a3005e9583e1c61e35bb6e78d17b66a579345`이고
+processed summary SHA-256은
+`e3bd3f97592a6d7b2bc75e64737a315975c2cdb6819d0eb1792fe0b87d288644`다.
+
+- 72 timed records, 36 timer-external full-state correctness replays
+- instance seed 1개, thermal block 1개, repetition 2개
+- production 10 warm-up/100 measurement, 5 seed×5 thermal block와 fixed-clock
+  gate를 충족하지 않아 `exploratory_only`
+- exact variant는 certified/affine-phase/block-phase/deferred/planner-on,
+  budgeted variant는 signed-monomial과 support-only bypass를 모두 명시적으로 사용
+- 36 correctness replay 모두 requested fidelity floor를 통과
+- 네 budget tier의 timed+correctness 72 records 모두
+  `backend_internal_prepublication_exact_candidate_payload_witness`를 authority로 기록
+
+72 budgeted records의 합계는 witnessed structural-zero decision 97,608건,
+witness payload read 399,802,368 byte, support-only scan 20,904회와 mass
+measurement 3,588회다. structural false-zero와 witness veto는 모두 0이다.
+veto 0은 witness가 불필요하다는 뜻이 아니다. 별도 fault-injection test는
+classifier가 nonzero를 잘못 zero 후보로 제안할 때 witness가 publication을
+막는지 검사한다.
+
+paired geometric-mean speedup과 exact peak/persistent allocation reduction은
+다음과 같다. speedup
+1 미만은 cuStateVec보다 느리고, memory reduction 1 미만은 dense보다 더 많은
+메모리를 사용했다는 뜻이다.
+
+| Workload | Exact speedup | Exact peak/persistent reduction | F-tier speedup range |
+|---|---:|---:|---:|
+| Heavy-tail | 0.530× | 0.563× / 7.75× | 0.673–0.701× |
+| Affine reversible | 0.785× | 98.28× / 191.31× | 1.007–1.053× |
+| Fixed-Hamming | 0.549× | 10.53× / 78.00× | 0.764–0.779× |
+| QAOA ring | 0.341× | 0.493× / 0.991× | 0.336–0.344× |
+| QFT | 0.516× | 0.490× / 0.990× | 0.486–0.489× |
+| Random | 0.306× | 0.282× / 0.978× | 0.282–0.298× |
+
+approximate tier의 workload 전체 최소 achieved fidelity는
+`f9999=0.999900146645407`, `f99=0.9905475407506856`,
+`f95=0.953125`, `f90=0.9023448704179661`다. 전체 approximate
+speedup 범위는 0.282–1.053×이며 affine-reversible의 네 exploratory
+point만 1을 근소하게 넘었다. 그러나 네 점 모두 deliberate approximate
+block deletion이 0건이고 fidelity도 1이므로, 이를 accuracy relaxation이
+만든 인과적 speedup으로 해석하지 않는다. 다른
+workload에는 이기는 retained-mass point가 없으므로 workload 전반의 승리는 아니다. 정확도와
+독립 witness 계약은 성공했지만 eager norm measurement, radix sort,
+workspace와 publication이 많은 회로에서 이후 skip 이득보다 컸다. 이 결과는
+fixed-interval projection의 진단이며 production speedup claim이나 통계적
+순위를 지지하지 않는다.
+
+v12는 v8 performance smoke를 supersede하며 같은 독립 payload-witness 계약을
+유지한다. v6의 timer-external full-state
+fidelity 결과는 유효하지만, 당시 내부 false-zero counter는 독립 second-pass
+payload witness로 감사되지 않았다. 따라서 v6를 structural-zero 안전성
+증거로 사용하지 않는다.
+
+### Support-only mechanism A/B
+
+fixed-Hamming q18/depth128/F99 same-binary micro에서 3 warm-up 뒤 20쌍을
+enabled/disabled 순서를 교차해 실행했다. enabled/disabled 주변분포 median은
+18,590,365/21,846,621 ns이고 ratio-of-medians는 1.175158×다. 짝별
+disabled/enabled ratio의 median/P90은 1.178145×/1.333230×다. 주변분포
+P90은 20,653,138/24,709,371 ns이고 그 비율은 1.196398×다. enabled는 run당 mass
+measurement 16회와 support-only scan 112회, disabled는 mass measurement
+128회와 support-only scan 0회를 기록했다. enabled의 witness decision은
+run당 1,048건이고 false-zero는 0이었다. 이는 support-only가 불필요한 norm
+work를 제거하는지 분리한 mechanism micro이며 end-to-end production
+speedup claim이 아니다. 이 single-workload exploratory artifact의 raw
+aggregate SHA-256은
+`95bed942f146237f2d4a7251aff8c6f225bfcf315ee40e715b3664fa1885f65f`이다.
+
+### Exact publication mechanism A/B
+
+sorted publication의 중복 inverse radix sort를 strict-increasing device
+validation으로 교체한 same-binary q18 external-H A/B에서는 네 density
+paired-median speedup의 geometric mean이 1.171×였다. Nsight pair에서 radix
+launch는 416→104, radix time은 7.409→1.863 ms, 전체 kernel time은
+10.914→5.360 ms였다. 이는 clock 미고정 single-gate mechanism evidence다.
+
+candidate가 모두 exact active인 external target은 compaction
+mark/scan/scatter 없이 candidate payload를 직접 publish할 수 있다. 같은
+q18/b10 external-H, 3 warm-up+20 alternating pair에서 density
+1/64, 1/16, 1/4, 1의 paired off/on median은 각각
+1.160/1.045/1.023/0.970×이고, peak-allocation reduction은
+1.677/1.668/1.644/1.499×였다. 모든 dense/sparse/on/off full-state digest가
+같고 false-zero는 0이었다. full density에서 시간은 역전되므로
+density-aware dispatch가 필요하다.
+
+direct-publication Nsight pair는 compaction stage를 없애 전체 kernel time을
+5.373→4.351 ms로 19.03% 줄였지만 CUDA API total은
+234.455→247.253 ms로 5.46% 늘었다. allocation/free call은
+3,328→2,808회, launch는 1,664→1,144회로 줄었어도 allocation latency
+variance가 end-to-end gain을 가렸다. reusable gate-orbit/audit workspace와
+deterministic compaction의 5개 planner metadata array를 합친 transactional
+high-water workspace는 현재 binary에 적용됐다. cold/warm allocation-fault
+sweep은 warm path가 정확히 한 allocation boundary를 줄이고 어떤 실패도
+state/trace를 publish하지 않음을 검증한다. candidate payload/ID/phase와
+sparse-inverse publication의 gate-local allocation은 다음 exact
+optimization이다. 위 수치는 모두 `exploratory_only`다.
+
+### Exact q18–q26 scaling
+
+현재 exact binary를 FP64, block bits 8, affine-reversible/fixed-Hamming/
+heavy-tail-monomial의 q18/20/22/24/26에서 cuStateVec과 같은 순서 교차 pair로
+비교했다. 15개 cell에서 3 warm-up pair와 10 measured pair, backend별
+timer-external full-state replay를 수행해 90 warm-up + 300 timed + 30 replay,
+총 420 task를 봉인했다. 150 measured pair와 30 replay가 모두 PASS했고,
+exact 계약은 deliberate deletion 없이 `F=1`, structural false-zero 0을
+유지했다.
+
+| Family | q18 median | q26 median | q26 peak saved | q26 persistent saved |
+|---|---:|---:|---:|---:|
+| Affine reversible | 0.723× | 142.671× | 99.996% | 99.998% |
+| Fixed-Hamming | 0.594× | 94.458× | 99.932% | 99.992% |
+| Heavy-tail monomial | 0.491× | 43.457× | 90.509% | 99.772% |
+
+세 family 모두 q18에서는 느렸고 처음 관측된 median speedup은 q20이다.
+q18→q26 median은 각각 0.723→142.671×, 0.594→94.458×,
+0.491→43.457×이며 150 pair 전체 geometric mean은 6.578×다. 단,
+heavy-tail q20은 runtime이 1.078×로 역전됐어도 peak-memory reduction은
+`-255.1%`, 즉 sparse peak가 dense의 약 3.551×였다. 이 음성 memory 결과와
+q18의 30개 음성 pair를 그대로 보존했다.
+
+log2 paired-median model의 equal-time crossover는
+q=18.586/18.977/19.490이지만 이는 관측 q18–q26을 기술하는 model summary일
+뿐 dispatch threshold나 production claim이 아니다. single seed, single
+thermal block, unlocked clocks라서 전체 결과는 `exploratory_only`이고
+bounded/small support인 이 세 family 밖으로 일반화하지 않는다.
+
+근거:
+
+- [v12 raw directory](data/raw/jetson/fidelity-frontier/20260726T-exploratory-smoke-v12-direct-counter-audit)
+- [v12 raw records](data/raw/jetson/fidelity-frontier/20260726T-exploratory-smoke-v12-direct-counter-audit/records.json)
+- [v12 manifest](data/raw/jetson/fidelity-frontier/20260726T-exploratory-smoke-v12-direct-counter-audit/manifest.json)
+- [v12 processed summary](data/processed/jetson/fidelity_frontier_20260726T_exploratory_smoke_v12_direct_counter_audit.json)
+- [support-only A/B raw directory](data/raw/jetson/support-only-ab/20260726T-same-binary-v2-paired)
+- [support-only A/B processed summary](data/processed/jetson/support_only_ab_20260726T_same_binary_v2_paired.json)
+- [sorted-inverse A/B raw directory](data/raw/jetson/sorted-inverse-ab/20260726T-same-binary-v1-exploratory)
+- [sorted-inverse A/B processed summary](data/processed/jetson/sorted_inverse_ab_20260726T_same_binary_v1_exploratory.json)
+- [sorted-inverse profiler pair summary](data/processed/jetson/cuda_profile_pair_20260726T_sorted_inverse_fast_path_v1_exploratory.json)
+- [direct-publication A/B raw directory](data/raw/jetson/direct-publication-ab/20260726T-same-binary-v1-exploratory)
+- [direct-publication A/B processed summary](data/processed/jetson/direct_publication_ab_20260726T_same_binary_v1_exploratory.json)
+- [direct-publication profiler pair summary](data/processed/jetson/direct_publication_profile_pair_20260726T_v1_exploratory.json)
+- [exact q18–q26 raw directory](data/raw/jetson/exact-qubit-scaling/20260726T-workspace-v2-exploratory)
+- [exact q18–q26 processed summary](data/processed/jetson/exact_qubit_scaling_20260726T_workspace_v2_exploratory.json)
+- [campaign config](configs/experiments/jetson-fidelity-frontier.json)
+
+새 smoke를 별도 디렉터리에 실행하고 검증하려면:
+
+```bash
+SPARSEQ_RUN_ID=local-fidelity-smoke-001
+python3 scripts/run_fidelity_frontier.py \
+  --config configs/experiments/jetson-fidelity-frontier.json \
+  --build-dir build-cuquantum \
+  --output-dir "data/raw/jetson/fidelity-frontier/$SPARSEQ_RUN_ID"
+
+python3 scripts/summarize_fidelity_frontier.py \
+  --input-dir "data/raw/jetson/fidelity-frontier/$SPARSEQ_RUN_ID" \
+  --config configs/experiments/jetson-fidelity-frontier.json \
+  --output "data/processed/jetson/fidelity_frontier_${SPARSEQ_RUN_ID}.json"
+```
+
+`--production`은 10/100 및 5×5 schedule을 요청한다. fixed-clock/platform
+qualification이 없으면 record를 버리지 않고 `exploratory_only`로 강등한다.
+
+## Qualified planner-off baseline
+
+`20260726T-locked-current-source-v1`은 custom dense CUDA 대비 planner-off
+certificate path를 5 instances×5 thermal epochs에서 측정한 200-record
+`claim_eligible` artifact다.
+
+| Family | Median speedup | 95% crossed-bootstrap CI |
 |---|---:|---:|
-| Monomial/local-mixing hybrid | 1.469× | [1.350, 1.555] |
+| Hybrid | 1.469× | [1.350, 1.555] |
 | Reversible | 0.387× | [0.356, 0.439] |
 | QFT | 0.344× | [0.334, 0.354] |
-| Adverse random | 0.162× | [0.159, 0.165] |
+| Adverse | 0.162× | [0.159, 0.165] |
 
-측정 artifact는 `claim_eligible`이지만 system acceptance는 실패했다. 유일한
-승리인 hybrid median도 사전 1.5× gate에 못 미치며, 나머지는 dense보다
-느리다. 따라서 NVMe/Perlmutter 확장은 보류하고 reversible metadata path,
-fused output witness, strong baseline과 auto regret를 먼저 닫는다.
+Hybrid도 등록한 1.5× system gate에 미달했다. 이 baseline은 evidence pipeline을
+검증하지만 planner-on, cuStateVec denominator 또는 approximate path의 성능을
+검증하지 않는다.
 
-## 2026-07-23 Jetson 결과
+- [qualified raw directory](data/raw/jetson/paper-a-confirmation/20260726T-locked-current-source-v1)
+- [qualified processed summary](data/processed/jetson/paper_a_confirmation_20260726T_locked_current_source_v1.json)
 
-최종 실행 `20260722T231337Z`에서 correctness 70/70건이 PASS했다. FP32의
-최대 relative-L2는 `3.52e-7`, 최대 norm drift는 `2.06e-6`였고, FP64는 각각
-`7.81e-16`, `9.49e-15`였다. gate trace의
-`skipped <= eligible <= candidate` 위반과 tolerance-visible full-state
-differential failure는 0건이었다. 이 frozen schema에는 bitwise structural
-false-zero counter가 없으므로 `false-zero=0`으로 해석하지 않는다.
-Release CTest 10/10, CPU sanitizer 7/7과 CUDA sanitizer 8개 조합도 모두
-통과했다.
+## 보안과 provenance
 
-22-qubit FP32 X gate microbenchmark의 dense 대비 sparse P50/P99 speedup은
-다음과 같다. 각 density에는 block bits 4/8/12와 네 target 위치, 총 12개
-cell이 있다.
+- password, token, credential을 문서, command argument, config, environment
+  manifest 또는 artifact에 저장하지 않는다.
+- privileged clock setup이 필요하면 저장소 밖에서 operator가 인증한 shell을
+  사용한다. runner에는 credential이 아니라 fixed-command preflight JSON만
+  전달한다.
+- `scripts/capture_jetson_preflight.py`는 임의 command나 credential 인자를
+  받지 않는다.
+- JSONL은 circuit/semantic digest, seed, Git SHA, source/build fingerprints,
+  CUDA/cuQuantum version, policy flags, timing scope, memory, fidelity,
+  receipts, structural-zero counters와 terminal status를 기록한다.
+- CTest의 `test_secret_scan`은 대표 private-key/token/credential pattern을
+  검사한다.
 
-| Active block density | P50 기하평균 | P50 승리 cell | P99 기하평균 |
-|---:|---:|---:|---:|
-| 1.5625% | 1.831× | 10/12 | 0.956× |
-| 6.25% | 0.576× | 1/12 | 0.267× |
-| 25% | 0.276× | 0/12 | 0.182× |
-| 100% | 0.129× | 0/12 | 0.106× |
+## 아직 구현하지 않은 것
 
-1.5625%에서 block bits 8과 12만 따로 보면 P50 기하평균은 각각 2.648×와
-2.594×이며 P99도 각각 1.532×와 1.713×다. 최고 cell은 block bits 8/target
-7의 P50 4.288×였고, calibration에 사용한 block bits 12/target 11 cell은
-P50 3.271×, P99 3.057×였다. 선형 보간한 P50 crossover는 active-block
-density 약 5.17%다. 이 대표
-cell의 persistent sparse allocation은 532,608 bytes로 dense 33,554,432
-bytes보다 약 63× 작았으며, transactional scratch를 포함한 peak는
-1,589,520 bytes였다.
+- future skipped work가 selection 비용을 상환할 때만 projection하는
+  **opportunity-triggered approximate controller**
+- amplitude/subtile top-\(k\), basis-adaptive truncation, lossy codec와
+  regular-core/residual scheme
+- approximate scheme 사이의 online portfolio와 regret evaluation
+- NVMe zero-block store, async prefetch/writeback와 recovery
+- CUDA-aware MPI, cuStateVec Ex multi-process baseline와 Perlmutter jobs
 
-근거 파일:
+이 항목들의 예상 speedup, I/O 절감, qubit 수는 목표가 아니라 검증할
+가설이다. 로컬 planner-on/accuracy campaign이 correctness, false-zero 0,
+favorable performance와 adverse fallback gate를 통과한 뒤에만 Perlmutter로
+승격한다.
 
-- [correctness JSONL](data/raw/jetson/correctness/correctness_20260722T231337Z.jsonl)
-- [calibrated auto smoke JSONL](data/raw/jetson/correctness/auto_cuda_20260722T231337Z.jsonl)
-- [CUDA raw JSONL](data/raw/jetson/benchmarks/cuda_gate_20260722T231337Z.jsonl)
-- [CPU raw JSONL](data/raw/jetson/benchmarks/cpu_gate_20260722T231337Z.jsonl)
-- [processed summary](data/processed/jetson/gate_summary_20260722T231337Z.json)
-- [legacy schema-v1 auto calibration evidence (current loader에서는 실행 불가)](data/processed/jetson/auto_q22_b12_t11_fp32_20260722T231337Z.json)
-
-이후 구현한 certified-support v0의 clock-unlocked exploratory A/B에서는 같은
-최종 Release binary의 generic/fast path를 비교했다. q22/b12/FP32에서 internal
-X(target 11)는 density 1.5625%/6.25%에서 각각 1.276×/1.608×, external
-X(target 12)는 2.149×/7.465× 빨라졌다. 6.25%에서 dense 대비 P50도 internal
-X는 0.828×→1.346×, external X는 0.486×→3.629×로 이동했다. 각
-9,600-record sweep은 15.61 s→9.16 s였다. 이 수치는 raw를 보존했지만
-distinct instance와 최소 5개 independent thermal block의 fully-crossed
-locked-clock rerun 전까지 논문 결과가 아닌 engineering evidence다.
-
-- [certified off raw](data/raw/jetson/benchmarks/cuda_gate_certified_off_20260723T034436Z.jsonl)
-- [certified on raw](data/raw/jetson/benchmarks/cuda_gate_certified_on_20260723T034436Z.jsonl)
-- [off/on processed summary](data/processed/jetson/certified_support_ab_20260723T034436Z.json)
-
-현재 source의 affine--phase compiler는 FP32/FP64 differential, controlled-S와
-Fredkin rejection, cap/representation transition, pending point lookup/export/
-sampling/finalization과 527-action randomized cap-crossing test 및 CUDA
-sanitizer를 통과했다. clock-unlocked one-shot에서
-q18/b10, active block 256, `S` 1,024개 finalization은 ordered interpreter
-약 1.166 ms에서 compiled descriptor 약 0.057 ms로 줄었다. 이는 thermal 반복과
-immutable raw campaign을 거치지 않은 smoke 관찰이므로 논문 speedup으로
-사용하지 않는다. 재현 가능한 randomized campaign은
-`configs/experiments/jetson-gate-algebra.json`과
-`scripts/run_gate_algebra_study.sh`가 ordered/compiled variant를 함께 실행한다.
-이 legacy mechanism schedule은 claim 표본이 아니다. 이후 confirmation runner는
-[`scripts/confirmation_schedule.py`](scripts/confirmation_schedule.py)의
-fully-crossed `instance_seed × layout_seed × system_replicate × thermal_block`
-schedule과 backend-pair ID를 소비해야 한다.
-
-이 경로는 이제
-[`run_paper_a_confirmation.py`](scripts/run_paper_a_confirmation.py)와
-[`jetson-paper-a-confirmation.json`](configs/experiments/jetson-paper-a-confirmation.json)에
-구현되어 있다. 실제 builtin seed는 instance/layout/family의 canonical SHA-256
-derivation으로 만들어져 serialized circuit semantics에 들어간다. runner는
-schedule, timed records, timer-external replays, timestamped telemetry join,
-qualification 및 manifest hash를 함께 봉인한다. 20260725T smoke는 2개 paired
-task와 5개 telemetry sample을 통과했지만 platform clock contract가 없으므로
-의도적으로 `exploratory_only`다.
-
-현재 paper 입력은 위 smoke가 아니라 locked current-source run과
-[`paper_a_confirmation_20260726T_locked_current_source_v1.json`](data/processed/jetson/paper_a_confirmation_20260726T_locked_current_source_v1.json)이다.
-processor는 circuit instance와 thermal epoch를 독립적으로 resample하는 crossed
-bootstrap을 사용하며, 다섯 circuit instance 또는 다섯 epoch가 없으면
-promotion을 거부한다.
-
-- [confirmation smoke manifest](data/raw/jetson/paper-a-confirmation-smoke/20260725T-confirmation-smoke-v1/manifest.json)
-- [confirmation smoke records](data/raw/jetson/paper-a-confirmation-smoke/20260725T-confirmation-smoke-v1/records.json)
-- [checked confirmation smoke summary](data/processed/jetson/paper_a_confirmation_smoke_20260725T_v1.json)
-
-[`summarize_paper_a_confirmation.py`](scripts/summarize_paper_a_confirmation.py)는
-manifest SHA-256, pair context와 paired circuit semantic digest를 재검사한다.
-각 replay는 dense-CUDA relative-L2/norm/fidelity contract를 이미 통과해야 하며,
-processor는 pair 간 exact-support digest/count와 final amplitude count를 강제한다.
-FP32 backend 간 final-state semantic digest의 bitwise equality는 요구하지 않는다.
-thermal-block nonparametric bootstrap CI는 최소 두 block에서만 산출하며, 논문
-promotion에는 source qualification과 family당 최소 다섯 thermal block이 모두
-필요하다. smoke의 dense/certificate ratio 0.711×는 이 gate를 통과하지 못한
-diagnostic일 뿐 성능 결과가 아니다.
-
-pre-fused block-local phase-frame의 clock-unlocked sanity는 frame on/off
-15.721/18.049 ms(`1.148x`)였다. 현재 fused source의 five-process label-seed
-sanity에서는 local
-hybrid 16.090/18.367 ms(`1.142x`), external-boundary hybrid
-5.053/5.456 ms(`1.080x`)를 관측했고 후자의 standalone phase materialization은
-40회에서 0회로 줄었다. 모두 raw artifact, locked clock, CI와 profiler traffic이
-없는 engineering observation이며 논문 결과가 아니다. 여기서 다섯 seed label은
-실제 circuit/state/layout을 바꾸지 않아 독립 workload가 아니라 다섯 process
-반복일 뿐이다. 재현 builtin은 각각
-`monomial-local-mixing-hybrid`와 `monomial-mixing-hybrid`다.
-
-최신 Paper-A exploratory screening은 q18/FP32/b10에서 reversible, phase,
-hybrid, transition, fixed-Hamming/RBS, QFT, QAOA, random 여덟 family를 두
-instance와 dense/generic/certificate 세 variant로 교차해 48개 timed/replay pair를
-기록했다. manifest의 SHA-256 검증은 통과했다. certificate/custom-dense median은
-hybrid에서 2.421$\times$였지만 fixed-Hamming/RBS 0.239$\times$, QFT 0.358$\times$,
-QAOA 0.088$\times$, random 0.067$\times$였다. 따라서 ``number-conserving''
-구조 자체는 sparse representation win의 증거가 아니며, 이 artifact는 unlocked
-clock·두 instance·custom dense baseline이라는 한계 때문에 논문 성능 claim이 아닌
-workload-boundary evidence로만 사용한다.
-
-- [Paper-A v8 manifest](data/raw/jetson/paper-a-screening/20260725T-paper-a-v8-external-direct-commit/manifest.json)
-- [Paper-A v8 raw records](data/raw/jetson/paper-a-screening/20260725T-paper-a-v8-external-direct-commit/records.json)
-- [Paper-A v8 checked processed summary](data/processed/jetson/paper_a_screening_20260725T_v8_external_direct_commit.json)
-
-internal mixing의 exact all-active direct-commit A/B는 block disappearance를
-추정하지 않는다. post-gate exact scan 뒤 모든 block이 살아 있을 때만 compact
-payload의 두 번째 copy와 inverse rebuild를 생략한다. q18 fixed-Hamming/RBS
-clock-unlocked five-pair mechanism screen에서 39.239 ms→30.821 ms(1.273×)였고,
-off/on dense replay final-state digest와 relative-L2는 동일했다. 이 결과는
-단일 circuit·thermal contract 부재로 논문 claim이 아니다.
-
-- [direct-commit A/B runner](scripts/run_internal_commit_ab.py)
-- [direct-commit A/B manifest](data/raw/jetson/internal-direct-commit-ab/20260725T-v1/manifest.json)
-- [direct-commit A/B raw records](data/raw/jetson/internal-direct-commit-ab/20260725T-v1/records.json)
-
-external/mixed all-active candidate publish는 ID metadata를 재구축해야 하므로
-planner-off QFT q18/FP32/b10 five-pair screening에서 19.418 ms→18.454 ms(1.052×)에
-그쳤다. digest와 dense replay relative-L2는 동일했고, 이 역시 unlocked-clock
-mechanism evidence다.
-
-- [external direct-commit A/B runner](scripts/run_external_commit_ab.py)
-- [external direct-commit A/B manifest](data/raw/jetson/external-direct-commit-ab/20260725T-v1/manifest.json)
-- [external direct-commit A/B raw records](data/raw/jetson/external-direct-commit-ab/20260725T-v1/records.json)
-
-## 해석과 다음 gate
-
-이 결과는 “희소도가 충분히 낮고 block이 너무 작지 않으면 P50 향상이
-나타난다”는 국소 가설을 지지한다. b12의 6.25% X cell은 crossover 안으로
-이동했지만, 작은 block·고밀도 cell과 전체 P99에서는 metadata 비용이 남는다.
-따라서 M1 전체 성공이나
-Perlmutter 승격을 선언하지 않는다. H/RZ/CX/CZ·2-target, FP64, favorable와
-adverse macro workload, distinct circuit/state instances와 최소 5개 thermal
-block의 hierarchical CI, auto fallback overhead를 다음 실험에서 통과시켜야
-한다.
-
-Paper-A screening manifest는 [jetson-paper-a.json](configs/experiments/jetson-paper-a.json),
-runner는 [run_paper_a_screening.py](scripts/run_paper_a_screening.py)다. 첫
-screening은 accumulated-v1 contract 하 favorable hybrid에서 custom dense 대비
-`2.208×` median을 관측했지만, reversible/phase/transition/QFT/QAOA/adverse random
-depth-80에서는 승리하지 못했다. 이 42-record artifact는 timer-external dense
-replay를 통과했으나 clock-unlocked exploratory screening이므로 논문 claim이나
-headline 평균에는 사용하지 않는다.
-
-측정은 NVIDIA Thor, CUDA runtime/driver 13.0, compiled `sm_110`, MAXN에서
-수행했지만 clocks lock은 검증하지 못했다. 저장소가 아직 Git repository가
-아니어서 `git_sha`는 `unknown`이며, 대신 결과의 build fingerprint가 실제
-core/CUDA source, CLI runner, CMake 설정, benchmark와 calibration/summary
-script를 포함한다. processed artifact는 raw와 processor SHA-256 및 저장소
-상대 source path만 기록한다.
-현재 runner는 200 ms timestamped Jetson clock/temperature/throttle telemetry,
-task별 UTC/monotonic join과 sealed qualification을 구현했다. 또한 매 non-dry-run
-전에 fixed-argv `jetson_clocks --show` 및 `nvpmodel -q`의 bounded raw output,
-return code와 SHA-256을 `thermal/clock-preflight.json`에 seal한다. 권한 부족은
-성공으로 해석하지 않고 그대로 evidence에 남기며, 두 query 중 하나라도 실패·timeout·
-truncation이면 claim qualification을 자동으로 막는다. 다만 platform
-당시 platform profile의 `evidence_clock_contract`가 `null`이었으므로 operator가
-`SPARSEQ_CLOCKS_VERIFIED=1`을 설정해도 결과는 `exploratory_only`였다. 현재
-profile은 실측 locked-clock/sysfs contract를 포함한다.
-장시간 환경에서는 먼저 `--phase timed`를 실행해 `timed.json`을 atomic checkpoint로
-고정한 뒤 동일 config/output에 `--resume --phase replay`를 실행한다. replay마다
-`replay-progress.json`도 atomic checkpoint로 갱신하며, resume은 schedule이 현재
-config와 byte-for-byte 일치할 때만 허용된다.
-이 checkpoint path로 수행한 q18 five-block confirmation은 100 paired records와
-dense-CUDA replay를 seal했다. hybrid의 dense/certificate median은 2.371x
-(thermal-block bootstrap 95% CI 2.248--2.425)였지만, `jetson_clocks --show`가
-non-root exit 1이어서 processed summary는 의도적으로 `exploratory_only`이며 논문
-headline 또는 promotion input이 아니다. adverse/QFT/reversible median은 각각
-0.067x/0.362x/0.484x로, favorable mechanism 외에는 이득을 주장하지 않는다.
-기존 top-level provisional 결과는 최종 주장에 사용하지 않는다. 후속
-current-source locked campaign은 위 2026-07-26 절의 200-record artifact로
-대체됐으며, paper generator와 Makefile도 새 manifest/summary만 quantitative
-confirmation 입력으로 사용한다.
-
-자세한 promotion 조건은 [plan.md](plan.md)에 있다. 현재 결과를 경계가 분명한
-USENIX 형식으로 정리한 초안은 [paper/main.pdf](paper/main.pdf), 작성·빌드
-안내는 [paper/README.md](paper/README.md)에 있다. credential은 문서, script,
-config와 결과에 저장하지 않으며 secret scan을 CTest에 포함한다.
+상세 checkpoint는 [plan.md](plan.md), USENIX 논문 초안과 빌드 방법은
+[paper/main.pdf](paper/main.pdf)와 [paper/README.md](paper/README.md)에 있다.

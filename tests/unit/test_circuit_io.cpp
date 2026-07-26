@@ -153,6 +153,25 @@ int main() {
             "QFT generator did not preserve H/controlled-phase/reversal order");
     qft.Validate();
 
+    const sparseq::Circuit seeded_qft =
+        sparseq::MakeSeededQftCircuit(4U, 19U);
+    const sparseq::Circuit seeded_qft_repeat =
+        sparseq::MakeSeededQftCircuit(4U, 19U);
+    Require(
+        seeded_qft.seed == 19U &&
+            seeded_qft.gates.size() >= qft.gates.size() &&
+            seeded_qft.gates.size() <= qft.gates.size() + 4U,
+        "seeded QFT has invalid preparation or gate count");
+    Require(
+        sparseq::CircuitDigest(seeded_qft) ==
+            sparseq::CircuitDigest(seeded_qft_repeat),
+        "seeded QFT generation is not deterministic");
+    Require(
+        sparseq::CircuitDigest(seeded_qft) !=
+            sparseq::CircuitDigest(
+                sparseq::MakeSeededQftCircuit(4U, 23U)),
+        "seeded QFT instances did not vary with seed");
+
     const sparseq::Circuit qaoa = sparseq::MakeQaoaRingCircuit(4U, 2U, 19U);
     Require(qaoa.gates.size() == 36U,
             "ring QAOA generator emitted wrong decomposed gate count");
@@ -251,6 +270,37 @@ int main() {
     Require(ExactNonzeroCount(phase_heavy) ==
                 (std::uint64_t{1} << kPhaseActiveQubits),
             "phase-heavy diagonal body changed prepared support");
+
+    constexpr std::uint32_t kTailActiveQubits = 5U;
+    constexpr std::uint32_t kTailDepth = 29U;
+    const sparseq::Circuit heavy_tail =
+        sparseq::MakeHeavyTailMonomialCircuit(
+            6U, kTailDepth, kTailActiveQubits, kHighSeed);
+    const sparseq::Circuit heavy_tail_repeat =
+        sparseq::MakeHeavyTailMonomialCircuit(
+            6U, kTailDepth, kTailActiveQubits, kHighSeed);
+    Require(
+        heavy_tail.gates.size() == kTailActiveQubits + kTailDepth,
+        "heavy-tail circuit gate count omitted preparation or body");
+    Require(
+        sparseq::CircuitDigest(heavy_tail) ==
+            sparseq::CircuitDigest(heavy_tail_repeat),
+        "heavy-tail generation is not seed-deterministic");
+    for (std::uint32_t index = 0U; index < kTailActiveQubits; ++index) {
+      Require(heavy_tail.gates[index].name == "rx",
+              "heavy-tail preparation contains a non-Rx gate");
+    }
+    for (std::size_t index = kTailActiveQubits;
+         index < heavy_tail.gates.size(); ++index) {
+      const std::string& name = heavy_tail.gates[index].name;
+      Require(name == "rz" || name == "x" || name == "cz" ||
+                  name == "cx" || name == "swap",
+              "heavy-tail body contains a magnitude-mixing gate");
+    }
+    Require(
+        ExactNonzeroCount(heavy_tail) ==
+            (std::uint64_t{1} << kTailActiveQubits),
+        "heavy-tail monomial body changed exact support cardinality");
 
     constexpr std::uint32_t kMixingBudget = 3U;
     const sparseq::Circuit controlled_mixing =
@@ -397,6 +447,15 @@ int main() {
     }
     Require(rejected,
             "controlled-mixing accepted no room for a control qubit");
+
+    rejected = false;
+    try {
+      static_cast<void>(
+          sparseq::MakeHeavyTailMonomialCircuit(4U, 2U, 0U, 7U));
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    Require(rejected, "heavy-tail accepted zero active qubits");
 
     rejected = false;
     try {

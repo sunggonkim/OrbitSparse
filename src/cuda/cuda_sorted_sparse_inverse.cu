@@ -25,6 +25,7 @@ constexpr unsigned int kThreadsPerBlock = 256U;
 constexpr unsigned int kMaximumGridBlocks = 65535U;
 constexpr unsigned int kOutOfRangeError = 1U;
 constexpr unsigned int kDuplicateError = 2U;
+constexpr unsigned int kDescendingOrderError = 4U;
 
 std::atomic<std::int64_t> allocation_failure_countdown{-1};
 
@@ -174,6 +175,10 @@ __global__ void ValidateSortedIndexKernel(
         logical_block_ids[index - 1U] == logical_block_ids[index]) {
       local_errors |= kDuplicateError;
     }
+    if (index != 0U &&
+        logical_block_ids[index - 1U] > logical_block_ids[index]) {
+      local_errors |= kDescendingOrderError;
+    }
     if (local_errors != 0U) {
       atomicOr(errors, local_errors);
     }
@@ -221,13 +226,19 @@ enum class CopyKind : std::uint8_t {
   kDevice,
 };
 
+enum class InputOrder : std::uint8_t {
+  kUnspecified,
+  kStrictlyIncreasing,
+};
+
 }  // namespace
 
 class CudaSortedSparseInverseIndex::Impl {
  public:
   static std::unique_ptr<Impl> Build(
       const std::uint64_t* logical_block_ids, std::uint64_t active_blocks,
-      std::uint64_t logical_block_count, CopyKind copy_kind) {
+      std::uint64_t logical_block_count, CopyKind copy_kind,
+      InputOrder input_order) {
     if (active_blocks != 0U && logical_block_ids == nullptr) {
       throw std::invalid_argument(
           "non-empty sparse inverse source must not be null");
@@ -241,12 +252,14 @@ class CudaSortedSparseInverseIndex::Impl {
     auto candidate = std::make_unique<Impl>();
     candidate->logical_block_count_ = logical_block_count;
     candidate->size_ = active_blocks;
+    candidate->build_path_ =
+        input_order == InputOrder::kStrictlyIncreasing
+            ? CudaSortedSparseInverseBuildPath::kValidatedSorted
+            : CudaSortedSparseInverseBuildPath::kRadixSort;
     if (active_blocks == 0U) {
       return candidate;
     }
 
-    DeviceBuffer<std::uint64_t> unsorted_logical(active_blocks);
-    DeviceBuffer<std::uint64_t> unsorted_slots(active_blocks);
     candidate->sorted_logical_.Allocate(active_blocks);
     candidate->sorted_slots_.Allocate(active_blocks);
 
@@ -256,35 +269,53 @@ class CudaSortedSparseInverseIndex::Impl {
     const cudaMemcpyKind cuda_copy_kind =
         copy_kind == CopyKind::kHost ? cudaMemcpyHostToDevice
                                      : cudaMemcpyDeviceToDevice;
-    SPARSEQ_CUDA_CHECK(cudaMemcpy(unsorted_logical.data(),
-                                  logical_block_ids, byte_count,
-                                  cuda_copy_kind));
-
     const unsigned int blocks = GridBlocks(active_blocks);
-    InitializePhysicalSlotsKernel<<<blocks, kThreadsPerBlock>>>(
-        unsorted_slots.data(), active_blocks);
-    SPARSEQ_CUDA_CHECK(cudaGetLastError());
-
-    std::size_t temporary_bytes = 0U;
-    SPARSEQ_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
-        nullptr, temporary_bytes, unsorted_logical.data(),
-        candidate->sorted_logical_.data(), unsorted_slots.data(),
-        candidate->sorted_slots_.data(), active_blocks));
-    DeviceBuffer<std::byte> temporary(
-        static_cast<std::uint64_t>(temporary_bytes));
-    SPARSEQ_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
-        temporary.data(), temporary_bytes, unsorted_logical.data(),
-        candidate->sorted_logical_.data(), unsorted_slots.data(),
-        candidate->sorted_slots_.data(), active_blocks));
-
     DeviceBuffer<unsigned int> validation_errors(1U);
-    candidate->build_peak_allocated_bytes_ =
-        CheckedAdd(
-            CheckedAdd(candidate->sorted_logical_.bytes(),
-                       candidate->sorted_slots_.bytes()),
-            CheckedAdd(
-                CheckedAdd(unsorted_logical.bytes(), unsorted_slots.bytes()),
-                CheckedAdd(temporary.bytes(), validation_errors.bytes())));
+    if (input_order == InputOrder::kStrictlyIncreasing) {
+      SPARSEQ_CUDA_CHECK(cudaMemcpy(
+          candidate->sorted_logical_.data(), logical_block_ids, byte_count,
+          cuda_copy_kind));
+      InitializePhysicalSlotsKernel<<<blocks, kThreadsPerBlock>>>(
+          candidate->sorted_slots_.data(), active_blocks);
+      SPARSEQ_CUDA_CHECK(cudaGetLastError());
+      candidate->build_peak_allocated_bytes_ =
+          CheckedAdd(
+              CheckedAdd(candidate->sorted_logical_.bytes(),
+                         candidate->sorted_slots_.bytes()),
+              validation_errors.bytes());
+    } else {
+      // Keep source and slot inputs separate from the committed outputs so a
+      // failed sort or validation cannot mutate a previously published index.
+      DeviceBuffer<std::uint64_t> unsorted_logical(active_blocks);
+      DeviceBuffer<std::uint64_t> unsorted_slots(active_blocks);
+      SPARSEQ_CUDA_CHECK(cudaMemcpy(
+          unsorted_logical.data(), logical_block_ids, byte_count,
+          cuda_copy_kind));
+      InitializePhysicalSlotsKernel<<<blocks, kThreadsPerBlock>>>(
+          unsorted_slots.data(), active_blocks);
+      SPARSEQ_CUDA_CHECK(cudaGetLastError());
+
+      std::size_t temporary_bytes = 0U;
+      SPARSEQ_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
+          nullptr, temporary_bytes, unsorted_logical.data(),
+          candidate->sorted_logical_.data(), unsorted_slots.data(),
+          candidate->sorted_slots_.data(), active_blocks));
+      DeviceBuffer<std::byte> temporary(
+          static_cast<std::uint64_t>(temporary_bytes));
+      SPARSEQ_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
+          temporary.data(), temporary_bytes, unsorted_logical.data(),
+          candidate->sorted_logical_.data(), unsorted_slots.data(),
+          candidate->sorted_slots_.data(), active_blocks));
+      candidate->build_peak_allocated_bytes_ =
+          CheckedAdd(
+              CheckedAdd(candidate->sorted_logical_.bytes(),
+                         candidate->sorted_slots_.bytes()),
+              CheckedAdd(
+                  CheckedAdd(unsorted_logical.bytes(),
+                             unsorted_slots.bytes()),
+                  CheckedAdd(temporary.bytes(),
+                             validation_errors.bytes())));
+    }
     SPARSEQ_CUDA_CHECK(cudaMemset(validation_errors.data(), 0,
                                   sizeof(unsigned int)));
     ValidateSortedIndexKernel<<<blocks, kThreadsPerBlock>>>(
@@ -296,13 +327,17 @@ class CudaSortedSparseInverseIndex::Impl {
     SPARSEQ_CUDA_CHECK(cudaMemcpy(&host_errors, validation_errors.data(),
                                   sizeof(host_errors),
                                   cudaMemcpyDeviceToHost));
-    if ((host_errors & (kOutOfRangeError | kDuplicateError)) != 0U) {
+    if ((host_errors & (kOutOfRangeError | kDuplicateError |
+                        kDescendingOrderError)) != 0U) {
       std::string message = "invalid sparse inverse IDs:";
       if ((host_errors & kOutOfRangeError) != 0U) {
         message += " out-of-range";
       }
       if ((host_errors & kDuplicateError) != 0U) {
         message += " duplicate";
+      }
+      if ((host_errors & kDescendingOrderError) != 0U) {
+        message += " descending-order";
       }
       throw std::invalid_argument(message);
     }
@@ -353,6 +388,8 @@ class CudaSortedSparseInverseIndex::Impl {
   std::uint64_t size_{0U};
   std::uint64_t logical_block_count_{0U};
   std::uint64_t build_peak_allocated_bytes_{0U};
+  CudaSortedSparseInverseBuildPath build_path_{
+      CudaSortedSparseInverseBuildPath::kNone};
 };
 
 CudaSortedSparseInverseIndex::CudaSortedSparseInverseIndex()
@@ -372,7 +409,8 @@ void CudaSortedSparseInverseIndex::Build(
   const auto active_blocks =
       static_cast<std::uint64_t>(logical_block_ids.size());
   auto candidate = Impl::Build(logical_block_ids.data(), active_blocks,
-                               logical_block_count, CopyKind::kHost);
+                               logical_block_count, CopyKind::kHost,
+                               InputOrder::kUnspecified);
   impl_ = std::move(candidate);
 }
 
@@ -381,7 +419,18 @@ void CudaSortedSparseInverseIndex::BuildFromDevice(
     std::uint64_t active_blocks, std::uint64_t logical_block_count) {
   auto candidate =
       Impl::Build(device_logical_block_ids, active_blocks,
-                  logical_block_count, CopyKind::kDevice);
+                  logical_block_count, CopyKind::kDevice,
+                  InputOrder::kUnspecified);
+  impl_ = std::move(candidate);
+}
+
+void CudaSortedSparseInverseIndex::BuildFromSortedDevice(
+    const std::uint64_t* device_logical_block_ids,
+    std::uint64_t active_blocks, std::uint64_t logical_block_count) {
+  auto candidate =
+      Impl::Build(device_logical_block_ids, active_blocks,
+                  logical_block_count, CopyKind::kDevice,
+                  InputOrder::kStrictlyIncreasing);
   impl_ = std::move(candidate);
 }
 
@@ -396,6 +445,12 @@ std::uint64_t CudaSortedSparseInverseIndex::logical_block_count()
 
 bool CudaSortedSparseInverseIndex::empty() const noexcept {
   return size() == 0U;
+}
+
+CudaSortedSparseInverseBuildPath
+CudaSortedSparseInverseIndex::build_path() const noexcept {
+  return impl_ == nullptr ? CudaSortedSparseInverseBuildPath::kNone
+                          : impl_->build_path_;
 }
 
 std::uint64_t CudaSortedSparseInverseIndex::allocated_bytes() const noexcept {

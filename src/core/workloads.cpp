@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cmath>
 #include <complex>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <random>
@@ -344,6 +345,28 @@ Circuit MakeQftCircuit(std::uint32_t num_qubits) {
   return circuit;
 }
 
+Circuit MakeSeededQftCircuit(std::uint32_t num_qubits,
+                             std::uint64_t seed) {
+  Circuit qft = MakeQftCircuit(num_qubits);
+  Circuit circuit{num_qubits, seed, {}};
+  ReserveGates(
+      circuit,
+      static_cast<std::uint64_t>(num_qubits) +
+          static_cast<std::uint64_t>(qft.gates.size()));
+  const std::uint64_t basis_pattern = seed;
+  for (std::uint32_t qubit = 0U; qubit < num_qubits; ++qubit) {
+    if (((basis_pattern >> qubit) & 1U) != 0U) {
+      circuit.gates.push_back(PauliX(qubit));
+    }
+  }
+  circuit.gates.insert(
+      circuit.gates.end(),
+      std::make_move_iterator(qft.gates.begin()),
+      std::make_move_iterator(qft.gates.end()));
+  circuit.Validate();
+  return circuit;
+}
+
 Circuit MakeQaoaRingCircuit(std::uint32_t num_qubits, std::uint32_t depth,
                             std::uint64_t seed) {
   CheckQubitCount(num_qubits);
@@ -510,6 +533,90 @@ Circuit MakePhaseHeavyCircuit(std::uint32_t num_qubits,
         break;
       default:
         throw std::logic_error("unreachable phase workload gate kind");
+    }
+  }
+  circuit.Validate();
+  return circuit;
+}
+
+Circuit MakeHeavyTailMonomialCircuit(std::uint32_t num_qubits,
+                                     std::uint32_t depth,
+                                     std::uint32_t active_qubits,
+                                     std::uint64_t seed) {
+  CheckQubitCount(num_qubits);
+  if (active_qubits == 0U || active_qubits > num_qubits) {
+    throw std::invalid_argument(
+        "heavy-tail active_qubits must be in [1, num_qubits]");
+  }
+
+  Circuit circuit{num_qubits, seed, {}};
+  ReserveGates(circuit, static_cast<std::uint64_t>(active_qubits) +
+                            static_cast<std::uint64_t>(depth));
+  std::mt19937_64 random(seed);
+  const std::vector<std::uint32_t> order =
+      RandomQubitOrder(random, num_qubits);
+
+  // If p_i is the |1> probability for product factor i, Rx(2 asin(sqrt(p_i)))
+  // prepares it exactly up to ordinary floating-point gate arithmetic. The
+  // geometric decay creates a reproducible low-mass tail without embedding a
+  // pruning threshold or an accuracy target in the workload itself.
+  constexpr double kHeadProbability = 0.2;
+  constexpr double kProbabilityHalfLifeQubits = 3.0;
+  for (std::uint32_t index = 0U; index < active_qubits; ++index) {
+    const double probability =
+        kHeadProbability *
+        std::exp2(-static_cast<double>(index) /
+                  kProbabilityHalfLifeQubits);
+    const double angle =
+        2.0 * std::asin(std::sqrt(probability));
+    circuit.gates.push_back(Rx(order[index], angle));
+  }
+
+  // The body changes phases and locations, but not the multiset of amplitude
+  // magnitudes. It therefore measures pruning/compaction and sparse dispatch
+  // costs after a known heavy-tailed preparation rather than manufacturing
+  // fresh approximation opportunity at every layer.
+  const std::uint32_t kind_offset =
+      static_cast<std::uint32_t>(seed % 5U);
+  for (std::uint32_t layer = 0U; layer < depth; ++layer) {
+    switch ((layer + kind_offset) % 5U) {
+      case 0U:
+        circuit.gates.push_back(
+            Rz(RandomQubit(random, num_qubits), RandomAngle(random)));
+        break;
+      case 1U:
+        circuit.gates.push_back(PauliX(
+            RandomQubit(random, num_qubits)));
+        break;
+      case 2U:
+        if (num_qubits == 1U) {
+          circuit.gates.push_back(PhaseS(0U));
+        } else {
+          const auto [control, target] =
+              RandomQubitPair(random, num_qubits);
+          circuit.gates.push_back(Cz(control, target));
+        }
+        break;
+      case 3U:
+        if (num_qubits == 1U) {
+          circuit.gates.push_back(PauliZ(0U));
+        } else {
+          const auto [control, target] =
+              RandomQubitPair(random, num_qubits);
+          circuit.gates.push_back(Cnot(control, target));
+        }
+        break;
+      case 4U:
+        if (num_qubits == 1U) {
+          circuit.gates.push_back(PhaseSdg(0U));
+        } else {
+          const auto [first, second] =
+              RandomQubitPair(random, num_qubits);
+          circuit.gates.push_back(Swap(first, second));
+        }
+        break;
+      default:
+        throw std::logic_error("unreachable heavy-tail gate kind");
     }
   }
   circuit.Validate();

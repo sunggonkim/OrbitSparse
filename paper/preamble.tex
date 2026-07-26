@@ -6,10 +6,19 @@
 \usepackage{xspace}
 \usepackage{tikz}
 \usepackage{pgfplots}
+\usepackage{dblfloatfix}
 \usepackage{placeins}
 
 \usetikzlibrary{arrows.meta,backgrounds,calc,fit,positioning}
 \pgfplotsset{compat=1.18}
 
-\newcommand{\system}{\textsf{sparseQ}\xspace}
+\makeatletter
+\renewcommand{\@openbib@code}{%
+  \setlength{\itemsep}{0pt}%
+  \setlength{\parsep}{0pt}%
+  \setlength{\topsep}{0pt}%
+}
+\makeatother
+
+\newcommand{\system}{\textsf{OrbitSparse}\xspace}
 \newcommand{\code}[1]{\texttt{#1}}

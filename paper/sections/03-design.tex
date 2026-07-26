@@ -2,39 +2,42 @@
 \label{sec:design}
 
 \paragraph{Overview.}
-Figure~\ref{fig:strategy-overview} maps the design one-to-one to four
-components: an accuracy contract and sparse state, a gate-semantic planner,
-an execution portfolio, and a density/accuracy controller.  Dashed mechanisms
-are registered research checkpoints, not measured results.
-Figure~\ref{fig:overview} expands the implemented exact lane.  For each gate,
-the dispatcher canonicalizes its algebra and topology, proves the coarsest
-sound data-motion level, advances a pending coordinate frame or widens to a
-complete-orbit kernel, and records the selected path.  A certificate
-authorizes omission; the cost model and estimator only choose among
-authorized paths.
+Figure~\ref{fig:strategy-overview} maps four components: accuracy contract and
+sparse state, gate-semantic planner, execution portfolio, and controller.
+Dashed mechanisms are checkpoints; solid ones include exact execution and
+measured block-retained-mass projection.  Figure~\ref{fig:overview} expands
+the exact lane: the dispatcher canonicalizes each gate, proves the coarsest
+sound data motion, advances a tracked frame or widens to a complete-orbit
+kernel, and records the path.  Certificates authorize omission; predictors
+only rank authorized paths.
 
 \input{figures/strategy-overview}
+
 \input{figures/architecture}
 
 \subsection{Accuracy contract and sparse state}
 
-Every run has an immutable contract ID.  \code{exact} permits only structural
-or observed exact-zero omission.  The proposed \code{f9999}, \code{f99},
-\code{f95}, and \code{f90} contracts additionally carry $F_{\min}$, the
-consumed Eq.~\ref{eq:error-ledger} budget, and achieved-fidelity checkpoints.
-Exact and approximate generations and traces are disjoint; neither a
-predictor nor a format change can silently change the contract.
+Every run has an immutable contract ID.  \code{exact} permits structural or
+observed exact-zero omission; implemented \code{f9999}, \code{f99},
+\code{f95}, and \code{f90} additionally carry $F_{\min}$, consumed
+Eq.~\ref{eq:error-ledger} budget, receipts, and achieved-fidelity checkpoints.
+Exact and approximate traces are disjoint, so no predictor or format change
+can silently change the contract.
 
-The exact state stores immutable physical payload slots, sorted base active
-IDs, exact phase tags, a validated sparse inverse, and a versioned logical
-transform.  An absent ID denotes a zero block and owns no payload.  Under a
-pending block transform $P_e$, logical ID $h$ resolves through
-$P_e^{-1}(h)$, so composable metadata gates do not scan the
-$L=2^{n-b}$ logical space.  Affine maps use a compact descriptor; other
-block-uniform permutations use a bounded reversible program.  At its cost
-limit, \system applies that program once to the $A$ active IDs, radix-sorts and
-validates the new inverse, and leaves payload slots stationary.  A dense
-logical directory exists only in the planner-off ablation.
+Exact state holds immutable payload slots, sorted active IDs, phase tags, a
+validated sparse inverse, and a versioned transform.  An absent ID owns no
+payload.  Under block transform $P_e$, logical $h$ resolves through
+$P_e^{-1}(h)$, avoiding scans of $L=2^{n-b}$.  Affine maps use a compact
+descriptor; other block-uniform permutations use a bounded reversible
+program.  At its limit, \system applies the program once to $A$ IDs, sorts and
+validates the inverse, and leaves payload stationary.  Only planner-off keeps
+a dense directory.
+
+The ledger advances independently of sparse-index generations.  It validates
+a proposal and prepares an immutable receipt before state, renormalization,
+and receipt commit together.  A stale generation, nonfinite mass, exhausted
+budget, or publication failure retains the exact candidate or poisons the
+wrapper before ambiguous state can be used.
 
 \begin{table}[t]
   \centering
@@ -57,14 +60,13 @@ logical directory exists only in the planner-off ablation.
 
 \subsection{Gate-semantic transformation planner}
 
-The planner adapts AI-style reordering to quantum semantics.  It may statically
-place frequently mixing qubits inside payload blocks, commute gates only under
-an exact dependency proof, track a circuit SWAP as a wire map, and reorder
-block IDs without moving payload.  A tensor-axis change is not free: any
-payload transpose and final inverse mapping are charged.  Value-dependent
-basis rotations are legal only under approximate contracts.  Every
-transformation competes with original order after planning, conversion,
-materialization, and restoration costs.
+Quantum-specific reordering places frequently mixing qubits inside blocks,
+commutes gates only by exact dependency proof, tracks SWAPs as wire maps, and
+reorders block IDs without payload motion.  Tensor transposes and final
+inverse maps are charged.  A complete tracked basis rotation can be exact
+when later gates and outputs are conjugated; truncation requires an
+approximate contract.  Each transform competes with original order after
+planning, conversion, materialization, and restoration.
 
 \subsubsection{Block-monomial certificate}
 
@@ -76,21 +78,19 @@ signed-monomial gate acts as
   \lvert F_H(h,\ell),F_L(h,\ell)\rangle .
   \label{eq:block-monomial}
 \end{equation}
-A whole-block certificate requires $F_H(h,\ell)=f(h)$ for all $\ell$, with
-$f$ bijective; payload is stationary when $F_L(h,\ell)=\ell$.  A lazy phase
-additionally requires $\omega(h,\ell)=\phi(h)\in\{1,-1,i,-i\}$, represented
-by a two-bit tag and applied with exact sign/component swaps.  V1 admits
-controls only when every control is external to the block.  It therefore
-certifies external X/Y/Z/S, suitable controlled variants, and all-external
-SWAP, but rejects an internal target, an internal control over an external
-target, and a mixed SWAP.
+A whole-block certificate requires bijective $F_H(h,\ell)=f(h)$ for every
+$\ell$; payload is stationary if $F_L(h,\ell)=\ell$.  Lazy phase further
+requires $\omega(h,\ell)=\phi(h)\in\{1,-1,i,-i\}$, stored in two bits and
+applied by exact sign/component swaps.  V1 certifies external X/Y/Z/S,
+uniform controlled variants, and all-external SWAP, but rejects internal
+targets, internal controls over external targets, and mixed SWAP.
 
 \subsubsection{Payload-stationary epochs}
 
-Consecutive certificates form a monomial epoch after matrix-structure,
-locality, control-uniformity, finiteness, bijectivity, and phase-domain checks.
-The general representation stores ordered reversible actions.  For the closed
-all-external monomial-Clifford subset, a truth-table classifier compiles
+After structure, locality, control, finiteness, bijectivity, and phase checks,
+consecutive certificates form a monomial epoch.  Ordered reversible actions
+handle the general case; the closed all-external monomial-Clifford subset
+compiles to
 \begin{equation}
   \begin{aligned}
     \lvert x\rangle &\mapsto i^{p(x)}\lvert Mx\oplus c\rangle,\\
@@ -104,102 +104,115 @@ $x\in\{0,1\}^{m}$ for $m=n-b\leq62$.  It admits CNOT, CZ, SWAP, signed
 single-target gates, and unnamed affine signed monomials, while rejecting
 controlled-S and Fredkin.  The descriptor is independent of epoch length.
 
-No payload pointer is passed to a kernel during a payload-stationary epoch.
-The ordered boundary costs $O(AE)$ for $E$ actions, capped at $B=1024$;
-the compiled boundary evaluates Eq.~\ref{eq:affine-phase} in $O(Am)$ with
-$O(m^2)$ descriptor space, while host compilation can cost $O(Em^2)$.
-We therefore claim payload-byte avoidance, not $O(A+E)$ end-to-end time or a
-new normal form.  Forced work is charged at the next incompatible gate or
-\code{Backend::Finalize}; canonical export is timed separately.
+Payload-stationary epochs launch no payload kernel.  The ordered boundary
+costs $O(AE)$ for $E\le B=1024$ actions; the compiled boundary evaluates
+Eq.~\ref{eq:affine-phase} in $O(Am)$ and $O(m^2)$ space, after up to
+$O(Em^2)$ host compilation.  We claim payload-byte avoidance, not
+$O(A+E)$ end-to-end time or a new normal form.  Work is charged at an
+incompatible gate or \code{Backend::Finalize}; canonical export is separate.
 
 \subsubsection{Sound materialization}
 
-Internal controls or targets, mixed SWAPs, offset-dependent phases,
-non-monomial or unknown matrices, stale proofs, program overflow, export,
-checkpointing, sampling, and dense conversion end an epoch.  Missing proof
-always widens execution.  Internal signed permutations retain the active
-index; mixed operations currently widen to complete candidate orbits because
-subtile certificates are not implemented.
+Internal controls/targets, mixed SWAPs, offset-dependent phases, non-monomial
+or unknown matrices, stale/overflowed proofs, export, checkpoint, sampling,
+and dense conversion end an epoch.  Missing proof widens execution.  Internal
+signed permutations retain the index; mixed operations use complete
+candidate orbits because subtile certificates are not implemented.
 
-A block-global signed-unit phase commutes through block-local one- or
-two-target gates, so its tag follows the slot without a payload pass.
-External or mixed gates reconcile relative input tags during their payload
-kernel and preserve one output anchor tag through compaction.  The
-forced-materialization ablation instead applies phases in a separate
-full-payload pass.
+A block-global signed-unit phase commutes through block-local gates, so its
+tag follows the slot.  External/mixed kernels reconcile relative tags and
+preserve an output anchor through compaction; the ablation instead performs a
+separate full-payload materialization.
 
 \subsection{Sparse execution portfolio}
 
 \subsubsection{Exact orbit execution}
 
-For internal targets, a CUDA work item owns a complete two- or four-amplitude
-orbit.  After execution, an exact block scan either directly publishes the
-transformed buffer when every block survives or selects compaction; the scan
-is required because cancellation or underflow can create exact zero.  A
-certified signed permutation instead updates disjoint orbits in place because
-it proves support preservation.
+For internal targets, one CUDA item owns a complete two-/four-amplitude orbit.
+An exact scan publishes directly if all blocks survive or selects compaction;
+cancellation or underflow can create exact zero.  Certified signed
+permutations instead update disjoint orbits in place.
 
-For external targets, the planner joins the pending inverse frame with the
-sorted sparse inverse and emits a canonical descriptor if either partner is
-active; two targets use four inputs.  Only an all-absent complete orbit is
-skipped, exactly implementing Eq.~\ref{eq:orbit-zero}.  Mixed and external
-gates produce candidate tuples.  The current path radix-sorts them by logical
-ID, exact-marks each block, scans and scatters survivors in deterministic
-order, builds a validated inverse, and atomically swaps the complete
-generation.  Allocation or validation failure before publication preserves
-the prior state; a later asynchronous CUDA error poisons the backend.
-Candidate, sort, scan, inverse, and scratch storage all count toward peak
-memory.
+For external targets, the planner joins the pending frame and sparse inverse,
+emitting a descriptor when any two-/four-input partner is active.  Only an
+all-absent orbit is skipped, implementing Eq.~\ref{eq:orbit-zero}.  External
+and mixed candidates are radix-sorted by logical ID, exact-marked, scanned,
+and scattered deterministically before validated inverse publication.
+Pre-publication failure preserves prior state; later asynchronous failure
+poisons the backend.  All candidate and workspace storage counts toward peak.
 
 \subsubsection{Accuracy-budgeted candidates}
 
-Approximate contracts place four candidates above the same packed state:
-block-norm pruning, mass-budgeted top-$k$ amplitude/block selection,
-basis-adaptive selection, and lossy payload coding.  The controller charges
-norms, selection/sort, collision reduction, transient support, basis
-conjugation, codec work, and representation conversion.  Because a codec may
-save bytes without saving arithmetic, both iso-fidelity and iso-memory
-frontiers are required.
+At a configured retained-mass opportunity, the GPU computes scaled block
+norms, stable-sorts equal mass by logical ID, and retains enough blocks for
+the projection floor and ledger.  Compaction/renormalization stay on device;
+bounded scalars prepare the host receipt.  A CPU wrapper is a correctness
+oracle.  Between opportunities, a proved signed-monomial map bypasses
+norm/sort/compaction when it cannot split an input block.
 
-Before destructive publication, the kernel measures removed squared mass
-$\delta_i$.  It proceeds only if
+Before publication, the kernel measures removed squared mass $\delta_i$ and
+proceeds only if
 $\sum_j\sqrt{\delta_j}+\sqrt{\delta_i}\leq\sqrt{1-F_{\min}}$; otherwise it
-backs off or retains the exact candidate.  Jetson dense-oracle checkpoints
-record achieved Eq.~\ref{eq:fidelity}, never substituting the budget estimate
-for measured fidelity.  Rollback restores both the verified generation and
-its ledger.
+retains the exact candidate.  Jetson dense-oracle checkpoints
+record achieved Eq.~\ref{eq:fidelity}; rollback restores state and ledger.
+
+Amplitude top-$k$, basis truncation, and lossy coding remain dashed.  Their
+controller must charge selection, collision reduction, support, conjugation,
+codec, and conversion; codecs can save bytes without arithmetic, requiring
+both iso-fidelity and iso-memory frontiers.
 
 \subsection{Density- and accuracy-aware controller}
 
-The controller consumes block and intra-block density, gate algebra,
-target/control locality, certificate coverage, candidate expansion,
-pending-frame depth, recent compaction/conversion cost, remaining fidelity
-budget, and hardware calibration.  It selects metadata-only exact execution,
-compact exact orbits, one approximate mechanism, or dense execution.
-Prediction may prefetch, reserve, or rank paths; only a certificate may omit
-exact work and only measured removed mass may debit an approximate budget.
+The controller consumes block/intra-block density, gate algebra and
+locality, certificate coverage, candidate expansion, frame depth, recent
+compaction/conversion cost, remaining budget, and calibration.  It chooses
+metadata-only exact, compact exact orbit, one approximate mechanism, or dense.
+Prediction may prefetch or rank; only certificates omit exact work and only
+measured removed mass debits budget.
 
-The fixed-size \code{TinyZeroEstimator} learns the candidate zero-block ratio
-from generic exact candidate/survivor counts.  This differs from global block
-density; both are traced.  Its maturity, overhead, and prediction remain
-\code{cost\_only}.  A planned one-sided stored-value witness can prove that a
-candidate is nonzero, but zero, stale, or absent evidence still invokes the
-exact reduction.  Selector overhead and family-disjoint regret against an
-offline oracle are primary results.
+\input{tables/density-strategy}
+
+\paragraph{Analytic projection controller.}
+The implemented planner classifies each gate as preserving, permuting, or
+invalidating block mass.  It schedules at most one projection per stable
+epoch and binds the ordered gate digests to the policy.  At an opportunity,
+\(LH\le\tau_{\mathrm{ROI}}\) vetoes before mass materialization, where \(L\)
+is logical blocks and \(H\) a conservative count of future payload gates.
+Otherwise the GPU measures candidate mass; deletion proceeds only when the
+actual proposed blocks \(D\) satisfy \(DH>\tau_{\mathrm{ROI}}\) and the
+ledger admits the debit.  A digest mismatch disables subsequent deliberate
+projection but continues exact execution.  This controller can veto work; it
+cannot expand deletion authority.
+
+\code{TinyZeroEstimator} predicts candidate zero-block ratio from exact
+candidate/survivor counts, distinct from traced global density; it remains
+\code{cost\_only}.  A generation-bound payload witness instead counts every
+structural-zero decision and vetoes a hidden nonzero, including under fault
+injection.  It is correctness authority.  Selector overhead and
+family-disjoint offline-oracle regret remain required results.
 
 \paragraph{Dense fallback.}
-The current \code{auto} backend binds one calibrated density curve to a full
-gate signature (arity, targets, controls, algebra, matrix digest, provenance,
-and policy).  Three consecutive dense predictions trigger one charged,
-irreversible conversion; signature mismatch clears the streak.  Multi-class
-and out-of-distribution policies remain checkpoints.
+The exact portfolio binds per-semantic-digest density curves, planned digest
+sequence, platform/build policy, and measured host-staged conversion.  After
+each commit it compares the remaining sparse suffix with one-way cuStateVec
+residency; a dense-win streak and amortization test gate conversion.  Any
+signature, schedule, density, or horizon mismatch is OOD and stays sparse.
+Calibration also binds finiteness authority.  A curve marked
+\code{known\_finite\_certificate} matches only while that certificate remains
+valid; \code{runtime\_scan\_included} instead prices the mandatory device scan
+inside the gate time.  These curves never cross-match, so a fresh-state
+diagonal measurement cannot price a steady-state suffix whose certificate
+was invalidated.
+Approximate multi-scheme selection remains a checkpoint.
 
 \paragraph{Implementation boundary.}
-Complete-orbit execution, exact compaction, certified permutations,
-affine--phase epochs, phase-aware mixing, the sorted sparse inverse, and the
-default-off estimator shadow are implemented.  Fused stored-value witnesses,
-deterministic owner flag/scan/scatter, a backend-internal false-zero counter,
-the four destructive fidelity modes, basis adaptation, and lossy coding are
-not.  The qualified campaign used
-\code{active\_id\_orbit\_planner=false}, so planner-on timing and support
-tracing remain required.
+Complete-orbit execution, compaction, certified permutations, affine--phase
+epochs, phase-aware mixing, sparse inverse, accuracy contracts/receipts,
+CPU/GPU retained-mass projection, false-zero witness, cuStateVec, and the
+multi-signature exact portfolio plus analytic mass-epoch ROI control are
+implemented.  Amplitude/subtile GPU top-$k$, basis truncation, coding,
+collision-verified payload sharing, and calibrated/learned joint selection
+are not.  Planner-on is implemented,
+but \code{active\_id\_orbit\_planner=false} is the CLI default: historical
+qualified records are planner-off, while the planner-on smoke lacks production
+replication.

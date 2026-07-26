@@ -328,6 +328,10 @@ void EmitMeasurement(const sparseq::Backend& backend,
                      std::size_t warmups, std::size_t measured_iterations,
                      std::size_t gate_trace_reserve) {
   const auto& stats = backend.stats();
+  if (stats.structural_false_zero_events != 0U) {
+    throw std::runtime_error(
+        "CPU benchmark caught a structural false-zero decision");
+  }
   const std::uint64_t allocated_bytes = stats.gate_traces.empty()
                                             ? 0U
                                             : stats.gate_traces.back().allocated_bytes;
@@ -354,6 +358,12 @@ void EmitMeasurement(const sparseq::Backend& backend,
             << ",\"seed\":0"
             << ",\"allocated_bytes\":" << allocated_bytes
             << ",\"peak_allocated_bytes\":" << stats.peak_allocated_bytes
+            << ",\"structural_zero_authority\":\""
+            << sparseq::ToString(stats.structural_zero_authority) << '"'
+            << ",\"structural_zero_decisions\":"
+            << stats.structural_zero_decisions
+            << ",\"structural_false_zero_events\":"
+            << stats.structural_false_zero_events
             << ",\"git_sha\":\"" << JsonEscape(SPARSEQ_GIT_SHA) << "\""
             << ",\"version\":\"" << JsonEscape(SPARSEQ_VERSION) << "\""
             << ",\"hostname\":\"" << JsonEscape(Hostname()) << "\""

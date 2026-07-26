@@ -43,6 +43,27 @@ namespace {
 
 constexpr std::string_view kCalibrationTimingScope =
     "host_wall_Backend::ApplyGate";
+constexpr std::string_view kNoFinitenessPrecondition = "none";
+constexpr std::string_view kKnownFinitePrecondition =
+    "known_finite_certificate";
+constexpr std::string_view kRuntimeScanIncludedPrecondition =
+    "runtime_scan_included";
+
+[[nodiscard]] bool MatchesFinitenessPrecondition(
+    const std::optional<std::string>& calibrated_precondition,
+    bool requires_finite, bool finite_state_certificate) noexcept {
+  if (!calibrated_precondition.has_value()) {
+    return false;
+  }
+  if (!requires_finite) {
+    return *calibrated_precondition == kNoFinitenessPrecondition;
+  }
+  if (*calibrated_precondition == kRuntimeScanIncludedPrecondition) {
+    return true;
+  }
+  return *calibrated_precondition == kKnownFinitePrecondition &&
+         finite_state_certificate;
+}
 
 void ValidateOptionalString(const std::optional<std::string>& expected,
                             std::string_view actual,
@@ -182,6 +203,8 @@ CudaAutoBackend::CudaAutoBackend(BackendConfig config,
     : config_(std::move(config)), calibration_(std::move(calibration)) {
   ValidateCalibration();
   stats_.backend_name = "auto_cuda";
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
   stats_.gate_traces.reserve(config_.gate_trace_reserve);
 }
 
@@ -300,6 +323,19 @@ void CudaAutoBackend::ApplyGate(const Gate& gate) {
   if (stats_.gates_applied == std::numeric_limits<std::uint64_t>::max()) {
     throw std::overflow_error("CUDA auto backend gate counter overflow");
   }
+  const std::uint32_t counter_block_bits =
+      std::min(config_.block_bits, num_qubits_);
+  const std::uint64_t structural_counter_capacity =
+      std::uint64_t{1} << (num_qubits_ - counter_block_bits);
+  if (stats_.structural_zero_decisions >
+          std::numeric_limits<std::uint64_t>::max() -
+              structural_counter_capacity ||
+      stats_.structural_false_zero_events >
+          std::numeric_limits<std::uint64_t>::max() -
+              structural_counter_capacity) {
+    throw std::overflow_error(
+        "CUDA auto structural-zero counter overflow");
+  }
   PrepareGateTraceAppend(stats_);
 
   if (dense_ != nullptr) {
@@ -308,13 +344,16 @@ void CudaAutoBackend::ApplyGate(const Gate& gate) {
     return;
   }
 
+  const bool finite_state_certificate =
+      sparse_->has_finite_state_certificate();
   sparse_->ApplyGate(gate);
   RecordLatestGate(sparse_->stats());
 
   // A curve measured for a different semantic gate identity says nothing about
   // this operation. The mismatch also breaks consecutiveness: future matching
   // gates must establish a fresh three-gate dense-win streak.
-  if (!GateMatchesCalibrationDomain(gate)) {
+  if (!GateMatchesCalibrationDomain(gate,
+                                    finite_state_certificate)) {
     consecutive_dense_wins_ = 0U;
     return;
   }
@@ -380,6 +419,10 @@ void CudaAutoBackend::Finalize() {
       before.finalization_metadata_bytes_read;
   const std::uint64_t written_before =
       before.finalization_metadata_bytes_written;
+  const std::uint64_t inverse_radix_before =
+      before.sparse_inverse_radix_sort_builds;
+  const std::uint64_t inverse_sorted_before =
+      before.sparse_inverse_sorted_validation_builds;
   const double elapsed_before = before.finalization_elapsed_ns;
   const double total_before = before.total_elapsed_ns;
 
@@ -388,6 +431,9 @@ void CudaAutoBackend::Finalize() {
   if (after.finalization_actions < actions_before ||
       after.finalization_metadata_bytes_read < read_before ||
       after.finalization_metadata_bytes_written < written_before ||
+      after.sparse_inverse_radix_sort_builds < inverse_radix_before ||
+      after.sparse_inverse_sorted_validation_builds <
+          inverse_sorted_before ||
       after.finalization_elapsed_ns < elapsed_before ||
       after.total_elapsed_ns < total_before) {
     throw std::logic_error("CUDA child finalization counters regressed");
@@ -401,6 +447,13 @@ void CudaAutoBackend::Finalize() {
   stats_.finalization_metadata_bytes_written = SaturatingAdd(
       stats_.finalization_metadata_bytes_written,
       after.finalization_metadata_bytes_written - written_before);
+  stats_.sparse_inverse_radix_sort_builds = SaturatingAdd(
+      stats_.sparse_inverse_radix_sort_builds,
+      after.sparse_inverse_radix_sort_builds - inverse_radix_before);
+  stats_.sparse_inverse_sorted_validation_builds = SaturatingAdd(
+      stats_.sparse_inverse_sorted_validation_builds,
+      after.sparse_inverse_sorted_validation_builds -
+          inverse_sorted_before);
   const double finalization_delta =
       after.finalization_elapsed_ns - elapsed_before;
   stats_.finalization_elapsed_ns += finalization_delta;
@@ -573,6 +626,21 @@ void CudaAutoBackend::ValidateDomainForInitialization(
     throw std::invalid_argument(
         "CUDA auto calibration requires preallocated gate traces");
   }
+  if (!domain.external_diagonal_support_fast_path.has_value()) {
+    throw std::invalid_argument(
+        "CUDA auto calibration must explicitly bind "
+        "external_diagonal_support_fast_path");
+  }
+  if (!domain.finiteness_precondition.has_value() ||
+      (*domain.finiteness_precondition != kNoFinitenessPrecondition &&
+       *domain.finiteness_precondition !=
+           kKnownFinitePrecondition &&
+       *domain.finiteness_precondition !=
+           kRuntimeScanIncludedPrecondition)) {
+    throw std::invalid_argument(
+        "CUDA auto calibration requires a valid "
+        "finiteness_precondition");
+  }
   ValidateOptionalPolicy(domain.certified_support_fast_path,
                          config_.enable_certified_support_fast_path,
                          "certified_support_fast_path");
@@ -582,6 +650,10 @@ void CudaAutoBackend::ValidateDomainForInitialization(
   ValidateOptionalPolicy(domain.external_all_active_direct_commit,
                          config_.enable_external_all_active_direct_commit,
                          "external_all_active_direct_commit");
+  ValidateOptionalPolicy(
+      domain.external_diagonal_support_fast_path,
+      config_.enable_external_diagonal_support_fast_path,
+      "external_diagonal_support_fast_path");
   ValidateOptionalPolicy(domain.trace_orbit_activity,
                          config_.trace_orbit_activity,
                          "trace_orbit_activity");
@@ -597,6 +669,10 @@ void CudaAutoBackend::ValidateDomainForInitialization(
   ValidateOptionalPolicy(domain.active_id_orbit_planner,
                          config_.enable_active_id_orbit_planner,
                          "active_id_orbit_planner");
+  ValidateOptionalPolicy(
+      domain.sorted_inverse_publication_fast_path,
+      config_.enable_sorted_inverse_publication_fast_path,
+      "sorted_inverse_publication_fast_path");
   ValidateOptionalPolicy(domain.zero_estimator_shadow,
                          config_.enable_zero_estimator_shadow,
                          "zero_estimator_shadow");
@@ -654,11 +730,14 @@ void CudaAutoBackend::ValidateDomainForInitialization(
 }
 
 bool CudaAutoBackend::GateMatchesCalibrationDomain(
-    const Gate& gate) const {
+    const Gate& gate, bool finite_state_certificate) const {
   if (!calibration_.domain.has_value()) {
     return true;
   }
   const AutoCalibrationDomain& domain = *calibration_.domain;
+  const bool requires_finite =
+      GateRequiresFiniteCertificateForExternalDiagonal(
+          gate, config_, std::min(config_.block_bits, num_qubits_));
   return gate.name == domain.gate_name &&
          gate.targets.size() == domain.gate_arity &&
          !gate.targets.empty() && gate.targets.front() == domain.target &&
@@ -666,7 +745,10 @@ bool CudaAutoBackend::GateMatchesCalibrationDomain(
          gate.controls.size() == domain.control_count &&
          GateControlSignature(gate) == domain.control_signature &&
          GateAlgebraClass(gate) == domain.algebra_class &&
-         GateSemanticDigest(gate) == domain.gate_semantic_digest;
+         GateSemanticDigest(gate) == domain.gate_semantic_digest &&
+         MatchesFinitenessPrecondition(
+             domain.finiteness_precondition, requires_finite,
+             finite_state_certificate);
 }
 
 CalibrationPoint CudaAutoBackend::Predict(double active_block_ratio) const {
@@ -701,6 +783,21 @@ void CudaAutoBackend::RecordLatestGate(const BackendStats& child_stats) {
   GateTrace trace = child_stats.gate_traces.back();
   trace.gate_index = static_cast<std::size_t>(stats_.gates_applied);
   ++stats_.gates_applied;
+  stats_.structural_zero_decisions += trace.structural_zero_decisions;
+  stats_.structural_false_zero_events +=
+      trace.structural_false_zero_events;
+  stats_.sparse_inverse_radix_sort_builds = SaturatingAdd(
+      stats_.sparse_inverse_radix_sort_builds,
+      trace.sparse_inverse_radix_sort_builds);
+  stats_.sparse_inverse_sorted_validation_builds = SaturatingAdd(
+      stats_.sparse_inverse_sorted_validation_builds,
+      trace.sparse_inverse_sorted_validation_builds);
+  stats_.external_all_active_direct_commits = SaturatingAdd(
+      stats_.external_all_active_direct_commits,
+      trace.external_all_active_direct_commits);
+  stats_.external_diagonal_support_fast_path_commits = SaturatingAdd(
+      stats_.external_diagonal_support_fast_path_commits,
+      trace.external_diagonal_support_fast_path_commits);
   stats_.total_elapsed_ns += trace.elapsed_ns;
   stats_.peak_allocated_bytes =
       std::max(stats_.peak_allocated_bytes, child_stats.peak_allocated_bytes);
@@ -792,6 +889,14 @@ void CudaAutoBackend::ResetRunStats() {
   stats_.finalization_metadata_bytes_written = 0U;
   stats_.total_elapsed_ns = 0.0;
   stats_.finalization_elapsed_ns = 0.0;
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
+  stats_.structural_zero_decisions = 0U;
+  stats_.structural_false_zero_events = 0U;
+  stats_.sparse_inverse_radix_sort_builds = 0U;
+  stats_.sparse_inverse_sorted_validation_builds = 0U;
+  stats_.external_all_active_direct_commits = 0U;
+  stats_.external_diagonal_support_fast_path_commits = 0U;
   stats_.gate_traces.clear();
   conversion_disabled_due_to_export_cap_ = false;
   conversion_disabled_due_to_failure_ = false;

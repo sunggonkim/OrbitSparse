@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "experiment": "jetson-paper-a-confirmation",
   "confirmation_only": true,
   "platform_profile": "configs/platforms/jetson-thor.json",
@@ -21,13 +21,13 @@
     "trace_nonzero_amplitudes": true
   },
   "families": [
-    {"id": "reversible", "builtin": "affine-reversible", "qubits": 18, "depth": 256, "active_qubits": 0, "epochs": 0},
+    {"id": "reversible", "builtin": "affine-reversible", "qubits": 18, "depth": 256, "active_qubits": 0, "epochs": 0, "block_bits": 0},
     {"id": "hybrid", "builtin": "monomial-local-mixing-hybrid", "qubits": 18, "depth": 64, "active_qubits": 6, "epochs": 4},
     {"id": "qft", "builtin": "qft", "qubits": 18, "depth": 0, "active_qubits": 0, "epochs": 0},
     {"id": "adverse", "builtin": "random", "qubits": 18, "depth": 80, "active_qubits": 0, "epochs": 0}
   ],
   "variants": [
-    {"id": "dense", "backend": "dense_cuda", "certified_support": false, "deferred_monomial_epoch": false, "affine_phase_compiler": false, "block_phase_frame": false, "active_id_orbit_planner": false},
-    {"id": "certificate", "backend": "block_sparse_cuda", "certified_support": true, "deferred_monomial_epoch": true, "affine_phase_compiler": true, "block_phase_frame": true, "active_id_orbit_planner": true}
+    {"id": "dense", "backend": "dense_cuquantum", "wire_layout": "identity", "certified_support": false, "deferred_monomial_epoch": false, "affine_phase_compiler": false, "block_phase_frame": false, "active_id_orbit_planner": false, "sorted_inverse_publication_fast_path": false, "external_diagonal_support_fast_path": false},
+    {"id": "certificate", "backend": "block_sparse_cuda", "wire_layout": "planned", "certified_support": true, "deferred_monomial_epoch": true, "affine_phase_compiler": true, "block_phase_frame": true, "active_id_orbit_planner": true, "sorted_inverse_publication_fast_path": true, "external_diagonal_support_fast_path": true}
   ]
 }

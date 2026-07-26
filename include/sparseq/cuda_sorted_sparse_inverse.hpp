@@ -8,6 +8,16 @@
 
 namespace sparseq {
 
+// The construction path is explicit so correctness tests and experiment
+// evidence can distinguish an actual radix-sort build from the validated
+// publication fast path.  kNone is used only by a default-constructed or
+// moved-from index.
+enum class CudaSortedSparseInverseBuildPath : std::uint8_t {
+  kNone,
+  kRadixSort,
+  kValidatedSorted,
+};
+
 // Device-resident, read-only view of a deterministic sparse inverse index.
 //
 // Both arrays are sorted by logical_block_ids.  physical_slots[i] is the
@@ -54,9 +64,23 @@ class CudaSortedSparseInverseIndex final {
                        std::uint64_t active_blocks,
                        std::uint64_t logical_block_count);
 
+  // Build from physical-slot-ordered device IDs that the caller proves are
+  // already in strictly increasing logical-ID order.  The proof is never
+  // trusted blindly: a device validation pass rejects an out-of-range,
+  // duplicate, or descending ID before publication.  The old index remains
+  // committed on every allocation, CUDA, or validation failure.
+  //
+  // Because physical slots follow the same ascending order, this path copies
+  // the IDs, initializes identity slots, and validates them without invoking
+  // CUB radix sort.
+  void BuildFromSortedDevice(
+      const std::uint64_t* device_logical_block_ids,
+      std::uint64_t active_blocks, std::uint64_t logical_block_count);
+
   [[nodiscard]] std::uint64_t size() const noexcept;
   [[nodiscard]] std::uint64_t logical_block_count() const noexcept;
   [[nodiscard]] bool empty() const noexcept;
+  [[nodiscard]] CudaSortedSparseInverseBuildPath build_path() const noexcept;
   // Bytes retained by the published logical-ID/physical-slot arrays.
   [[nodiscard]] std::uint64_t allocated_bytes() const noexcept;
   // Peak requested device bytes owned by this index while its most recent

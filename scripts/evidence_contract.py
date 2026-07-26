@@ -9,7 +9,13 @@ from typing import Any
 
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _EVIDENCE_SCOPE = "post_timer_backend_export_and_host_digest"
-_FALSE_ZERO_STATUS = "not_measured_by_final_state_export"
+_LEGACY_FALSE_ZERO_STATUS = "not_measured_by_final_state_export"
+_EXACT_FALSE_ZERO_STATUS = (
+    "backend_internal_prepublication_exact_candidate_payload_witness"
+)
+_NOT_APPLICABLE_FALSE_ZERO_STATUS = (
+    "not_applicable_no_structural_zero_deletion"
+)
 
 
 def _require(condition: bool, message: str) -> None:
@@ -97,14 +103,50 @@ def validate_final_state_evidence(
         and 0 <= support <= amplitudes,
         f"{role}: invalid exact_support_amplitudes",
     )
-    _require(
-        record.get("structural_false_zero_events") is None,
-        f"{role}: CLI export must not manufacture a structural false-zero count",
-    )
-    _require(
-        record.get("structural_false_zero_measurement") == _FALSE_ZERO_STATUS,
-        f"{role}: structural false-zero measurement status is ambiguous",
-    )
+    structural_status = record.get("structural_false_zero_measurement")
+    structural_authority = record.get("structural_zero_authority")
+    structural_decisions = record.get("structural_zero_decisions")
+    structural_false_zeros = record.get("structural_false_zero_events")
+    if structural_status == _LEGACY_FALSE_ZERO_STATUS:
+        _require(
+            structural_false_zeros is None
+            and structural_decisions is None
+            and structural_authority is None,
+            f"{role}: legacy final export must not manufacture a "
+            "structural false-zero count",
+        )
+    else:
+        _require(
+            isinstance(structural_decisions, int)
+            and not isinstance(structural_decisions, bool)
+            and structural_decisions >= 0
+            and isinstance(structural_false_zeros, int)
+            and not isinstance(structural_false_zeros, bool)
+            and 0 <= structural_false_zeros <= structural_decisions,
+            f"{role}: invalid backend structural-zero counters",
+        )
+        if structural_authority == "exact_candidate_payload_witness":
+            _require(
+                structural_status == _EXACT_FALSE_ZERO_STATUS,
+                f"{role}: exact structural-zero authority has an "
+                "ambiguous measurement status",
+            )
+        elif structural_authority == "not_applicable":
+            _require(
+                structural_status == _NOT_APPLICABLE_FALSE_ZERO_STATUS
+                and structural_decisions == 0
+                and structural_false_zeros == 0,
+                f"{role}: non-applicable backend fabricated a structural "
+                "deletion",
+            )
+        else:
+            raise ValueError(
+                f"{role}: unknown structural-zero authority"
+            )
+        _require(
+            structural_false_zeros == 0,
+            f"{role}: backend-internal witness caught a structural false zero",
+        )
     return {
         "circuit_digest": record.get("circuit_digest"),
         "circuit_semantic_digest": _digest(
@@ -119,8 +161,10 @@ def validate_final_state_evidence(
         ),
         "exact_support_amplitudes": support,
         "final_state_amplitudes": amplitudes,
-        "structural_false_zero_events": None,
-        "structural_false_zero_measurement": _FALSE_ZERO_STATUS,
+        "structural_zero_authority": structural_authority,
+        "structural_zero_decisions": structural_decisions,
+        "structural_false_zero_events": structural_false_zeros,
+        "structural_false_zero_measurement": structural_status,
         "precision": precision,
         "relative_l2": float(relative_l2),
         "norm_drift": float(norm_drift),

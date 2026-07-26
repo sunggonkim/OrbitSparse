@@ -2,7 +2,7 @@
   \centering
   \begin{tikzpicture}[
       font=\footnotesize,
-      panel/.style={draw,rounded corners,very thick,minimum height=36mm,
+      panel/.style={draw,rounded corners,very thick,minimum height=42mm,
                     text width=0.195\textwidth,align=center,inner sep=2.5mm},
       paneltitle/.style={font=\bfseries,align=center,
                         text width=0.175\textwidth,anchor=north},
@@ -20,7 +20,7 @@
       {A. Contract + Sparse\\State};
     \node[item,anchor=north] (targets) at
       ([yshift=-10.5mm]contract.north)
-      {five tiers: exact--90\%\\separate contract schemas};
+      {five tiers: exact--90\%\\immutable ledger/receipt};
     \node[item,below=1.8mm of targets] (state)
       {IDs + packed payload\\exact index + phase};
 
@@ -41,18 +41,22 @@
     \node[item,anchor=north] (exact) at
       ([yshift=-10.5mm]portfolio.north)
       {certificate skip + orbit\\kernel + compaction};
-    \node[planned,below=1.8mm of exact] (approx)
-      {budgeted block/top-$k$\\basis-adaptive candidates};
+    \node[item,below=1.4mm of exact] (blockapprox)
+      {block retained mass\\actual norm + receipt};
+    \node[planned,below=1.4mm of blockapprox] (approx)
+      {top-$k$/basis/codec\\future candidates};
 
     \node[panel,right=1.5mm of portfolio] (controller) {};
     \node[paneltitle] at
       ([yshift=-1.2mm]controller.north)
       {D. Density/Accuracy\\Control};
-    \node[item,anchor=north] (ledger) at
+    \node[item,anchor=north] (select) at
       ([yshift=-10.5mm]controller.north)
-      {proof/error-budget ledger\\achieved-fidelity check};
-    \node[item,below=1.8mm of ledger] (select)
-      {measured cost model\\sparse/transform/dense};
+      {multi-signature exact auto\\sparse/transform/dense};
+    \node[item,below=1.4mm of select] (ledger)
+      {mass epoch + ROI veto\\actual mass authorizes};
+    \node[planned,below=1.4mm of ledger] (learned)
+      {calibrated/learned/oracle\\regret comparison};
 
     \node[stepnum] at (contract.north west) {1};
     \node[stepnum] at (planner.north west) {2};
@@ -68,9 +72,11 @@
   \end{tikzpicture}
   \caption{Research architecture and its one-to-one Design organization,
   following the panel grammar of our prior systems papers.  Solid boxes are
-  implemented exact-path concepts; the dashed box is the proposed
-  accuracy-budgeted portfolio and is not a measured result in this draft.
-  Prediction may choose cost actions, but only an exact certificate or a
-  charged approximation budget can authorize omission.}
+  implemented, including GPU block-retained-mass projection and the exact
+  multi-signature dense portfolio plus analytic mass-epoch ROI control.
+  Dashed boxes contain calibrated/learned/oracle selection, amplitude
+  top-$k$, basis truncation, and coding.  Prediction may choose cost actions,
+  but only an exact
+  certificate or a charged approximation receipt can authorize omission.}
   \label{fig:strategy-overview}
 \end{figure*}

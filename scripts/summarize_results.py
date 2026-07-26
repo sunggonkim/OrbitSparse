@@ -50,11 +50,13 @@ GROUP_FIELDS = (
     "backend",
     "implementation_variant",
     "certified_support_fast_path",
+    "external_diagonal_support_fast_path",
     "trace_orbit_activity",
     "deferred_monomial_epoch",
     "affine_phase_compiler",
     "block_phase_frame",
     "active_id_orbit_planner",
+    "sorted_inverse_publication_fast_path",
     "max_deferred_monomial_actions",
     "support_proof",
     "orbit_activity_traced",
@@ -172,11 +174,13 @@ def validate_record(record: object, location: str) -> dict[str, Any]:
         if value is not None and (not isinstance(value, str) or not value):
             raise ValueError(f"{location}: {field} must be a non-empty string")
     for field in (
+        "external_diagonal_support_fast_path",
         "trace_orbit_activity",
         "deferred_monomial_epoch",
         "affine_phase_compiler",
         "block_phase_frame",
         "active_id_orbit_planner",
+        "sorted_inverse_publication_fast_path",
         "orbit_activity_traced",
         "payload_stationary",
         "payload_traffic_exact",

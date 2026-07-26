@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "experiment": "jetson-paper-a-confirmation",
   "confirmation_only": true,
   "platform_profile": "configs/platforms/jetson-thor.json",
@@ -24,7 +24,7 @@
     {"id": "hybrid", "builtin": "monomial-local-mixing-hybrid", "qubits": 12, "depth": 16, "active_qubits": 4, "epochs": 2}
   ],
   "variants": [
-    {"id": "dense", "backend": "dense_cuda", "certified_support": false, "deferred_monomial_epoch": false, "affine_phase_compiler": false, "block_phase_frame": false, "active_id_orbit_planner": false},
-    {"id": "certificate", "backend": "block_sparse_cuda", "certified_support": true, "deferred_monomial_epoch": true, "affine_phase_compiler": true, "block_phase_frame": true, "active_id_orbit_planner": true}
+    {"id": "dense", "backend": "dense_cuquantum", "wire_layout": "identity", "certified_support": false, "deferred_monomial_epoch": false, "affine_phase_compiler": false, "block_phase_frame": false, "active_id_orbit_planner": false, "sorted_inverse_publication_fast_path": false, "external_diagonal_support_fast_path": false},
+    {"id": "certificate", "backend": "block_sparse_cuda", "wire_layout": "planned", "certified_support": true, "deferred_monomial_epoch": true, "affine_phase_compiler": true, "block_phase_frame": true, "active_id_orbit_planner": true, "sorted_inverse_publication_fast_path": true, "external_diagonal_support_fast_path": true}
   ]
 }

@@ -119,6 +119,8 @@ def measurement(
                 "control_signature": "none",
                 "control_locality": "none",
                 "certified_support_fast_path": True,
+                "external_diagonal_support_fast_path": True,
+                "finiteness_precondition": "none",
                 "trace_orbit_activity": True,
                 "deferred_monomial_epoch": True,
                 "affine_phase_compiler": False,
@@ -567,6 +569,7 @@ class ConfirmationScheduleTest(unittest.TestCase):
             output=Path("/timed.jsonl"),
         )
         self.assertIn("--active-id-orbit-planner", timed)
+        self.assertIn("--external-diagonal-support-fast-path", timed)
         self.assertNotIn("--no-active-id-orbit-planner", timed)
         self.assertIn("--no-trace-orbit-activity", timed)
         self.assertIn("--no-trace-nonzero-amplitudes", timed)
@@ -608,6 +611,9 @@ class ConfirmationScheduleTest(unittest.TestCase):
         )
         self.assertIn("--no-active-id-orbit-planner", dense_timed)
         self.assertNotIn("--active-id-orbit-planner", dense_timed)
+        self.assertIn(
+            "--no-external-diagonal-support-fast-path", dense_timed
+        )
 
     def test_confirmation_config_requires_explicit_planner_and_trace_policy(
         self,
@@ -640,6 +646,22 @@ class ConfirmationScheduleTest(unittest.TestCase):
                 ValueError, "active_id_orbit_planner must be bool"
             ):
                 run_paper_a_confirmation.load_config(integer_planner_path)
+
+            missing_diagonal = json.loads(json.dumps(source))
+            del missing_diagonal["variants"][1][
+                "external_diagonal_support_fast_path"
+            ]
+            missing_diagonal_path = root / "missing-diagonal.json"
+            missing_diagonal_path.write_text(
+                json.dumps(missing_diagonal), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                ValueError,
+                "external_diagonal_support_fast_path must be bool",
+            ):
+                run_paper_a_confirmation.load_config(
+                    missing_diagonal_path
+                )
 
             missing_trace_policy = json.loads(json.dumps(source))
             del missing_trace_policy["timer_external_trace_replay"]
@@ -684,6 +706,18 @@ class ConfirmationScheduleTest(unittest.TestCase):
             self.assertIs(
                 variants["certificate"]["active_id_orbit_planner"], True
             )
+            self.assertIs(
+                variants["dense"][
+                    "external_diagonal_support_fast_path"
+                ],
+                False,
+            )
+            self.assertIs(
+                variants["certificate"][
+                    "external_diagonal_support_fast_path"
+                ],
+                True,
+            )
             self.assertEqual(
                 config["timer_external_trace_replay"],
                 {
@@ -705,6 +739,15 @@ class ConfirmationScheduleTest(unittest.TestCase):
         )
         valid_timed = {
             "active_id_orbit_planner": True,
+            "sorted_inverse_publication_fast_path": True,
+            "external_diagonal_support_fast_path": True,
+            "execution_policy_digest": "sha256:" + ("a" * 64),
+            "execution_policy_digest_algorithm": "sha256",
+            "execution_policy_digest_scope":
+                "complete_cli_backend_execution_policy_v1",
+            "external_diagonal_support_fast_path_commits": 0,
+            "external_all_active_direct_commits": 0,
+            "wire_layout": "planned",
             "trace_orbit_activity": False,
             "trace_nonzero_amplitudes": False,
             "verification_requested": False,
@@ -720,6 +763,8 @@ class ConfirmationScheduleTest(unittest.TestCase):
                 "active_blocks": 1,
                 "nonzero_amplitudes": 1,
                 "orbit_activity_traced": False,
+                "external_diagonal_support_fast_path_commits": 0,
+                "external_all_active_direct_commits": 0,
             }],
         }
         run_paper_a_confirmation.validate_phase_record(
@@ -733,6 +778,34 @@ class ConfirmationScheduleTest(unittest.TestCase):
         ):
             run_paper_a_confirmation.validate_phase_record(
                 stale, config, certificate,
+                role=run_paper_a_confirmation.TIMED_ROLE,
+            )
+
+        stale_diagonal = {
+            **valid_timed,
+            "external_diagonal_support_fast_path": False,
+        }
+        with self.assertRaisesRegex(
+            ValueError, "external diagonal support policy mismatch"
+        ):
+            run_paper_a_confirmation.validate_phase_record(
+                stale_diagonal,
+                config,
+                certificate,
+                role=run_paper_a_confirmation.TIMED_ROLE,
+            )
+
+        stale_digest = {
+            **valid_timed,
+            "execution_policy_digest": "sha256:old",
+        }
+        with self.assertRaisesRegex(
+            ValueError, "execution policy digest is invalid"
+        ):
+            run_paper_a_confirmation.validate_phase_record(
+                stale_digest,
+                config,
+                certificate,
                 role=run_paper_a_confirmation.TIMED_ROLE,
             )
 
@@ -1063,6 +1136,19 @@ class SummarizeResultsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "microbenchmark type"):
             summarize_results.summarize([run_record])
 
+    def test_summarizer_rejects_non_boolean_diagonal_policy(self) -> None:
+        record = measurement(
+            "block_sparse_cuda",
+            0.25,
+            10.0,
+            record_type="cuda_gate_raw",
+        )
+        record["external_diagonal_support_fast_path"] = "true"
+        with self.assertRaisesRegex(
+            ValueError, "external_diagonal_support_fast_path"
+        ):
+            summarize_results.summarize([record])
+
     def test_summarizer_rejects_malformed_jsonl(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "bad.jsonl"
@@ -1099,6 +1185,41 @@ class SummarizeResultsTest(unittest.TestCase):
 
 
 class CalibrationTest(unittest.TestCase):
+    def test_pre_state_digest_pairs_backends_but_may_vary_by_density(
+        self,
+    ) -> None:
+        records: list[dict[str, object]] = []
+        for ratio, digest in (
+            (0.25, "fnv1a64:density-one"),
+            (0.50, "fnv1a64:density-two"),
+        ):
+            for backend, elapsed in (
+                ("block_sparse_cuda", 10.0),
+                ("dense_cuquantum", 20.0),
+            ):
+                row = measurement(
+                    backend,
+                    ratio,
+                    elapsed,
+                    record_type="cuda_gate_raw",
+                )
+                row["pre_state_policy"] = (
+                    "fresh_backend_import_per_iteration"
+                )
+                row["pre_state_digest"] = digest
+                records.append(row)
+        result = calibrate_auto.build_calibration(
+            records, "block_sparse_cuda", "dense_cuquantum"
+        )
+        self.assertEqual(len(result["points"]), 2)
+        self.assertNotIn("pre_state_digest", result["domain"])
+
+        records[1]["pre_state_digest"] = "fnv1a64:mismatch"
+        with self.assertRaisesRegex(ValueError, "unpaired"):
+            calibrate_auto.build_calibration(
+                records, "block_sparse_cuda", "dense_cuquantum"
+            )
+
     def test_builds_p50_points_from_matched_contexts_and_writes_atomically(
         self,
     ) -> None:
@@ -1141,7 +1262,7 @@ class CalibrationTest(unittest.TestCase):
         result = calibrate_auto.build_calibration(
             records, "block_sparse", "cpu_reference"
         )
-        self.assertEqual(result["schema_version"], 2)
+        self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["domain"]["arity"], 1)
         self.assertEqual(result["domain"]["target_signature"], "0")
         self.assertEqual(result["domain"]["control_signature"], "none")
@@ -1360,6 +1481,89 @@ class CalibrationTest(unittest.TestCase):
             result["domain"]["certified_support_fast_path"], True
         )
 
+    def test_cuda_calibration_requires_diagonal_policy_binding(self) -> None:
+        records = [
+            measurement(
+                backend,
+                0.25,
+                elapsed,
+                gate="rz",
+                target=5,
+                record_type="cuda_gate_raw",
+            )
+            for backend, elapsed in (
+                ("block_sparse_cuda", 10.0),
+                ("dense_cuda", 20.0),
+            )
+        ]
+        for record in records:
+            record.pop("external_diagonal_support_fast_path")
+        with self.assertRaisesRegex(
+            ValueError, "external_diagonal_support_fast_path"
+        ):
+            calibrate_auto.build_calibration(
+                records, "block_sparse_cuda", "dense_cuda"
+            )
+
+    def test_cuda_calibration_accepts_runtime_scan_domain(self) -> None:
+        records = [
+            measurement(
+                backend,
+                0.25,
+                elapsed,
+                gate="rz",
+                target=5,
+                record_type="cuda_gate_raw",
+            )
+            for backend, elapsed in (
+                ("block_sparse_cuda", 10.0),
+                ("dense_cuda", 20.0),
+            )
+        ]
+        for record in records:
+            record["finiteness_precondition"] = "runtime_scan_included"
+            record["pre_state_policy"] = (
+                "fresh_backend_import_then_clear_finiteness_certificate"
+            )
+            record["finiteness_certificate_scanned"] = (
+                record["backend"] == "block_sparse_cuda"
+            )
+        result = calibrate_auto.build_calibration(
+            records, "block_sparse_cuda", "dense_cuda"
+        )
+        self.assertEqual(
+            result["domain"]["finiteness_precondition"],
+            "runtime_scan_included",
+        )
+
+    def test_cuda_calibration_rejects_unobserved_runtime_scan(self) -> None:
+        records = [
+            measurement(
+                backend,
+                0.25,
+                elapsed,
+                gate="rz",
+                target=5,
+                record_type="cuda_gate_raw",
+            )
+            for backend, elapsed in (
+                ("block_sparse_cuda", 10.0),
+                ("dense_cuda", 20.0),
+            )
+        ]
+        for record in records:
+            record["finiteness_precondition"] = "runtime_scan_included"
+            record["pre_state_policy"] = (
+                "fresh_backend_import_then_clear_finiteness_certificate"
+            )
+            record["finiteness_certificate_scanned"] = False
+        with self.assertRaisesRegex(
+            ValueError, "sparse timing must observe"
+        ):
+            calibrate_auto.build_calibration(
+                records, "block_sparse_cuda", "dense_cuda"
+            )
+
     def test_calibration_never_mixes_active_id_planner_ablations(self) -> None:
         records: list[dict[str, object]] = []
         for enabled in (False, True):
@@ -1486,6 +1690,16 @@ class CalibrationTest(unittest.TestCase):
                 calibrate_auto.infer_backend_pair(loaded),
                 ("block_sparse", "cpu_reference"),
             )
+
+    def test_infer_vendor_custatevec_pair(self) -> None:
+        rows = [
+            measurement("block_sparse_cuda", 0.5, 10.0),
+            measurement("dense_cuquantum", 0.5, 20.0),
+        ]
+        self.assertEqual(
+            calibrate_auto.infer_backend_pair(rows),
+            ("block_sparse_cuda", "dense_cuquantum"),
+        )
 
     def test_calibration_skips_finalize_records(self) -> None:
         sparse = measurement(

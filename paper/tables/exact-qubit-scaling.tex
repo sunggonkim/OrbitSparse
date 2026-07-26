@@ -1,0 +1,19 @@
+% Sealed exploratory Jetson exact q18--q26 evidence; values are artifact-bound.
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Exact FP64 scaling versus cuStateVec.  Entries are paired-median
+  speedup and q26 backend-owned requested-capacity savings; 10 alternating pairs/cell.
+  This single-seed/block, unlocked-clock result is exploratory.}
+  \label{tab:exact-qubit-scaling}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Family & q18 & q26 & Peak & Persist. \\
+    \midrule
+    Affine & 0.723$\times$ & 142.671$\times$ & 99.996\% & 99.998\% \\
+    Fixed-Hamming & 0.594$\times$ & 94.458$\times$ & 99.932\% & 99.992\% \\
+    Heavy-tail & 0.491$\times$ & 43.457$\times$ & 90.509\% & 99.772\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}

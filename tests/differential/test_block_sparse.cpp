@@ -260,6 +260,49 @@ void TestSignedZeroAndNonFiniteAreClassifiedExactly() {
         "finite DBL_MAX complex amplitudes must remain sampleable");
 }
 
+void TestBackendInternalStructuralZeroAuthority() {
+  BlockSparseBackend sparse(Config());
+  sparse.Initialize(4);
+  sparse.ApplyGate(H(3));
+  sparse.ApplyGate(H(3));
+
+  const sparseq::GateTrace& cancellation =
+      sparse.stats().gate_traces.back();
+  Check(cancellation.structural_zero_authority ==
+            sparseq::StructuralZeroAuthority::
+                kExactCandidatePayloadWitness,
+        "CPU sparse trace identifies its exact payload authority");
+  Check(cancellation.structural_zero_decisions == 1U &&
+            cancellation.structural_false_zero_events == 0U,
+        "CPU cancellation records one witnessed destructive zero decision");
+  Check(sparse.stats().structural_zero_decisions == 1U &&
+            sparse.stats().structural_false_zero_events == 0U,
+        "CPU run totals aggregate gate-local structural decisions");
+
+  const std::vector<std::complex<double>> before = sparse.ExportState();
+  BlockSparseBackend::SetStructuralZeroMisclassificationForTesting(true);
+  sparse.ApplyGate(Identity(0U));
+  BlockSparseBackend::SetStructuralZeroMisclassificationForTesting(false);
+  const sparseq::GateTrace& injected = sparse.stats().gate_traces.back();
+  Check(injected.structural_zero_decisions == 1U &&
+            injected.structural_false_zero_events == 1U,
+        "CPU exact witness records an injected would-be false zero");
+  Check(sparse.ExportState() == before && sparse.active_block_count() == 1U,
+        "CPU exact witness vetoes the injected destructive decision");
+  Check(sparse.stats().structural_zero_decisions == 2U &&
+            sparse.stats().structural_false_zero_events == 1U,
+        "CPU structural authority preserves complete run totals");
+
+  DenseBackend dense(Config());
+  dense.Initialize(4U);
+  dense.ApplyGate(Identity(0U));
+  Check(dense.stats().structural_zero_authority ==
+            sparseq::StructuralZeroAuthority::kNotApplicable &&
+            dense.stats().structural_zero_decisions == 0U &&
+            dense.stats().structural_false_zero_events == 0U,
+        "dense execution reports no structural deletion authority");
+}
+
 void TestAllocationFailureStrongGuarantee() {
   BackendConfig config = Config();
   config.trace_nonzero_amplitudes = false;
@@ -744,6 +787,7 @@ int main() {
     TestInternalAndHighTargets();
     TestControlsAndExactReclamation();
     TestSignedZeroAndNonFiniteAreClassifiedExactly();
+    TestBackendInternalStructuralZeroAuthority();
     TestAllocationFailureStrongGuarantee();
     TestMoveSafety();
     TestTwoTargetAndRandomDifferential(Precision::kFp64);

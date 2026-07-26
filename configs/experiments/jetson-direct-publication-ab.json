@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "experiment": "jetson-external-direct-publication-ab",
+  "platform_profile": "configs/platforms/jetson-thor.json",
+  "binary": "build-cuquantum/cuda_gate_bench",
+  "workload": "single-external-hadamard",
+  "qubits": 18,
+  "block_bits": 10,
+  "target": 17,
+  "gate": "h",
+  "precision": "fp32",
+  "seed": 20260726,
+  "densities": [
+    0.015625,
+    0.0625,
+    0.25,
+    1.0
+  ],
+  "warmup_pairs": 3,
+  "measured_pairs": 20,
+  "timed_iterations_per_process": 1,
+  "pair_order": "alternating_even_direct_publication_off_first",
+  "certified_support": false,
+  "trace_orbit_activity": false,
+  "deferred_monomial_epoch": false,
+  "affine_phase_compiler": false,
+  "block_phase_frame": false,
+  "internal_all_active_direct_commit": false,
+  "active_id_orbit_planner": true,
+  "sorted_inverse_publication_fast_path": true,
+  "zero_estimator_shadow": false,
+  "gate_scratch_reuse": true,
+  "final_export": true,
+  "expected_counters": {
+    "direct_publication_on": {
+      "external_all_active_direct_commits": 1,
+      "sparse_inverse_radix_sort_builds": 1,
+      "sparse_inverse_sorted_validation_builds": 0
+    },
+    "direct_publication_off": {
+      "external_all_active_direct_commits": 0,
+      "sparse_inverse_radix_sort_builds": 0,
+      "sparse_inverse_sorted_validation_builds": 1
+    }
+  },
+  "exact_active_count_authority": "exact_candidate_payload_witness_and_candidate_equals_active",
+  "power_profile_label": "jetson-maxn-uncontrolled-clocks",
+  "clock_control": "uncontrolled",
+  "timing_scope": "host_wall_Backend::ApplyGate",
+  "qualification": "exploratory_only",
+  "promotion_eligible": false,
+  "claim_scope": "exploratory_same_binary_external_all_active_direct_publication_microbenchmark"
+}

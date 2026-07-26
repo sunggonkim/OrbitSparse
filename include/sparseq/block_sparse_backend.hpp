@@ -32,6 +32,11 @@ class BlockSparseBackend final : public Backend {
   static void SetAllocationFailureCountdownForTesting(
       std::int64_t allocations_before_failure);
 
+  // Test-only classifier fault injection. The next exact block classifier is
+  // forced to propose zero for one active block. The independent payload
+  // witness must count the false-zero event and preserve that block.
+  static void SetStructuralZeroMisclassificationForTesting(bool enabled);
+
   [[nodiscard]] std::string_view name() const noexcept override;
   [[nodiscard]] Precision precision() const noexcept override;
   [[nodiscard]] std::uint32_t num_qubits() const noexcept override;

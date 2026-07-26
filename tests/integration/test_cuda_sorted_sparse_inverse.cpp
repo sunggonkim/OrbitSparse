@@ -15,8 +15,48 @@
 namespace {
 
 using sparseq::CudaSortedSparseInverseIndex;
+using sparseq::CudaSortedSparseInverseBuildPath;
 
 int failures = 0;
+
+class DeviceIds final {
+ public:
+  explicit DeviceIds(std::span<const std::uint64_t> host) {
+    if (host.empty()) {
+      return;
+    }
+    const cudaError_t allocation_status =
+        cudaMalloc(reinterpret_cast<void**>(&data_),
+                   host.size_bytes());
+    if (allocation_status != cudaSuccess) {
+      throw std::runtime_error(std::string("cudaMalloc failed: ") +
+                               cudaGetErrorString(allocation_status));
+    }
+    const cudaError_t copy_status =
+        cudaMemcpy(data_, host.data(), host.size_bytes(),
+                   cudaMemcpyHostToDevice);
+    if (copy_status != cudaSuccess) {
+      static_cast<void>(cudaFree(data_));
+      data_ = nullptr;
+      throw std::runtime_error(std::string("cudaMemcpy failed: ") +
+                               cudaGetErrorString(copy_status));
+    }
+  }
+
+  ~DeviceIds() {
+    if (data_ != nullptr) {
+      static_cast<void>(cudaFree(data_));
+    }
+  }
+
+  DeviceIds(const DeviceIds&) = delete;
+  DeviceIds& operator=(const DeviceIds&) = delete;
+
+  [[nodiscard]] const std::uint64_t* data() const noexcept { return data_; }
+
+ private:
+  std::uint64_t* data_{nullptr};
+};
 
 void Check(bool condition, const std::string& message) {
   if (!condition) {
@@ -242,40 +282,137 @@ void TestValidationRollback() {
 
 void TestDeviceBuild() {
   const std::vector<std::uint64_t> logical{10U, 0U, 4U, 6U};
-  std::uint64_t* device_logical = nullptr;
-  const cudaError_t allocation_status =
-      cudaMalloc(reinterpret_cast<void**>(&device_logical),
-                 logical.size() * sizeof(std::uint64_t));
-  if (allocation_status != cudaSuccess) {
-    throw std::runtime_error(std::string("cudaMalloc failed: ") +
-                             cudaGetErrorString(allocation_status));
-  }
-  try {
-    const cudaError_t copy_status =
-        cudaMemcpy(device_logical, logical.data(),
-                   logical.size() * sizeof(std::uint64_t),
-                   cudaMemcpyHostToDevice);
-    if (copy_status != cudaSuccess) {
-      throw std::runtime_error(std::string("cudaMemcpy failed: ") +
-                               cudaGetErrorString(copy_status));
-    }
+  const DeviceIds device_logical(logical);
+  CudaSortedSparseInverseIndex index;
+  index.BuildFromDevice(device_logical.data(),
+                        static_cast<std::uint64_t>(logical.size()), 16U);
+  Check(index.build_path() ==
+            CudaSortedSparseInverseBuildPath::kRadixSort,
+        "generic device build reports radix-sort publication");
+  CheckVector(index.ExportLogicalBlockIds(), {0U, 4U, 6U, 10U},
+              "device build sorts IDs");
+  CheckVector(index.ExportPhysicalSlots(), {1U, 2U, 3U, 0U},
+              "device build preserves physical slots");
+}
 
-    CudaSortedSparseInverseIndex index;
-    index.BuildFromDevice(device_logical,
+void TestValidatedSortedDeviceBuild() {
+  const std::vector<std::uint64_t> logical{0U, 4U, 6U, 10U};
+  const DeviceIds device_logical(logical);
+
+  CudaSortedSparseInverseIndex generic;
+  generic.BuildFromDevice(device_logical.data(),
                           static_cast<std::uint64_t>(logical.size()), 16U);
-    CheckVector(index.ExportLogicalBlockIds(), {0U, 4U, 6U, 10U},
-                "device build sorts IDs");
-    CheckVector(index.ExportPhysicalSlots(), {1U, 2U, 3U, 0U},
-                "device build preserves physical slots");
-  } catch (...) {
-    static_cast<void>(cudaFree(device_logical));
-    throw;
+  CudaSortedSparseInverseIndex sorted;
+  sorted.BuildFromSortedDevice(
+      device_logical.data(), static_cast<std::uint64_t>(logical.size()), 16U);
+
+  Check(sorted.build_path() ==
+            CudaSortedSparseInverseBuildPath::kValidatedSorted,
+        "validated sorted device build reports its publication path");
+  CheckVector(sorted.ExportLogicalBlockIds(), logical,
+              "validated sorted build preserves canonical logical order");
+  CheckVector(sorted.ExportPhysicalSlots(), {0U, 1U, 2U, 3U},
+              "validated sorted build publishes identity physical slots");
+  CheckVector(sorted.Lookup(logical), {0U, 1U, 2U, 3U},
+              "validated sorted build remains queryable");
+  Check(sorted.build_peak_allocated_bytes() <
+            generic.build_peak_allocated_bytes(),
+        "validated sorted build has a lower construction peak than radix");
+
+  const auto expected_logical = sorted.ExportLogicalBlockIds();
+  const auto expected_slots = sorted.ExportPhysicalSlots();
+  const std::vector<std::uint64_t> descending{1U, 8U, 4U};
+  const DeviceIds device_descending(descending);
+  CheckThrows<std::invalid_argument>(
+      [&] {
+        sorted.BuildFromSortedDevice(
+            device_descending.data(),
+            static_cast<std::uint64_t>(descending.size()), 16U);
+      },
+      "validated sorted build rejects descending input");
+  CheckVector(sorted.ExportLogicalBlockIds(), expected_logical,
+              "descending rejection preserves committed logical layout");
+  CheckVector(sorted.ExportPhysicalSlots(), expected_slots,
+              "descending rejection preserves committed slot layout");
+
+  const std::vector<std::uint64_t> duplicate{1U, 4U, 4U};
+  const DeviceIds device_duplicate(duplicate);
+  CheckThrows<std::invalid_argument>(
+      [&] {
+        sorted.BuildFromSortedDevice(
+            device_duplicate.data(),
+            static_cast<std::uint64_t>(duplicate.size()), 16U);
+      },
+      "validated sorted build rejects duplicate input");
+  const std::vector<std::uint64_t> out_of_range{1U, 16U};
+  const DeviceIds device_out_of_range(out_of_range);
+  CheckThrows<std::invalid_argument>(
+      [&] {
+        sorted.BuildFromSortedDevice(
+            device_out_of_range.data(),
+            static_cast<std::uint64_t>(out_of_range.size()), 16U);
+      },
+      "validated sorted build rejects out-of-range input");
+  CheckThrows<std::invalid_argument>(
+      [&] { sorted.BuildFromSortedDevice(nullptr, 1U, 16U); },
+      "validated sorted build rejects a nonempty null source");
+  CheckVector(sorted.ExportLogicalBlockIds(), expected_logical,
+              "all sorted-input validation failures preserve publication");
+  Check(sorted.build_path() ==
+            CudaSortedSparseInverseBuildPath::kValidatedSorted,
+        "failed sorted build preserves prior publication-path evidence");
+
+  const std::vector<std::uint64_t> replacement{2U, 9U};
+  const DeviceIds device_replacement(replacement);
+  bool allocation_sweep_reached_success = false;
+  for (std::int64_t countdown = 0; countdown < 8; ++countdown) {
+    CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(
+        countdown);
+    try {
+      sorted.BuildFromSortedDevice(
+          device_replacement.data(),
+          static_cast<std::uint64_t>(replacement.size()), 16U);
+      CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(
+          -1);
+      allocation_sweep_reached_success = true;
+      break;
+    } catch (const std::bad_alloc&) {
+      CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(
+          -1);
+      CheckVector(sorted.ExportLogicalBlockIds(), expected_logical,
+                  "sorted-path allocation failure rolls back logical IDs");
+      CheckVector(sorted.ExportPhysicalSlots(), expected_slots,
+                  "sorted-path allocation failure rolls back slots");
+    } catch (...) {
+      CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(
+          -1);
+      throw;
+    }
   }
-  const cudaError_t free_status = cudaFree(device_logical);
-  if (free_status != cudaSuccess) {
-    throw std::runtime_error(std::string("cudaFree failed: ") +
-                             cudaGetErrorString(free_status));
-  }
+  Check(allocation_sweep_reached_success,
+        "sorted-path allocation sweep reaches successful publication");
+  CheckVector(sorted.ExportLogicalBlockIds(), replacement,
+              "successful sorted transaction commits after failure sweep");
+  CheckVector(sorted.ExportPhysicalSlots(), {0U, 1U},
+              "successful sorted transaction retains identity slots");
+}
+
+void TestValidatedSortedLargeLogicalUniverse() {
+  constexpr std::uint64_t kLogicalBlockCount = UINT64_C(1) << 50U;
+  constexpr std::uint64_t kHighLogicalId = kLogicalBlockCount - 1U;
+  const std::vector<std::uint64_t> logical{kHighLogicalId};
+  const DeviceIds device_logical(logical);
+
+  CudaSortedSparseInverseIndex index;
+  index.BuildFromSortedDevice(device_logical.data(), 1U,
+                              kLogicalBlockCount);
+  Check(index.build_path() ==
+            CudaSortedSparseInverseBuildPath::kValidatedSorted,
+        "q62/b12 analogue uses validated sorted publication");
+  Check(index.build_peak_allocated_bytes() < (UINT64_C(1) << 20U),
+        "q62/b12 sorted publication remains active-cardinality bounded");
+  Check(index.Lookup(kHighLogicalId) == 0U,
+        "q62/b12 sorted publication maps the high logical ID");
 }
 
 }  // namespace
@@ -288,6 +425,8 @@ int main() {
     TestPhysicalPermutations();
     TestValidationRollback();
     TestDeviceBuild();
+    TestValidatedSortedDeviceBuild();
+    TestValidatedSortedLargeLogicalUniverse();
   } catch (const std::exception& error) {
     std::cerr << "UNCAUGHT: " << error.what() << '\n';
     return 2;

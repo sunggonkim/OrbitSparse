@@ -37,6 +37,13 @@ constexpr unsigned int kThreadsPerBlock = 256U;
 constexpr unsigned int kMaximumGridBlocks = 65535U;
 std::atomic<std::int64_t> allocation_failure_countdown{-1};
 std::atomic<bool> post_publication_failure_for_testing{false};
+std::atomic<bool> structural_zero_misclassification_for_testing{false};
+
+constexpr std::size_t kStructuralPublishedCount = 0U;
+constexpr std::size_t kStructuralZeroDecisionCount = 1U;
+constexpr std::size_t kStructuralFalseZeroCount = 2U;
+constexpr std::size_t kStructuralFaultClaimed = 3U;
+constexpr std::size_t kStructuralAuditCounterCount = 4U;
 
 void MaybeFailDeviceAllocationForTesting() {
   std::int64_t current =
@@ -155,6 +162,12 @@ class DeviceBuffer {
       replacement.size_ = converted;
     }
     *this = std::move(replacement);
+  }
+
+  void Ensure(std::uint64_t count) {
+    if (count > static_cast<std::uint64_t>(size_)) {
+      Allocate(count);
+    }
   }
 
   [[nodiscard]] T* data() noexcept { return data_; }
@@ -858,6 +871,253 @@ __global__ void DenseTwoTargetKernel(DeviceComplex<Scalar>* state,
   }
 }
 
+__device__ std::int64_t LookupSortedSparseInverse(
+    CudaSortedSparseInverseView inverse, std::uint64_t query);
+
+template <typename Scalar>
+__device__ DeviceComplex<Scalar> LoadSparseAmplitudeForDiagonal(
+    const DeviceComplex<Scalar>* payload,
+    const std::uint64_t* active_logical, std::uint64_t current_slot,
+    const std::int64_t* directory, CudaSortedSparseInverseView inverse,
+    std::uint64_t block_size, std::uint64_t basis_index) {
+  const std::uint64_t logical = basis_index / block_size;
+  const std::uint64_t local = basis_index - logical * block_size;
+  std::int64_t slot = -1;
+  if (logical == active_logical[current_slot]) {
+    slot = static_cast<std::int64_t>(current_slot);
+  } else if (directory != nullptr) {
+    slot = directory[logical];
+  } else if (inverse.size != 0U) {
+    slot = LookupSortedSparseInverse(inverse, logical);
+  }
+  return slot < 0
+             ? DeviceComplex<Scalar>{Scalar{0}, Scalar{0}}
+             : payload[static_cast<std::uint64_t>(slot) * block_size +
+                       local];
+}
+
+// A diagonal gate maps every basis amplitude independently and therefore
+// cannot activate a logical block that was absent before the gate.  Operating
+// on the packed payload avoids constructing target-connected candidate
+// blocks.  The caller owns the transactional clone and performs the
+// authoritative exact block scan before publication.
+template <typename Scalar>
+__global__ void SparseOneTargetDiagonalKernel(
+    const DeviceComplex<Scalar>* input_payload,
+    DeviceComplex<Scalar>* output_payload,
+    const std::uint64_t* active_logical,
+    const std::int64_t* directory, CudaSortedSparseInverseView inverse,
+    std::uint64_t active_blocks, std::uint64_t block_size,
+    std::uint32_t target, DeviceMatrix2<Scalar> matrix,
+    const DeviceControl* controls, std::uint32_t control_count) {
+  const std::uint64_t amplitude_count = active_blocks * block_size;
+  const std::uint64_t first =
+      static_cast<std::uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::uint64_t stride =
+      static_cast<std::uint64_t>(gridDim.x) * blockDim.x;
+  for (std::uint64_t packed = first; packed < amplitude_count;
+       packed += stride) {
+    const std::uint64_t slot = packed / block_size;
+    const std::uint64_t local = packed - slot * block_size;
+    const std::uint64_t basis_index =
+        active_logical[slot] * block_size + local;
+    if (!ControlsSatisfied(basis_index, controls, control_count)) {
+      output_payload[packed] = input_payload[packed];
+      continue;
+    }
+    const std::uint32_t basis =
+        static_cast<std::uint32_t>((basis_index >> target) & 1U);
+    // Preserve the generic kernel's column-ordered arithmetic, including
+    // accumulation of exact off-diagonal zeros. This keeps the performance
+    // ablation bitwise comparable in finite precision rather than changing
+    // FMA contraction solely because the support proof removed partner loads.
+    DeviceComplex<Scalar> sum{Scalar{0}, Scalar{0}};
+#pragma unroll
+    for (std::uint32_t column = 0U; column < 2U; ++column) {
+      const std::uint64_t input_index =
+          (basis_index & ~(std::uint64_t{1} << target)) |
+          (static_cast<std::uint64_t>(column) << target);
+      const DeviceComplex<Scalar> input =
+          LoadSparseAmplitudeForDiagonal(
+              input_payload, active_logical, slot, directory, inverse,
+              block_size, input_index);
+      sum = Add(
+          sum, Multiply(matrix.values[basis * 2U + column],
+                        input));
+    }
+    output_payload[packed] = sum;
+  }
+}
+
+template <typename Scalar>
+__global__ void SparseTwoTargetDiagonalAmplitudeKernel(
+    const DeviceComplex<Scalar>* input_payload,
+    DeviceComplex<Scalar>* output_payload,
+    const std::uint64_t* active_logical,
+    const std::int64_t* directory, CudaSortedSparseInverseView inverse,
+    std::uint64_t active_blocks, std::uint64_t block_size,
+    std::uint32_t target0, std::uint32_t target1,
+    DeviceMatrix4<Scalar> matrix, const DeviceControl* controls,
+    std::uint32_t control_count) {
+  const std::uint64_t amplitude_count = active_blocks * block_size;
+  const std::uint64_t first =
+      static_cast<std::uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::uint64_t stride =
+      static_cast<std::uint64_t>(gridDim.x) * blockDim.x;
+  for (std::uint64_t packed = first; packed < amplitude_count;
+       packed += stride) {
+    const std::uint64_t slot = packed / block_size;
+    const std::uint64_t local = packed - slot * block_size;
+    const std::uint64_t basis_index =
+        active_logical[slot] * block_size + local;
+    if (!ControlsSatisfied(basis_index, controls, control_count)) {
+      output_payload[packed] = input_payload[packed];
+      continue;
+    }
+    const std::uint32_t basis =
+        static_cast<std::uint32_t>((basis_index >> target0) & 1U) |
+        (static_cast<std::uint32_t>((basis_index >> target1) & 1U) << 1U);
+    DeviceComplex<Scalar> sum{Scalar{0}, Scalar{0}};
+#pragma unroll
+    for (std::uint32_t column = 0U; column < 4U; ++column) {
+      std::uint64_t input_index =
+          basis_index &
+          ~((std::uint64_t{1} << target0) |
+            (std::uint64_t{1} << target1));
+      if ((column & 1U) != 0U) {
+        input_index |= std::uint64_t{1} << target0;
+      }
+      if ((column & 2U) != 0U) {
+        input_index |= std::uint64_t{1} << target1;
+      }
+      const DeviceComplex<Scalar> input =
+          LoadSparseAmplitudeForDiagonal(
+              input_payload, active_logical, slot, directory, inverse,
+              block_size, input_index);
+      sum = Add(
+          sum, Multiply(matrix.values[basis * 4U + column],
+                        input));
+    }
+    output_payload[packed] = sum;
+  }
+}
+
+template <typename Scalar>
+__global__ void SparseTwoTargetDiagonalOrbitKernel(
+    const DeviceComplex<Scalar>* input_payload,
+    DeviceComplex<Scalar>* output_payload,
+    const std::uint64_t* active_logical,
+    const std::int64_t* directory, CudaSortedSparseInverseView inverse,
+    std::uint64_t active_blocks, std::uint64_t block_size,
+    std::uint32_t block_bits, std::uint32_t target0,
+    std::uint32_t target1, DeviceMatrix4<Scalar> matrix,
+    const DeviceControl* controls, std::uint32_t control_count) {
+  const bool target0_internal = target0 < block_bits;
+  const bool target1_internal = target1 < block_bits;
+  const std::uint32_t internal_count =
+      static_cast<std::uint32_t>(target0_internal) +
+      static_cast<std::uint32_t>(target1_internal);
+  const std::uint64_t local_orbits = block_size >> internal_count;
+  const std::uint64_t work_items = active_blocks * local_orbits;
+  const std::uint64_t target0_logical_mask =
+      target0_internal ? 0U : std::uint64_t{1} << (target0 - block_bits);
+  const std::uint64_t target1_logical_mask =
+      target1_internal ? 0U : std::uint64_t{1} << (target1 - block_bits);
+  const std::uint64_t first =
+      static_cast<std::uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::uint64_t stride =
+      static_cast<std::uint64_t>(gridDim.x) * blockDim.x;
+  for (std::uint64_t work = first; work < work_items; work += stride) {
+    const std::uint64_t active_slot = work / local_orbits;
+    const std::uint64_t compact_local =
+        work - active_slot * local_orbits;
+    const std::uint64_t logical_base =
+        active_logical[active_slot] &
+        ~(target0_logical_mask | target1_logical_mask);
+    std::uint64_t logical[4];
+    std::int64_t slots[4];
+    std::int64_t owner = -1;
+#pragma unroll
+    for (std::uint32_t basis = 0U; basis < 4U; ++basis) {
+      logical[basis] =
+          logical_base |
+          (((basis & 1U) != 0U) ? target0_logical_mask : 0U) |
+          (((basis & 2U) != 0U) ? target1_logical_mask : 0U);
+      if (logical[basis] == active_logical[active_slot]) {
+        slots[basis] = static_cast<std::int64_t>(active_slot);
+      } else if (directory != nullptr) {
+        slots[basis] = directory[logical[basis]];
+      } else {
+        slots[basis] =
+            LookupSortedSparseInverse(inverse, logical[basis]);
+      }
+      if (owner < 0 && slots[basis] >= 0) {
+        owner = slots[basis];
+      }
+    }
+    if (owner != static_cast<std::int64_t>(active_slot)) {
+      continue;
+    }
+
+    const std::uint64_t local_base = InsertZeroBits(
+        compact_local, target0, target0_internal, target1,
+        target1_internal);
+    DeviceComplex<Scalar> input_values[4];
+    DeviceComplex<Scalar> output_values[4];
+    bool nonzero_input = false;
+#pragma unroll
+    for (std::uint32_t basis = 0U; basis < 4U; ++basis) {
+      std::uint64_t local = local_base;
+      if (target0_internal && (basis & 1U) != 0U) {
+        local |= std::uint64_t{1} << target0;
+      }
+      if (target1_internal && (basis & 2U) != 0U) {
+        local |= std::uint64_t{1} << target1;
+      }
+      input_values[basis] =
+          slots[basis] < 0
+              ? DeviceComplex<Scalar>{Scalar{0}, Scalar{0}}
+              : input_payload[
+                    static_cast<std::uint64_t>(slots[basis]) * block_size +
+                    local];
+      output_values[basis] = input_values[basis];
+      nonzero_input = nonzero_input || IsNonzero(input_values[basis]);
+    }
+    const std::uint64_t global_base =
+        logical[0] * block_size + local_base;
+    if (ControlsSatisfied(global_base, controls, control_count) &&
+        nonzero_input) {
+#pragma unroll
+      for (std::uint32_t row = 0U; row < 4U; ++row) {
+        DeviceComplex<Scalar> sum{Scalar{0}, Scalar{0}};
+#pragma unroll
+        for (std::uint32_t column = 0U; column < 4U; ++column) {
+          sum = Add(sum,
+                    Multiply(matrix.values[row * 4U + column],
+                             input_values[column]));
+        }
+        output_values[row] = sum;
+      }
+    }
+#pragma unroll
+    for (std::uint32_t row = 0U; row < 4U; ++row) {
+      if (slots[row] < 0) {
+        continue;
+      }
+      std::uint64_t local = local_base;
+      if (target0_internal && (row & 1U) != 0U) {
+        local |= std::uint64_t{1} << target0;
+      }
+      if (target1_internal && (row & 2U) != 0U) {
+        local |= std::uint64_t{1} << target1;
+      }
+      output_payload[
+          static_cast<std::uint64_t>(slots[row]) * block_size + local] =
+          output_values[row];
+    }
+  }
+}
+
 template <typename Scalar, bool CountProcessedOrbits>
 __global__ void SparseInternalTargetKernel(
     DeviceComplex<Scalar>* payload, const std::uint64_t* active_logical,
@@ -997,9 +1257,6 @@ __global__ void SparseInternalTwoTargetKernel(
     atomicAdd(processed_nonzero_orbits, block_counts[0]);
   }
 }
-
-__device__ std::int64_t LookupSortedSparseInverse(
-    CudaSortedSparseInverseView inverse, std::uint64_t query);
 
 template <typename Scalar, bool TraceOrbitActivity>
 __global__ void TransferExternalBlockMonomialKernel(
@@ -1677,14 +1934,70 @@ __device__ unsigned int ClassifyExactActiveBlock(
   return is_active;
 }
 
+// Veto a destructive zero decision unless a second exact pass over the same
+// generation-bound candidate payload also finds no nonzero value. The witness
+// uses an independent shared atomic reduction instead of the classifier's
+// warp-ballot reduction. This is intentionally executed only for proposed
+// zero blocks.
+template <typename Scalar>
+__device__ unsigned int AuditStructuralZeroDecision(
+    const DeviceComplex<Scalar>* payload, std::uint64_t input_base,
+    std::uint64_t block_size, unsigned int classifier_active,
+    bool inject_misclassification, unsigned int* witness_active,
+    unsigned int* publish_active, unsigned long long* audit_counters) {
+  if (threadIdx.x == 0U) {
+    unsigned int proposed_active = classifier_active;
+    if (inject_misclassification && proposed_active != 0U &&
+        atomicCAS(
+            &audit_counters[kStructuralFaultClaimed], 0ULL, 1ULL) == 0ULL) {
+      proposed_active = 0U;
+    }
+    *publish_active = proposed_active;
+  }
+  __syncthreads();
+
+  if (*publish_active == 0U) {
+    if (threadIdx.x == 0U) {
+      *witness_active = 0U;
+    }
+    __syncthreads();
+    bool local_witness = false;
+    for (std::uint64_t local = threadIdx.x; local < block_size;
+         local += blockDim.x) {
+      local_witness =
+          local_witness || IsNonzero(payload[input_base + local]);
+    }
+    if (local_witness) {
+      atomicExch(witness_active, 1U);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0U) {
+      atomicAdd(
+          &audit_counters[kStructuralZeroDecisionCount], 1ULL);
+      if (*witness_active != 0U) {
+        atomicAdd(
+            &audit_counters[kStructuralFalseZeroCount], 1ULL);
+        // A caught false-zero is evidence of a classifier defect, not
+        // permission to corrupt the state. Preserve it for publication.
+        *publish_active = 1U;
+      }
+    }
+    __syncthreads();
+  }
+  return *publish_active;
+}
+
 template <typename Scalar>
 __global__ void MarkSortedCandidateBlocksKernel(
     const DeviceComplex<Scalar>* candidate_payload,
     const std::uint64_t* sorted_candidate_indices,
     std::uint64_t block_size, std::uint64_t candidate_blocks,
-    std::uint64_t* active_flags) {
+    std::uint64_t* active_flags, unsigned long long* audit_counters,
+    bool inject_misclassification) {
   constexpr unsigned int kWarpsPerBlock = kThreadsPerBlock / 32U;
   __shared__ unsigned int warp_active[kWarpsPerBlock];
+  __shared__ unsigned int witness_active;
+  __shared__ unsigned int publish_active;
   for (std::uint64_t sorted_position = blockIdx.x;
        sorted_position < candidate_blocks;
        sorted_position += gridDim.x) {
@@ -1693,9 +2006,13 @@ __global__ void MarkSortedCandidateBlocksKernel(
     const std::uint64_t input_base = candidate * block_size;
     const unsigned int is_active = ClassifyExactActiveBlock(
         candidate_payload, input_base, block_size, warp_active);
+    const unsigned int audited_active = AuditStructuralZeroDecision(
+        candidate_payload, input_base, block_size, is_active,
+        inject_misclassification, &witness_active, &publish_active,
+        audit_counters);
     if (threadIdx.x == 0U) {
       active_flags[sorted_position] =
-          is_active == 0U ? std::uint64_t{0} : std::uint64_t{1};
+          audited_active == 0U ? std::uint64_t{0} : std::uint64_t{1};
     }
     __syncthreads();
   }
@@ -1738,13 +2055,14 @@ __global__ void InitializeSequenceKernel(std::uint64_t* values,
 __global__ void FinalizeCompactionCountKernel(
     const std::uint64_t* active_flags,
     const std::uint64_t* output_offsets, std::uint64_t candidate_blocks,
-    std::uint64_t* output_count) {
+    unsigned long long* output_count) {
   if (blockIdx.x == 0U && threadIdx.x == 0U) {
     *output_count =
         candidate_blocks == 0U
-            ? 0U
-            : output_offsets[candidate_blocks - 1U] +
-                  active_flags[candidate_blocks - 1U];
+            ? 0ULL
+            : static_cast<unsigned long long>(
+                  output_offsets[candidate_blocks - 1U] +
+                  active_flags[candidate_blocks - 1U]);
   }
 }
 
@@ -1797,9 +2115,12 @@ __global__ void CompactNonzeroBlocksKernel(
     const SignedUnitCode* candidate_block_phases,
     SignedUnitCode* compact_block_phases,
     std::int64_t* output_directory,
-    unsigned long long* output_count) {
+    unsigned long long* audit_counters,
+    bool inject_misclassification) {
   constexpr unsigned int kWarpsPerBlock = kThreadsPerBlock / 32U;
   __shared__ unsigned int warp_active[kWarpsPerBlock];
+  __shared__ unsigned int witness_active;
+  __shared__ unsigned int publish_active;
   __shared__ unsigned long long output_slot;
 
   for (std::uint64_t candidate = blockIdx.x; candidate < candidate_blocks;
@@ -1807,9 +2128,14 @@ __global__ void CompactNonzeroBlocksKernel(
     const std::uint64_t input_base = candidate * block_size;
     const unsigned int is_active = ClassifyExactActiveBlock(
         candidate_payload, input_base, block_size, warp_active);
+    const unsigned int audited_active = AuditStructuralZeroDecision(
+        candidate_payload, input_base, block_size, is_active,
+        inject_misclassification, &witness_active, &publish_active,
+        audit_counters);
     if (threadIdx.x == 0U) {
-      if (is_active != 0U) {
-        output_slot = atomicAdd(output_count, 1ULL);
+      if (audited_active != 0U) {
+        output_slot = atomicAdd(
+            &audit_counters[kStructuralPublishedCount], 1ULL);
         const std::uint64_t logical = candidate_logical[candidate];
         compact_logical[output_slot] = logical;
         if (candidate_block_phases != nullptr &&
@@ -1970,6 +2296,23 @@ template <typename Scalar>
   return monomial;
 }
 
+[[nodiscard]] bool IsExactlyDiagonal(const Gate& gate) noexcept {
+  const std::size_t dimension = std::size_t{1} << gate.targets.size();
+  if (dimension > 4U || gate.matrix.size() != dimension * dimension) {
+    return false;
+  }
+  for (std::size_t row = 0U; row < dimension; ++row) {
+    for (std::size_t column = 0U; column < dimension; ++column) {
+      if (row != column &&
+          gate.matrix[row * dimension + column] !=
+              std::complex<double>{0.0, 0.0}) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 [[nodiscard]] std::optional<ExternalControlMasks> ClassifyExternalControls(
     const Gate& gate, std::uint32_t block_bits) {
   ExternalControlMasks masks{};
@@ -2003,6 +2346,10 @@ class CudaBackend::Impl {
           "max_deferred_monomial_actions must be positive");
     }
     stats_.backend_name = sparse_mode_ ? "block_sparse_cuda" : "dense_cuda";
+    stats_.structural_zero_authority =
+        sparse_mode_
+            ? StructuralZeroAuthority::kExactCandidatePayloadWitness
+            : StructuralZeroAuthority::kNotApplicable;
     stats_.gate_traces.reserve(config_.gate_trace_reserve);
     if (sparse_mode_) {
       pending_monomial_actions_.reserve(
@@ -2067,6 +2414,24 @@ class CudaBackend::Impl {
     RequireInitialized();
     RequireUsable();
     gate.Validate(num_qubits_);
+    // A sparse gate consumes at most one orbit record per currently active
+    // block. Grow this non-semantic workspace before the gate transaction is
+    // timed or armed for publication, then account for the retained capacity.
+    // ImportState normally prepares the exact capacity, while this guard also
+    // covers support growth produced by the preceding gate.
+    EnsureGateScratchForActiveBlocks(active_blocks_);
+    stats_.peak_allocated_bytes =
+        std::max(stats_.peak_allocated_bytes, CurrentAllocatedBytes());
+    current_structural_zero_decisions_ = 0U;
+    current_structural_false_zero_events_ = 0U;
+    current_sparse_inverse_radix_sort_builds_ = 0U;
+    current_sparse_inverse_sorted_validation_builds_ = 0U;
+    current_external_all_active_direct_commits_ = 0U;
+    current_external_diagonal_support_fast_path_commits_ = 0U;
+    inject_structural_zero_misclassification_ =
+        sparse_mode_ &&
+        structural_zero_misclassification_for_testing.exchange(
+            false, std::memory_order_relaxed);
     std::optional<ZeroEstimatorFeatures> estimator_features;
     std::optional<ZeroEstimatorPrediction> estimator_prediction;
     double estimator_elapsed_ns = 0.0;
@@ -2117,6 +2482,14 @@ class CudaBackend::Impl {
         PendingMetadataActionCount();
     const std::uint64_t boundary_commits_before =
         deferred_boundary_commits_;
+    const std::uint64_t inverse_radix_builds_before =
+        stats_.sparse_inverse_radix_sort_builds;
+    const std::uint64_t inverse_sorted_builds_before =
+        stats_.sparse_inverse_sorted_validation_builds;
+    const std::uint64_t external_direct_commits_before =
+        stats_.external_all_active_direct_commits;
+    const std::uint64_t external_diagonal_commits_before =
+        stats_.external_diagonal_support_fast_path_commits;
     gate_semantics_published_ = false;
     try {
       if (config_.precision == Precision::kFp32) {
@@ -2171,6 +2544,14 @@ class CudaBackend::Impl {
           deferred_boundary_commits_ != boundary_commits_before;
       if (!deferred_boundary_committed) {
         stats_.peak_allocated_bytes = peak_before;
+        stats_.sparse_inverse_radix_sort_builds =
+            inverse_radix_builds_before;
+        stats_.sparse_inverse_sorted_validation_builds =
+            inverse_sorted_builds_before;
+        stats_.external_all_active_direct_commits =
+            external_direct_commits_before;
+        stats_.external_diagonal_support_fast_path_commits =
+            external_diagonal_commits_before;
         directory_materializations_ = directory_materializations_before;
         phase_materializations_ = phase_materializations_before;
         finiteness_scans_ = finiteness_scans_before;
@@ -2306,6 +2687,20 @@ class CudaBackend::Impl {
   }
 
   [[nodiscard]] const BackendStats& stats() const noexcept { return stats_; }
+  [[nodiscard]] bool has_finite_state_certificate() const noexcept {
+    return initialized_ && !poisoned_ && sparse_mode_ &&
+           state_finiteness_ == StateFiniteness::kFinite;
+  }
+
+  void ClearFiniteStateCertificateForCalibration() {
+    RequireInitialized();
+    RequireUsable();
+    if (!sparse_mode_) {
+      throw std::logic_error(
+          "finite-state calibration is unavailable in dense mode");
+    }
+    state_finiteness_ = StateFiniteness::kUnknown;
+  }
 
   [[nodiscard]] std::vector<std::uint64_t>
   ExportPhysicalLogicalIdsForTesting() const {
@@ -2406,12 +2801,40 @@ class CudaBackend::Impl {
   }
 
   [[nodiscard]] CudaSortedSparseInverseIndex BuildSparseInverseCandidate(
-      const std::uint64_t* logical_ids,
-      std::uint64_t active_blocks) const {
+      const std::uint64_t* logical_ids, std::uint64_t active_blocks,
+      bool logical_ids_are_strictly_sorted = false) {
     CudaSortedSparseInverseIndex candidate;
     if (UsesSortedSparseInverse()) {
-      candidate.BuildFromDevice(logical_ids, active_blocks,
-                                logical_blocks_);
+      const bool use_sorted_publication =
+          logical_ids_are_strictly_sorted &&
+          config_.enable_sorted_inverse_publication_fast_path;
+      if (use_sorted_publication) {
+        candidate.BuildFromSortedDevice(logical_ids, active_blocks,
+                                        logical_blocks_);
+      } else {
+        candidate.BuildFromDevice(logical_ids, active_blocks,
+                                  logical_blocks_);
+      }
+      // Empty indexes launch neither validation nor radix-sort work. Keep
+      // these counters scoped to actual non-empty construction so their names
+      // remain literal in performance evidence.
+      if (active_blocks != 0U) {
+        std::uint64_t& total_counter =
+            use_sorted_publication
+                ? stats_.sparse_inverse_sorted_validation_builds
+                : stats_.sparse_inverse_radix_sort_builds;
+        std::uint64_t& gate_counter =
+            use_sorted_publication
+                ? current_sparse_inverse_sorted_validation_builds_
+                : current_sparse_inverse_radix_sort_builds_;
+        if (total_counter == std::numeric_limits<std::uint64_t>::max() ||
+            gate_counter == std::numeric_limits<std::uint64_t>::max()) {
+          throw std::overflow_error(
+              "CUDA sparse-inverse build counter overflow");
+        }
+        ++total_counter;
+        ++gate_counter;
+      }
     }
     return candidate;
   }
@@ -2443,7 +2866,7 @@ class CudaBackend::Impl {
     }
     CudaSortedSparseInverseIndex candidate =
         BuildSparseInverseCandidate(active_logical_.data(),
-                                    active_blocks_);
+                                    active_blocks_, false);
     TrackPeakWithInverseBuild(gate_auxiliary_bytes, candidate);
     sorted_sparse_inverse_ = std::move(candidate);
     sorted_sparse_inverse_generation_ = sparse_generation_;
@@ -2459,6 +2882,10 @@ class CudaBackend::Impl {
     gate_controls_scratch_ = {};
     processed_nonzero_scratch_ = {};
     post_gate_nonzero_scratch_ = {};
+    structural_audit_scratch_ = {};
+    active_orbit_scratch_ = {};
+    compaction_metadata_scratch_ = {};
+    compaction_cub_scratch_ = {};
     sorted_sparse_inverse_ = CudaSortedSparseInverseIndex{};
     active_blocks_ = 0U;
     state_finiteness_ = StateFiniteness::kUnknown;
@@ -2483,6 +2910,16 @@ class CudaBackend::Impl {
     stats_.finalization_metadata_bytes_written = 0U;
     stats_.total_elapsed_ns = 0.0;
     stats_.finalization_elapsed_ns = 0.0;
+    stats_.structural_zero_authority =
+        sparse_mode_
+            ? StructuralZeroAuthority::kExactCandidatePayloadWitness
+            : StructuralZeroAuthority::kNotApplicable;
+    stats_.structural_zero_decisions = 0U;
+    stats_.structural_false_zero_events = 0U;
+    stats_.sparse_inverse_radix_sort_builds = 0U;
+    stats_.sparse_inverse_sorted_validation_builds = 0U;
+    stats_.external_all_active_direct_commits = 0U;
+    stats_.external_diagonal_support_fast_path_commits = 0U;
     stats_.gate_traces.clear();
     directory_materializations_ = 0U;
     phase_materializations_ = 0U;
@@ -2491,6 +2928,13 @@ class CudaBackend::Impl {
     deferred_boundary_commits_ = 0U;
     current_candidate_blocks_ = 0U;
     input_active_blocks_for_gate_ = 0U;
+    current_structural_zero_decisions_ = 0U;
+    current_structural_false_zero_events_ = 0U;
+    current_sparse_inverse_radix_sort_builds_ = 0U;
+    current_sparse_inverse_sorted_validation_builds_ = 0U;
+    current_external_all_active_direct_commits_ = 0U;
+    current_external_diagonal_support_fast_path_commits_ = 0U;
+    inject_structural_zero_misclassification_ = false;
     zero_estimator_.Reset();
     ClearPendingMetadataProgram();
   }
@@ -2507,6 +2951,18 @@ class CudaBackend::Impl {
     processed_nonzero_scratch_.Allocate(sparse_mode_ ? 1U : 0U);
     post_gate_nonzero_scratch_.Allocate(
         config_.trace_nonzero_amplitudes ? 1U : 0U);
+    structural_audit_scratch_.Allocate(
+        sparse_mode_ ? kStructuralAuditCounterCount : 0U);
+    EnsureGateScratchForActiveBlocks(active_blocks_);
+  }
+
+  void EnsureGateScratchForActiveBlocks(std::uint64_t active_blocks) {
+    if (!config_.enable_gate_scratch_reuse || !sparse_mode_) {
+      return;
+    }
+    structural_audit_scratch_.Ensure(kStructuralAuditCounterCount);
+    active_orbit_scratch_.Ensure(
+        CheckedMultiply(active_blocks, sizeof(DeviceOrbit4)));
   }
 
   void InitializeGateTimer() {
@@ -2559,7 +3015,8 @@ class CudaBackend::Impl {
     active_blocks_ = 1U;
     const std::uint64_t next_generation = NextSparseGeneration();
     CudaSortedSparseInverseIndex next_inverse =
-        BuildSparseInverseCandidate(active_logical_.data(), active_blocks_);
+        BuildSparseInverseCandidate(active_logical_.data(), active_blocks_,
+                                    true);
     CommitSparseGeneration(std::move(next_inverse), next_generation);
   }
 
@@ -2644,11 +3101,25 @@ class CudaBackend::Impl {
           next_block_phases.data(), 0,
           next_block_phases.size() * sizeof(SignedUnitCode)));
     }
+    DeviceBuffer<std::byte> next_active_orbit_scratch;
+    if (config_.enable_gate_scratch_reuse && sparse_mode_) {
+      const std::uint64_t required_orbit_bytes =
+          CheckedMultiply(
+              static_cast<std::uint64_t>(active_logical.size()),
+              sizeof(DeviceOrbit4));
+      if (required_orbit_bytes >
+          static_cast<std::uint64_t>(active_orbit_scratch_.size())) {
+        next_active_orbit_scratch.Allocate(required_orbit_bytes);
+      }
+    }
     const std::uint64_t next_generation = NextSparseGeneration();
     CudaSortedSparseInverseIndex next_inverse =
         BuildSparseInverseCandidate(
             next_active_logical.data(),
-            static_cast<std::uint64_t>(active_logical.size()));
+            static_cast<std::uint64_t>(active_logical.size()), true);
+    if (next_active_orbit_scratch.size() != 0U) {
+      active_orbit_scratch_ = std::move(next_active_orbit_scratch);
+    }
     directory_ = std::move(next_directory);
     active_logical_ = std::move(next_active_logical);
     block_phases_ = std::move(next_block_phases);
@@ -2666,6 +3137,13 @@ class CudaBackend::Impl {
   void ApplyGateTyped(const Gate& gate) {
     if (stats_.gates_applied == std::numeric_limits<std::uint64_t>::max()) {
       throw std::overflow_error("CUDA backend gate counter overflow");
+    }
+    if (stats_.structural_zero_decisions >
+            std::numeric_limits<std::uint64_t>::max() - logical_blocks_ ||
+        stats_.structural_false_zero_events >
+            std::numeric_limits<std::uint64_t>::max() - logical_blocks_) {
+      throw std::overflow_error(
+          "CUDA structural-zero counter overflow");
     }
     PrepareGateTraceAppend(stats_);
     std::string gate_name = gate.name;
@@ -2687,6 +3165,10 @@ class CudaBackend::Impl {
                     [this](std::uint32_t target) {
                       return target < block_bits_;
                     });
+    const bool external_diagonal_support_candidate =
+        sparse_mode_ &&
+        config_.enable_external_diagonal_support_fast_path &&
+        !targets_are_internal && IsExactlyDiagonal(gate);
     const bool controls_are_internal =
         std::all_of(gate.controls.begin(), gate.controls.end(),
                     [this](const Control& control) {
@@ -2762,6 +3244,8 @@ class CudaBackend::Impl {
       trace.allocated_bytes = CurrentAllocatedBytes();
       trace.elapsed_ns = elapsed_ns;
       trace.support_proof = SupportProofKind::kExternalBlockMonomial;
+      trace.structural_zero_authority =
+          StructuralZeroAuthority::kExactCandidatePayloadWitness;
       trace.data_motion =
           affine_eligible ? DataMotionKind::kMetadataAffineCompose
                           : DataMotionKind::kMetadataProgramAppend;
@@ -2855,6 +3339,8 @@ class CudaBackend::Impl {
         phase_materializations_;
     const std::uint64_t finiteness_scans_before = finiteness_scans_;
     bool metadata_only_path = false;
+    bool external_diagonal_support_path = false;
+    bool gate_orbit_activity_traced = trace_orbit_activity;
     bool block_phase_frame_preserved = false;
     if (gate.targets.size() == 1U) {
       const DeviceMatrix2<Scalar> matrix = ConvertMatrix<Scalar>(gate);
@@ -2894,6 +3380,23 @@ class CudaBackend::Impl {
             processed_nonzero_orbits.data(), gate_auxiliary_bytes);
         support_proof = SupportProofKind::kExternalBlockMonomial;
         metadata_only_path = true;
+      } else if (external_diagonal_support_candidate &&
+                 EnsureSparseStateFinite<Scalar>(
+                     processed_nonzero_orbits.data())) {
+        block_phase_frame_preserved =
+            config_.enable_block_phase_frame &&
+            has_deferred_block_phases_;
+        if (!block_phase_frame_preserved) {
+          MaterializeDeferredBlockPhases<Scalar>(gate_auxiliary_bytes);
+        }
+        ApplyOneTargetDiagonalTransactional<Scalar>(
+            target, matrix, controls.data(),
+            static_cast<std::uint32_t>(host_controls.size()),
+            gate_auxiliary_bytes);
+        support_proof =
+            SupportProofKind::kDiagonalSupportNonexpanding;
+        external_diagonal_support_path = true;
+        gate_orbit_activity_traced = false;
       } else {
         block_phase_frame_preserved =
             config_.enable_block_phase_frame &&
@@ -2953,6 +3456,23 @@ class CudaBackend::Impl {
             gate_auxiliary_bytes);
         support_proof = SupportProofKind::kExternalBlockMonomial;
         metadata_only_path = true;
+      } else if (external_diagonal_support_candidate &&
+                 EnsureSparseStateFinite<Scalar>(
+                     processed_nonzero_orbits.data())) {
+        block_phase_frame_preserved =
+            config_.enable_block_phase_frame &&
+            has_deferred_block_phases_;
+        if (!block_phase_frame_preserved) {
+          MaterializeDeferredBlockPhases<Scalar>(gate_auxiliary_bytes);
+        }
+        ApplyTwoTargetDiagonalTransactional<Scalar>(
+            target0, target1, matrix, controls.data(),
+            static_cast<std::uint32_t>(host_controls.size()),
+            gate_auxiliary_bytes);
+        support_proof =
+            SupportProofKind::kDiagonalSupportNonexpanding;
+        external_diagonal_support_path = true;
+        gate_orbit_activity_traced = false;
       } else {
         block_phase_frame_preserved =
             config_.enable_block_phase_frame &&
@@ -2977,7 +3497,7 @@ class CudaBackend::Impl {
     MaybeFailPostPublicationForTesting();
     const double elapsed_ns = timer.StopNanoseconds();
     unsigned long long processed_nonzero = 0ULL;
-    if (trace_orbit_activity) {
+    if (gate_orbit_activity_traced) {
       SPARSEQ_CUDA_CHECK(cudaMemcpy(
           &processed_nonzero, processed_nonzero_orbits.data(),
           sizeof(processed_nonzero), cudaMemcpyDeviceToHost));
@@ -2996,7 +3516,7 @@ class CudaBackend::Impl {
     trace.candidate_blocks = current_candidate_blocks_;
     trace.eligible_orbits = state_size_ >> fixed_bits;
     trace.input_active_blocks = input_active_blocks_for_gate_;
-    trace.orbit_activity_traced = trace_orbit_activity;
+    trace.orbit_activity_traced = gate_orbit_activity_traced;
     if (sparse_mode_) {
       if (trace.orbit_activity_traced &&
           processed_nonzero > trace.eligible_orbits) {
@@ -3013,16 +3533,36 @@ class CudaBackend::Impl {
     trace.allocated_bytes = allocated_bytes;
     trace.elapsed_ns = elapsed_ns;
     trace.support_proof = support_proof;
-    trace.data_motion =
-        metadata_only_path
-            ? DataMotionKind::kMetadataOnly
-            : (deferred_coordinate_frame_preserved
-                   ? DataMotionKind::kSparsePayloadDeferredFrame
-                   : (block_phase_frame_preserved
-                          ? DataMotionKind::kSparsePayloadPhaseFrame
-                          : (sparse_mode_
-                                 ? DataMotionKind::kSparsePayloadKernel
-                                 : DataMotionKind::kDensePayloadKernel)));
+    trace.structural_zero_authority =
+        sparse_mode_
+            ? StructuralZeroAuthority::kExactCandidatePayloadWitness
+            : StructuralZeroAuthority::kNotApplicable;
+    trace.structural_zero_decisions =
+        current_structural_zero_decisions_;
+    trace.structural_false_zero_events =
+        current_structural_false_zero_events_;
+    trace.sparse_inverse_radix_sort_builds =
+        current_sparse_inverse_radix_sort_builds_;
+    trace.sparse_inverse_sorted_validation_builds =
+        current_sparse_inverse_sorted_validation_builds_;
+    trace.external_all_active_direct_commits =
+        current_external_all_active_direct_commits_;
+    trace.external_diagonal_support_fast_path_commits =
+        current_external_diagonal_support_fast_path_commits_;
+    if (metadata_only_path) {
+      trace.data_motion = DataMotionKind::kMetadataOnly;
+    } else if (external_diagonal_support_path) {
+      trace.data_motion =
+          DataMotionKind::kSparsePayloadSupportNonexpanding;
+    } else if (deferred_coordinate_frame_preserved) {
+      trace.data_motion = DataMotionKind::kSparsePayloadDeferredFrame;
+    } else if (block_phase_frame_preserved) {
+      trace.data_motion = DataMotionKind::kSparsePayloadPhaseFrame;
+    } else {
+      trace.data_motion =
+          sparse_mode_ ? DataMotionKind::kSparsePayloadKernel
+                       : DataMotionKind::kDensePayloadKernel;
+    }
     trace.payload_stationary = metadata_only_path;
     trace.directory_materialized =
         directory_materializations_ != directory_materializations_before;
@@ -3070,6 +3610,10 @@ class CudaBackend::Impl {
     trace.metadata_program_actions_pending =
         PendingMetadataActionCount();
     stats_.gate_traces.push_back(std::move(trace));
+    stats_.structural_zero_decisions +=
+        current_structural_zero_decisions_;
+    stats_.structural_false_zero_events +=
+        current_structural_false_zero_events_;
     ++stats_.gates_applied;
     stats_.total_elapsed_ns += elapsed_ns;
     if (state_finiteness_ == StateFiniteness::kFinite &&
@@ -3203,7 +3747,7 @@ class CudaBackend::Impl {
     const std::uint64_t next_generation = NextSparseGeneration();
     CudaSortedSparseInverseIndex next_inverse =
         BuildSparseInverseCandidate(next_active_logical.data(),
-                                    active_blocks_);
+                                    active_blocks_, false);
     TrackPeakWithInverseBuild(
         CheckedAdd(gate_auxiliary_bytes,
                    CheckedAdd(next_active_logical.bytes(),
@@ -3367,6 +3911,99 @@ class CudaBackend::Impl {
   }
 
   template <typename Scalar>
+  void ApplyOneTargetDiagonalTransactional(
+      std::uint32_t target, DeviceMatrix2<Scalar> matrix,
+      const DeviceControl* controls, std::uint32_t control_count,
+      std::uint64_t gate_auxiliary_bytes) {
+    if (stats_.external_diagonal_support_fast_path_commits ==
+            std::numeric_limits<std::uint64_t>::max() ||
+        current_external_diagonal_support_fast_path_commits_ ==
+            std::numeric_limits<std::uint64_t>::max()) {
+      throw std::overflow_error(
+          "CUDA external diagonal fast-path counter overflow");
+    }
+    const std::uint64_t amplitude_count =
+        CheckedMultiply(active_blocks_, block_size_);
+    DeviceBuffer<DeviceComplex<Scalar>> transformed(amplitude_count);
+    if (amplitude_count != 0U) {
+      const bool inverse_current =
+          UsesSortedSparseInverse() &&
+          sorted_sparse_inverse_generation_.has_value() &&
+          *sorted_sparse_inverse_generation_ == sparse_generation_;
+      SparseOneTargetDiagonalKernel<Scalar>
+          <<<GridFor(amplitude_count), kThreadsPerBlock>>>(
+              StateBuffer<Scalar>().data(), transformed.data(),
+              active_logical_.data(),
+              directory_valid_ ? directory_.data() : nullptr,
+              inverse_current
+                  ? sorted_sparse_inverse_.device_view()
+                  : CudaSortedSparseInverseView{},
+              active_blocks_, block_size_, target, matrix, controls,
+              control_count);
+      SPARSEQ_CUDA_CHECK(cudaGetLastError());
+    }
+    CommitTransformedInternalBlocks<Scalar>(
+        std::move(transformed), gate_auxiliary_bytes);
+    ++stats_.external_diagonal_support_fast_path_commits;
+    ++current_external_diagonal_support_fast_path_commits_;
+  }
+
+  template <typename Scalar>
+  void ApplyTwoTargetDiagonalTransactional(
+      std::uint32_t target0, std::uint32_t target1,
+      DeviceMatrix4<Scalar> matrix, const DeviceControl* controls,
+      std::uint32_t control_count, std::uint64_t gate_auxiliary_bytes) {
+    if (stats_.external_diagonal_support_fast_path_commits ==
+            std::numeric_limits<std::uint64_t>::max() ||
+        current_external_diagonal_support_fast_path_commits_ ==
+            std::numeric_limits<std::uint64_t>::max()) {
+      throw std::overflow_error(
+          "CUDA external diagonal fast-path counter overflow");
+    }
+    const std::uint64_t amplitude_count =
+        CheckedMultiply(active_blocks_, block_size_);
+    DeviceBuffer<DeviceComplex<Scalar>> transformed(amplitude_count);
+    if (amplitude_count != 0U) {
+      const bool inverse_current =
+          UsesSortedSparseInverse() &&
+          sorted_sparse_inverse_generation_.has_value() &&
+          *sorted_sparse_inverse_generation_ == sparse_generation_;
+      const CudaSortedSparseInverseView inverse =
+          inverse_current
+              ? sorted_sparse_inverse_.device_view()
+              : CudaSortedSparseInverseView{};
+      if (!has_deferred_block_phases_ &&
+          (directory_valid_ || inverse_current)) {
+        const std::uint32_t internal_count =
+            static_cast<std::uint32_t>(target0 < block_bits_) +
+            static_cast<std::uint32_t>(target1 < block_bits_);
+        const std::uint64_t work_items = CheckedMultiply(
+            active_blocks_, block_size_ >> internal_count);
+        SparseTwoTargetDiagonalOrbitKernel<Scalar>
+            <<<GridFor(work_items), kThreadsPerBlock>>>(
+                StateBuffer<Scalar>().data(), transformed.data(),
+                active_logical_.data(),
+                directory_valid_ ? directory_.data() : nullptr,
+                inverse, active_blocks_, block_size_, block_bits_,
+                target0, target1, matrix, controls, control_count);
+      } else {
+        SparseTwoTargetDiagonalAmplitudeKernel<Scalar>
+            <<<GridFor(amplitude_count), kThreadsPerBlock>>>(
+                StateBuffer<Scalar>().data(), transformed.data(),
+                active_logical_.data(),
+                directory_valid_ ? directory_.data() : nullptr,
+                inverse, active_blocks_, block_size_, target0, target1,
+                matrix, controls, control_count);
+      }
+      SPARSEQ_CUDA_CHECK(cudaGetLastError());
+    }
+    CommitTransformedInternalBlocks<Scalar>(
+        std::move(transformed), gate_auxiliary_bytes);
+    ++stats_.external_diagonal_support_fast_path_commits;
+    ++current_external_diagonal_support_fast_path_commits_;
+  }
+
+  template <typename Scalar>
   void ApplyExternalBlockMonomial(
       std::uint32_t target0, std::uint32_t target1,
       std::uint32_t target_count, DeviceSignedMonomial monomial,
@@ -3429,7 +4066,7 @@ class CudaBackend::Impl {
     const std::uint64_t next_generation = NextSparseGeneration();
     CudaSortedSparseInverseIndex next_inverse =
         BuildSparseInverseCandidate(next_active_logical.data(),
-                                    active_blocks_);
+                                    active_blocks_, false);
     TrackPeakWithInverseBuild(
         CheckedAdd(gate_auxiliary_bytes,
                         CheckedAdd(
@@ -3517,12 +4154,18 @@ class CudaBackend::Impl {
     // candidate per logical block.  Retain the mandatory exact scan, but when
     // all candidates survive, publish those buffers directly rather than copy
     // their payload a second time through compaction. Unlike the internal
-    // shortcut, logical metadata may have changed and is rebuilt below.
+    // shortcut, logical metadata may have changed and is rebuilt below. The
+    // planner retains candidate slot order and transactionally radix-builds
+    // its O(C) inverse because orbit-append order is not proven sorted.
     if (permit_external_all_active_direct_commit &&
         config_.enable_external_all_active_direct_commit &&
-        !UsesSortedSparseInverse() &&
         candidate_blocks != 0U) {
-      DeviceBuffer<unsigned long long> active_count_buffer(1U);
+      DeviceBuffer<unsigned long long> local_active_count_buffer(
+          config_.enable_gate_scratch_reuse ? 0U : 1U);
+      DeviceBuffer<unsigned long long>& active_count_buffer =
+          config_.enable_gate_scratch_reuse
+              ? structural_audit_scratch_
+              : local_active_count_buffer;
       SPARSEQ_CUDA_CHECK(cudaMemset(active_count_buffer.data(), 0,
                                     sizeof(unsigned long long)));
       CountExactActiveBlocksKernel<<<BlockGridFor(candidate_blocks),
@@ -3539,6 +4182,13 @@ class CudaBackend::Impl {
             "CUDA external exact-active count exceeds candidate capacity");
       }
       if (active_count_raw == candidate_blocks) {
+        if (stats_.external_all_active_direct_commits ==
+                std::numeric_limits<std::uint64_t>::max() ||
+            current_external_all_active_direct_commits_ ==
+                std::numeric_limits<std::uint64_t>::max()) {
+          throw std::overflow_error(
+              "CUDA external all-active direct-commit counter overflow");
+        }
         DeviceBuffer<SignedUnitCode> direct_phases;
         if (preserve_deferred_phases) {
           direct_phases = std::move(candidate_phases);
@@ -3555,8 +4205,13 @@ class CudaBackend::Impl {
         // phase array contributes additional live storage.
         const std::uint64_t new_phase_bytes =
             preserve_deferred_phases ? 0U : direct_phases.bytes();
+        const std::uint64_t active_count_temporary_bytes =
+            config_.enable_gate_scratch_reuse
+                ? 0U
+                : active_count_buffer.bytes();
         const std::uint64_t direct_temporary_bytes = CheckedAdd(
-            CheckedAdd(outer_temporary_bytes, active_count_buffer.bytes()),
+            CheckedAdd(outer_temporary_bytes,
+                       active_count_temporary_bytes),
             CheckedAdd(new_phase_bytes, direct_directory.bytes()));
         if (!UsesSortedSparseInverse()) {
           SPARSEQ_CUDA_CHECK(cudaMemset(
@@ -3572,7 +4227,7 @@ class CudaBackend::Impl {
         const std::uint64_t next_generation = NextSparseGeneration();
         CudaSortedSparseInverseIndex next_inverse =
             BuildSparseInverseCandidate(candidate_logical.data(),
-                                        candidate_blocks);
+                                        candidate_blocks, false);
         TrackPeakWithInverseBuild(direct_temporary_bytes, next_inverse);
         StateBuffer<Scalar>() = std::move(candidate_payload);
         active_logical_ = std::move(candidate_logical);
@@ -3582,6 +4237,8 @@ class CudaBackend::Impl {
         CommitSparseGeneration(std::move(next_inverse), next_generation);
         has_deferred_block_phases_ = preserve_deferred_phases;
         directory_valid_ = !UsesSortedSparseInverse();
+        ++stats_.external_all_active_direct_commits;
+        ++current_external_all_active_direct_commits_;
         return;
       }
     }
@@ -3593,12 +4250,28 @@ class CudaBackend::Impl {
         preserve_deferred_phases ? candidate_blocks : 0U);
     DeviceBuffer<std::int64_t> next_directory(
         UsesSortedSparseInverse() ? 0U : logical_blocks_);
+    // Growth of the reusable planner workspace is transactional.  A larger
+    // buffer remains local until the semantic state publication below
+    // succeeds; an allocation, kernel, or inverse-build failure therefore
+    // leaves both the committed state and the previously reusable capacity
+    // unchanged.
+    DeviceBuffer<std::uint64_t> next_compaction_metadata_scratch;
+    DeviceBuffer<std::byte> next_compaction_cub_scratch;
     std::uint64_t compact_count = 0U;
+    std::array<unsigned long long, kStructuralAuditCounterCount>
+        structural_audit{};
 
     if (!UsesSortedSparseInverse()) {
-      DeviceBuffer<unsigned long long> compact_count_buffer(1U);
-      SPARSEQ_CUDA_CHECK(cudaMemset(compact_count_buffer.data(), 0,
-                                    sizeof(unsigned long long)));
+      DeviceBuffer<unsigned long long> local_compact_count_buffer(
+          config_.enable_gate_scratch_reuse
+              ? 0U
+              : kStructuralAuditCounterCount);
+      DeviceBuffer<unsigned long long>& compact_count_buffer =
+          config_.enable_gate_scratch_reuse
+              ? structural_audit_scratch_
+              : local_compact_count_buffer;
+      SPARSEQ_CUDA_CHECK(cudaMemset(
+          compact_count_buffer.data(), 0, compact_count_buffer.bytes()));
       SPARSEQ_CUDA_CHECK(cudaMemset(
           next_directory.data(), 0xff,
           next_directory.size() * sizeof(std::int64_t)));
@@ -3609,16 +4282,20 @@ class CudaBackend::Impl {
             candidate_blocks, compact_payload.data(), compact_logical.data(),
             preserve_deferred_phases ? candidate_phases.data() : nullptr,
             preserve_deferred_phases ? compact_phases.data() : nullptr,
-            next_directory.data(), compact_count_buffer.data());
+            next_directory.data(), compact_count_buffer.data(),
+            inject_structural_zero_misclassification_);
         SPARSEQ_CUDA_CHECK(cudaGetLastError());
       }
-      unsigned long long compact_count_raw = 0ULL;
       SPARSEQ_CUDA_CHECK(cudaMemcpy(
-          &compact_count_raw, compact_count_buffer.data(),
-          sizeof(compact_count_raw), cudaMemcpyDeviceToHost));
-      compact_count = compact_count_raw;
-      outer_temporary_bytes = CheckedAdd(
-          outer_temporary_bytes, compact_count_buffer.bytes());
+          structural_audit.data(), compact_count_buffer.data(),
+          sizeof(structural_audit), cudaMemcpyDeviceToHost));
+      compact_count =
+          static_cast<std::uint64_t>(
+              structural_audit[kStructuralPublishedCount]);
+      if (!config_.enable_gate_scratch_reuse) {
+        outer_temporary_bytes = CheckedAdd(
+            outer_temporary_bytes, compact_count_buffer.bytes());
+      }
     } else {
       // The active-ID planner cannot inherit atomic append order from orbit
       // construction: that order is launch-schedule dependent. Sort every
@@ -3626,56 +4303,126 @@ class CudaBackend::Impl {
       // exact nonzero flags, then gather payload and signed-unit metadata.
       // Candidate capacity is at most a small multiple of active blocks, so
       // this path is O(C) metadata rather than O(L) directory storage.
-      DeviceBuffer<std::uint64_t> candidate_indices(candidate_blocks);
-      DeviceBuffer<std::uint64_t> sorted_candidate_logical(candidate_blocks);
-      DeviceBuffer<std::uint64_t> sorted_candidate_indices(candidate_blocks);
-      DeviceBuffer<std::uint64_t> active_flags(candidate_blocks);
-      DeviceBuffer<std::uint64_t> output_offsets(candidate_blocks);
-      DeviceBuffer<std::uint64_t> compact_count_buffer(
-          candidate_blocks == 0U ? 0U : 1U);
+      DeviceBuffer<std::uint64_t> local_candidate_indices(
+          config_.enable_gate_scratch_reuse ? 0U : candidate_blocks);
+      DeviceBuffer<std::uint64_t> local_sorted_candidate_logical(
+          config_.enable_gate_scratch_reuse ? 0U : candidate_blocks);
+      DeviceBuffer<std::uint64_t> local_sorted_candidate_indices(
+          config_.enable_gate_scratch_reuse ? 0U : candidate_blocks);
+      DeviceBuffer<std::uint64_t> local_active_flags(
+          config_.enable_gate_scratch_reuse ? 0U : candidate_blocks);
+      DeviceBuffer<std::uint64_t> local_output_offsets(
+          config_.enable_gate_scratch_reuse ? 0U : candidate_blocks);
+      std::uint64_t* pooled_metadata = nullptr;
+      if (config_.enable_gate_scratch_reuse) {
+        constexpr std::uint64_t kCompactionMetadataArrays = 5U;
+        const std::uint64_t required_elements = CheckedMultiply(
+            candidate_blocks, kCompactionMetadataArrays);
+        if (required_elements >
+            static_cast<std::uint64_t>(
+                compaction_metadata_scratch_.size())) {
+          next_compaction_metadata_scratch.Allocate(required_elements);
+          pooled_metadata = next_compaction_metadata_scratch.data();
+        } else {
+          pooled_metadata = compaction_metadata_scratch_.data();
+        }
+      }
+      const auto pooled_segment =
+          [pooled_metadata, candidate_blocks](std::uint64_t segment)
+          -> std::uint64_t* {
+        if (candidate_blocks == 0U) {
+          return nullptr;
+        }
+        return pooled_metadata + segment * candidate_blocks;
+      };
+      std::uint64_t* const candidate_indices =
+          config_.enable_gate_scratch_reuse
+              ? pooled_segment(0U)
+              : local_candidate_indices.data();
+      std::uint64_t* const sorted_candidate_logical =
+          config_.enable_gate_scratch_reuse
+              ? pooled_segment(1U)
+              : local_sorted_candidate_logical.data();
+      std::uint64_t* const sorted_candidate_indices =
+          config_.enable_gate_scratch_reuse
+              ? pooled_segment(2U)
+              : local_sorted_candidate_indices.data();
+      std::uint64_t* const active_flags =
+          config_.enable_gate_scratch_reuse
+              ? pooled_segment(3U)
+              : local_active_flags.data();
+      std::uint64_t* const output_offsets =
+          config_.enable_gate_scratch_reuse
+              ? pooled_segment(4U)
+              : local_output_offsets.data();
+      DeviceBuffer<unsigned long long> local_compact_count_buffer(
+          config_.enable_gate_scratch_reuse
+              ? 0U
+              : kStructuralAuditCounterCount);
+      DeviceBuffer<unsigned long long>& compact_count_buffer =
+          config_.enable_gate_scratch_reuse
+              ? structural_audit_scratch_
+              : local_compact_count_buffer;
 
       std::size_t sort_temporary_bytes = 0U;
       std::size_t scan_temporary_bytes = 0U;
       if (candidate_blocks != 0U) {
-        SPARSEQ_CUDA_CHECK(cudaMemset(compact_count_buffer.data(), 0,
-                                      sizeof(std::uint64_t)));
+        SPARSEQ_CUDA_CHECK(cudaMemset(
+            compact_count_buffer.data(), 0, compact_count_buffer.bytes()));
         InitializeSequenceKernel<<<GridFor(candidate_blocks),
                                    kThreadsPerBlock>>>(
-            candidate_indices.data(), candidate_blocks);
+            candidate_indices, candidate_blocks);
         SPARSEQ_CUDA_CHECK(cudaGetLastError());
         SPARSEQ_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
             nullptr, sort_temporary_bytes, candidate_logical.data(),
-            sorted_candidate_logical.data(), candidate_indices.data(),
-            sorted_candidate_indices.data(), candidate_blocks));
+            sorted_candidate_logical, candidate_indices,
+            sorted_candidate_indices, candidate_blocks));
         SPARSEQ_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
-            nullptr, scan_temporary_bytes, active_flags.data(),
-            output_offsets.data(), candidate_blocks));
+            nullptr, scan_temporary_bytes, active_flags,
+            output_offsets, candidate_blocks));
       }
       const std::size_t cub_temporary_bytes =
           std::max(sort_temporary_bytes, scan_temporary_bytes);
-      DeviceBuffer<std::byte> cub_temporary(
-          static_cast<std::uint64_t>(cub_temporary_bytes));
+      DeviceBuffer<std::byte> local_cub_temporary(
+          config_.enable_gate_scratch_reuse
+              ? 0U
+              : static_cast<std::uint64_t>(cub_temporary_bytes));
+      std::byte* cub_temporary = local_cub_temporary.data();
+      if (config_.enable_gate_scratch_reuse) {
+        if (cub_temporary_bytes > compaction_cub_scratch_.size()) {
+          next_compaction_cub_scratch.Allocate(
+              static_cast<std::uint64_t>(cub_temporary_bytes));
+          cub_temporary = next_compaction_cub_scratch.data();
+        } else {
+          cub_temporary = compaction_cub_scratch_.data();
+        }
+      }
       if (candidate_blocks != 0U) {
         SPARSEQ_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
-            cub_temporary.data(), sort_temporary_bytes,
-            candidate_logical.data(), sorted_candidate_logical.data(),
-            candidate_indices.data(), sorted_candidate_indices.data(),
+            cub_temporary, sort_temporary_bytes,
+            candidate_logical.data(), sorted_candidate_logical,
+            candidate_indices, sorted_candidate_indices,
             candidate_blocks));
         MarkSortedCandidateBlocksKernel<<<BlockGridFor(candidate_blocks),
                                           kThreadsPerBlock>>>(
-            candidate_payload.data(), sorted_candidate_indices.data(),
-            block_size_, candidate_blocks, active_flags.data());
+            candidate_payload.data(), sorted_candidate_indices,
+            block_size_, candidate_blocks, active_flags,
+            compact_count_buffer.data(),
+            inject_structural_zero_misclassification_);
         SPARSEQ_CUDA_CHECK(cudaGetLastError());
         SPARSEQ_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
-            cub_temporary.data(), scan_temporary_bytes, active_flags.data(),
-            output_offsets.data(), candidate_blocks));
+            cub_temporary, scan_temporary_bytes, active_flags,
+            output_offsets, candidate_blocks));
         FinalizeCompactionCountKernel<<<1U, 1U>>>(
-            active_flags.data(), output_offsets.data(), candidate_blocks,
+            active_flags, output_offsets, candidate_blocks,
             compact_count_buffer.data());
         SPARSEQ_CUDA_CHECK(cudaGetLastError());
         SPARSEQ_CUDA_CHECK(cudaMemcpy(
-            &compact_count, compact_count_buffer.data(),
-            sizeof(compact_count), cudaMemcpyDeviceToHost));
+            structural_audit.data(), compact_count_buffer.data(),
+            sizeof(structural_audit), cudaMemcpyDeviceToHost));
+        compact_count =
+            static_cast<std::uint64_t>(
+                structural_audit[kStructuralPublishedCount]);
         if (compact_count > candidate_blocks) {
           throw std::logic_error(
               "CUDA deterministic compaction count exceeds capacity");
@@ -3683,10 +4430,10 @@ class CudaBackend::Impl {
         if (compact_count != 0U) {
           ScatterSortedActiveBlocksKernel<<<BlockGridFor(candidate_blocks),
                                             kThreadsPerBlock>>>(
-              candidate_payload.data(), sorted_candidate_logical.data(),
-              sorted_candidate_indices.data(),
+              candidate_payload.data(), sorted_candidate_logical,
+              sorted_candidate_indices,
               preserve_deferred_phases ? candidate_phases.data() : nullptr,
-              active_flags.data(), output_offsets.data(), block_size_,
+              active_flags, output_offsets, block_size_,
               candidate_blocks, compact_payload.data(), compact_logical.data(),
               preserve_deferred_phases ? compact_phases.data() : nullptr);
           SPARSEQ_CUDA_CHECK(cudaGetLastError());
@@ -3694,10 +4441,16 @@ class CudaBackend::Impl {
       }
       std::uint64_t deterministic_temporary_bytes = 0U;
       for (const std::uint64_t bytes :
-           {candidate_indices.bytes(), sorted_candidate_logical.bytes(),
-            sorted_candidate_indices.bytes(), active_flags.bytes(),
-            output_offsets.bytes(), compact_count_buffer.bytes(),
-            cub_temporary.bytes()}) {
+           {local_candidate_indices.bytes(),
+            local_sorted_candidate_logical.bytes(),
+            local_sorted_candidate_indices.bytes(),
+            local_active_flags.bytes(), local_output_offsets.bytes(),
+            next_compaction_metadata_scratch.bytes(),
+            next_compaction_cub_scratch.bytes(),
+            config_.enable_gate_scratch_reuse
+                ? 0U
+                : compact_count_buffer.bytes(),
+            local_cub_temporary.bytes()}) {
         deterministic_temporary_bytes =
             CheckedAdd(deterministic_temporary_bytes, bytes);
       }
@@ -3705,10 +4458,34 @@ class CudaBackend::Impl {
           outer_temporary_bytes, deterministic_temporary_bytes);
     }
 
+    const std::uint64_t zero_decisions =
+        static_cast<std::uint64_t>(
+            structural_audit[kStructuralZeroDecisionCount]);
+    const std::uint64_t false_zero_events =
+        static_cast<std::uint64_t>(
+            structural_audit[kStructuralFalseZeroCount]);
+    if (compact_count > candidate_blocks ||
+        zero_decisions > candidate_blocks ||
+        false_zero_events > zero_decisions ||
+        compact_count != candidate_blocks - zero_decisions +
+                             false_zero_events) {
+      throw std::logic_error(
+          "CUDA structural-zero audit counters are inconsistent");
+    }
+    current_structural_zero_decisions_ = zero_decisions;
+    current_structural_false_zero_events_ = false_zero_events;
+
     ShrinkAndCommit<Scalar>(
         std::move(compact_payload), std::move(compact_logical),
         std::move(compact_phases), std::move(next_directory), compact_count,
         outer_temporary_bytes, preserve_deferred_phases);
+    if (next_compaction_metadata_scratch.size() != 0U) {
+      compaction_metadata_scratch_ =
+          std::move(next_compaction_metadata_scratch);
+    }
+    if (next_compaction_cub_scratch.size() != 0U) {
+      compaction_cub_scratch_ = std::move(next_compaction_cub_scratch);
+    }
   }
 
   template <typename Scalar>
@@ -3721,7 +4498,12 @@ class CudaBackend::Impl {
     // active, IDs, phases, directory, and sorted inverse are unchanged: avoid
     // the otherwise redundant compact payload copy and inverse rebuild.
     current_candidate_blocks_ = active_blocks_;
-    DeviceBuffer<unsigned long long> active_count_buffer(1U);
+    DeviceBuffer<unsigned long long> local_active_count_buffer(
+        config_.enable_gate_scratch_reuse ? 0U : 1U);
+    DeviceBuffer<unsigned long long>& active_count_buffer =
+        config_.enable_gate_scratch_reuse
+            ? structural_audit_scratch_
+            : local_active_count_buffer;
     SPARSEQ_CUDA_CHECK(cudaMemset(active_count_buffer.data(), 0,
                                   sizeof(unsigned long long)));
     if (active_blocks_ != 0U) {
@@ -3740,9 +4522,13 @@ class CudaBackend::Impl {
       throw std::logic_error(
           "CUDA internal exact-active count exceeds input block count");
     }
+    const std::uint64_t active_count_temporary_bytes =
+        config_.enable_gate_scratch_reuse
+            ? 0U
+            : active_count_buffer.bytes();
     const std::uint64_t outer_temporary_bytes = CheckedAdd(
         CheckedAdd(gate_auxiliary_bytes, transformed.bytes()),
-        active_count_buffer.bytes());
+        active_count_temporary_bytes);
     if (config_.enable_internal_all_active_direct_commit &&
         exact_active_count == active_blocks_) {
       // Advance the representation generation even though the index itself is
@@ -3777,7 +4563,13 @@ class CudaBackend::Impl {
     // density. The experimental planner scans active IDs and uses a sorted
     // sparse inverse for partner lookup. Its compaction path sorts surviving
     // logical IDs and publishes no dense next directory.
-    DeviceBuffer<DeviceOrbit> active_orbits(active_blocks_);
+    DeviceBuffer<DeviceOrbit> local_active_orbits(
+        config_.enable_gate_scratch_reuse ? 0U : active_blocks_);
+    DeviceOrbit* const active_orbits =
+        config_.enable_gate_scratch_reuse
+            ? reinterpret_cast<DeviceOrbit*>(
+                  active_orbit_scratch_.data())
+            : local_active_orbits.data();
     // The common gate counter is initially zero.  Reuse it for the short
     // orbit-construction phase, then reset it before the payload kernel uses
     // it for the trace's processed-orbit count.  The host copy is a required
@@ -3791,7 +4583,7 @@ class CudaBackend::Impl {
                                     kThreadsPerBlock>>>(
             active_logical_.data(), block_phases_.data(),
             sorted_sparse_inverse_.device_view(),
-            active_blocks_, target_block_bit, active_orbits.data(),
+            active_blocks_, target_block_bit, active_orbits,
             processed_nonzero_orbits);
         SPARSEQ_CUDA_CHECK(cudaGetLastError());
       }
@@ -3799,7 +4591,7 @@ class CudaBackend::Impl {
       BuildActiveOrbitsKernel<<<GridFor(candidate_orbits), kThreadsPerBlock>>>(
           block_phases_.data(), directory_.data(), candidate_orbits,
           target_block_bit,
-          active_orbits.data(), processed_nonzero_orbits);
+          active_orbits, processed_nonzero_orbits);
       SPARSEQ_CUDA_CHECK(cudaGetLastError());
     }
     unsigned long long orbit_count_raw = 0ULL;
@@ -3821,14 +4613,14 @@ class CudaBackend::Impl {
       if (config_.trace_orbit_activity) {
         SparseExternalTargetKernel<Scalar, true>
             <<<GridFor(work_items), kThreadsPerBlock>>>(
-                StateBuffer<Scalar>().data(), block_size_, active_orbits.data(),
+                StateBuffer<Scalar>().data(), block_size_, active_orbits,
                 orbit_count, candidate_payload.data(), candidate_logical.data(),
                 preserve_block_phase_frame ? candidate_phases.data() : nullptr,
                 matrix, controls, control_count, processed_nonzero_orbits);
       } else {
         SparseExternalTargetKernel<Scalar, false>
             <<<GridFor(work_items), kThreadsPerBlock>>>(
-                StateBuffer<Scalar>().data(), block_size_, active_orbits.data(),
+                StateBuffer<Scalar>().data(), block_size_, active_orbits,
                 orbit_count, candidate_payload.data(), candidate_logical.data(),
                 preserve_block_phase_frame ? candidate_phases.data() : nullptr,
                 matrix, controls, control_count, nullptr);
@@ -3837,8 +4629,10 @@ class CudaBackend::Impl {
     }
 
     std::uint64_t outer_temporary_bytes = gate_auxiliary_bytes;
-    outer_temporary_bytes =
-        CheckedAdd(outer_temporary_bytes, active_orbits.bytes());
+    if (!config_.enable_gate_scratch_reuse) {
+      outer_temporary_bytes =
+          CheckedAdd(outer_temporary_bytes, local_active_orbits.bytes());
+    }
     outer_temporary_bytes =
         CheckedAdd(outer_temporary_bytes, candidate_payload.bytes());
     outer_temporary_bytes =
@@ -3877,7 +4671,13 @@ class CudaBackend::Impl {
     // experimental path elects a canonical owner with sorted sparse-inverse
     // lookups; the baseline scans the complete logical domain with the dense
     // directory.
-    DeviceBuffer<DeviceOrbit4> active_orbits(active_blocks_);
+    DeviceBuffer<DeviceOrbit4> local_active_orbits(
+        config_.enable_gate_scratch_reuse ? 0U : active_blocks_);
+    DeviceOrbit4* const active_orbits =
+        config_.enable_gate_scratch_reuse
+            ? reinterpret_cast<DeviceOrbit4*>(
+                  active_orbit_scratch_.data())
+            : local_active_orbits.data();
     // See ApplyExternalTarget: this scalar is safely reused after the host
     // orbit-count copy, then becomes the payload kernel's trace counter.
     SPARSEQ_CUDA_CHECK(cudaMemset(processed_nonzero_orbits, 0,
@@ -3889,7 +4689,7 @@ class CudaBackend::Impl {
             active_logical_.data(), block_phases_.data(),
             sorted_sparse_inverse_.device_view(),
             active_blocks_, target0_block_bit, target0_external,
-            target1_block_bit, target1_external, active_orbits.data(),
+            target1_block_bit, target1_external, active_orbits,
             processed_nonzero_orbits);
         SPARSEQ_CUDA_CHECK(cudaGetLastError());
       }
@@ -3899,7 +4699,7 @@ class CudaBackend::Impl {
           block_phases_.data(), directory_.data(), candidate_orbits,
           target0_block_bit,
           target0_external, target1_block_bit, target1_external,
-          active_orbits.data(), processed_nonzero_orbits);
+          active_orbits, processed_nonzero_orbits);
       SPARSEQ_CUDA_CHECK(cudaGetLastError());
     }
     unsigned long long orbit_count_raw = 0ULL;
@@ -3924,7 +4724,7 @@ class CudaBackend::Impl {
       if (config_.trace_orbit_activity) {
         SparseTwoTargetKernel<Scalar, true>
             <<<GridFor(work_items), kThreadsPerBlock>>>(
-                StateBuffer<Scalar>().data(), block_size_, active_orbits.data(),
+                StateBuffer<Scalar>().data(), block_size_, active_orbits,
                 orbit_count, target0, target0_internal, target1,
                 target1_internal, output_blocks_per_orbit,
                 candidate_payload.data(), candidate_logical.data(),
@@ -3933,7 +4733,7 @@ class CudaBackend::Impl {
       } else {
         SparseTwoTargetKernel<Scalar, false>
             <<<GridFor(work_items), kThreadsPerBlock>>>(
-                StateBuffer<Scalar>().data(), block_size_, active_orbits.data(),
+                StateBuffer<Scalar>().data(), block_size_, active_orbits,
                 orbit_count, target0, target0_internal, target1,
                 target1_internal, output_blocks_per_orbit,
                 candidate_payload.data(), candidate_logical.data(),
@@ -3944,8 +4744,10 @@ class CudaBackend::Impl {
     }
 
     std::uint64_t outer_temporary_bytes = gate_auxiliary_bytes;
-    outer_temporary_bytes =
-        CheckedAdd(outer_temporary_bytes, active_orbits.bytes());
+    if (!config_.enable_gate_scratch_reuse) {
+      outer_temporary_bytes =
+          CheckedAdd(outer_temporary_bytes, local_active_orbits.bytes());
+    }
     outer_temporary_bytes =
         CheckedAdd(outer_temporary_bytes, candidate_payload.bytes());
     outer_temporary_bytes =
@@ -4021,7 +4823,8 @@ class CudaBackend::Impl {
             cudaMemcpyDeviceToDevice));
       }
       next_inverse =
-          BuildSparseInverseCandidate(exact_logical.data(), compact_count);
+          BuildSparseInverseCandidate(exact_logical.data(), compact_count,
+                                      true);
       TrackPeakWithInverseBuild(
           CheckedAdd(CheckedAdd(outer_temporary_bytes, compact_bytes),
                      exact_bytes),
@@ -4031,7 +4834,8 @@ class CudaBackend::Impl {
       block_phases_ = std::move(exact_phases);
     } else {
       next_inverse =
-          BuildSparseInverseCandidate(compact_logical.data(), compact_count);
+          BuildSparseInverseCandidate(compact_logical.data(), compact_count,
+                                      true);
       TrackPeakWithInverseBuild(
           CheckedAdd(outer_temporary_bytes, compact_bytes), next_inverse);
       StateBuffer<Scalar>() = std::move(compact_payload);
@@ -4232,7 +5036,11 @@ class CudaBackend::Impl {
              sorted_sparse_inverse_.allocated_bytes(), block_phases_.bytes(),
              gate_controls_scratch_.bytes(),
              processed_nonzero_scratch_.bytes(),
-             post_gate_nonzero_scratch_.bytes(), host_program_bytes,
+             post_gate_nonzero_scratch_.bytes(),
+             structural_audit_scratch_.bytes(),
+             active_orbit_scratch_.bytes(),
+             compaction_metadata_scratch_.bytes(),
+             compaction_cub_scratch_.bytes(), host_program_bytes,
              affine_program_bytes}) {
       total = CheckedAdd(total, bytes);
     }
@@ -4266,6 +5074,13 @@ class CudaBackend::Impl {
   std::uint64_t active_blocks_{0U};
   std::uint64_t current_candidate_blocks_{0U};
   std::uint64_t input_active_blocks_for_gate_{0U};
+  std::uint64_t current_structural_zero_decisions_{0U};
+  std::uint64_t current_structural_false_zero_events_{0U};
+  std::uint64_t current_sparse_inverse_radix_sort_builds_{0U};
+  std::uint64_t current_sparse_inverse_sorted_validation_builds_{0U};
+  std::uint64_t current_external_all_active_direct_commits_{0U};
+  std::uint64_t current_external_diagonal_support_fast_path_commits_{0U};
+  bool inject_structural_zero_misclassification_{false};
   StateFiniteness state_finiteness_{StateFiniteness::kUnknown};
   DeviceBuffer<DeviceComplex<float>> state32_;
   DeviceBuffer<DeviceComplex<double>> state64_;
@@ -4275,6 +5090,20 @@ class CudaBackend::Impl {
   DeviceBuffer<DeviceControl> gate_controls_scratch_;
   DeviceBuffer<unsigned long long> processed_nonzero_scratch_;
   DeviceBuffer<unsigned long long> post_gate_nonzero_scratch_;
+  DeviceBuffer<unsigned long long> structural_audit_scratch_;
+  // One raw O(A) allocation serves either one-target DeviceOrbit or
+  // two-target DeviceOrbit4 records. cudaMalloc alignment is sufficient for
+  // both views, and the larger record size bounds both uses.
+  DeviceBuffer<std::byte> active_orbit_scratch_;
+  // Five equal uint64_t segments back the deterministic planner compaction:
+  // sequence indices, sorted logical IDs, sorted indices, exact-active flags,
+  // and exclusive-scan offsets.  Capacity grows transactionally and is
+  // retained only after the corresponding gate publishes successfully.
+  DeviceBuffer<std::uint64_t> compaction_metadata_scratch_;
+  // CUB radix-sort and exclusive-scan never overlap, so one byte-addressed
+  // high-water buffer serves both.  Growth follows the same transactional
+  // publication rule as the metadata workspace above.
+  DeviceBuffer<std::byte> compaction_cub_scratch_;
   std::optional<CudaTimer> gate_timer_;
   CudaSortedSparseInverseIndex sorted_sparse_inverse_;
   bool has_deferred_block_phases_{false};
@@ -4313,6 +5142,11 @@ void CudaBackend::SetPostPublicationFailureForTesting(bool enabled) {
                                              std::memory_order_relaxed);
 }
 
+void CudaBackend::SetStructuralZeroMisclassificationForTesting(bool enabled) {
+  structural_zero_misclassification_for_testing.store(
+      enabled, std::memory_order_relaxed);
+}
+
 std::vector<std::uint64_t>
 CudaBackend::ExportPhysicalLogicalIdsForTesting() const {
   if (impl_ == nullptr) {
@@ -4328,6 +5162,18 @@ std::uint64_t CudaBackend::DenseDirectoryBytesForTesting() const {
         "moved-from CUDA backend has no sparse directory");
   }
   return impl_->DenseDirectoryBytesForTesting();
+}
+
+bool CudaBackend::has_finite_state_certificate() const noexcept {
+  return impl_ != nullptr && impl_->has_finite_state_certificate();
+}
+
+void CudaBackend::ClearFiniteStateCertificateForCalibration() {
+  if (impl_ == nullptr) {
+    throw std::logic_error(
+        "moved-from CUDA backend has no finiteness certificate");
+  }
+  impl_->ClearFiniteStateCertificateForCalibration();
 }
 
 std::string_view CudaBackend::name() const noexcept {

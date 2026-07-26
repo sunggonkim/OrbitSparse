@@ -1,0 +1,144 @@
+{
+  "schema_version": 2,
+  "experiment": "jetson-fidelity-frontier",
+  "platform_profile": "configs/platforms/jetson-thor.json",
+  "campaign_seed": 2026072609,
+  "precision": "fp64",
+  "numerical_contract": "accumulated-v1",
+  "block_bits": 8,
+  "wire_layout": "identity",
+  "gate_schedule": "identity",
+  "approximation_policy": "retained-mass",
+  "minimum_retained_mass": 0.0,
+  "approximation_interval": 8,
+  "budgeted_projection_mode": "mass_epoch_scoped",
+  "minimum_avoided_block_gate_uses": 256,
+  "repetition_scope": "per_seed_thermal_block",
+  "workload_suite": "c9_q22_heavy_tail",
+  "instance_seeds": [41, 73, 107, 149, 193],
+  "thermal_blocks": [0, 1, 2, 3, 4],
+  "warmup_iterations": 10,
+  "measured_repetitions": 100,
+  "smoke": {
+    "instance_seeds": [41],
+    "thermal_blocks": [0],
+    "warmup_iterations": 1,
+    "measured_repetitions": 1,
+    "workload_overrides": {
+      "heavy_tail_monomial": {
+        "qubits": 8,
+        "depth": 16,
+        "active_qubits": 8,
+        "epochs": 0
+      }
+    }
+  },
+  "thermal": {
+    "tegrastats_interval_ms": 200,
+    "pre_block_settle_samples": 3,
+    "post_block_settle_samples": 3
+  },
+  "correctness_replay": {
+    "verification_backend": "dense_cuquantum",
+    "verify_each_gate": false,
+    "final_state_evidence": true,
+    "frequency": "once_per_workload_seed_variant_after_all_timed_tasks"
+  },
+  "bootstrap": {
+    "confidence_level": 0.95,
+    "resamples": 10000,
+    "unit": "crossed_instance_seed_and_thermal_block"
+  },
+  "workloads": [
+    {
+      "id": "heavy_tail_monomial",
+      "builtin": "heavy-tail-monomial",
+      "workload_origin": "synthetic",
+      "sparsity_regime": "heavy_tail_diagnostic",
+      "seed_policy": "instance",
+      "qubits": 22,
+      "depth": 192,
+      "active_qubits": 14,
+      "epochs": 0
+    }
+  ],
+  "variants": [
+    {
+      "id": "vendor_dense",
+      "backend": "dense_cuquantum",
+      "accuracy_contract": "exact",
+      "target_squared_fidelity": 1.0
+    },
+    {
+      "id": "exact_sparse",
+      "backend": "block_sparse_cuda",
+      "accuracy_contract": "exact",
+      "target_squared_fidelity": 1.0,
+      "certified_support": true,
+      "deferred_monomial_epoch": true,
+      "affine_phase_compiler": true,
+      "block_phase_frame": true,
+      "active_id_orbit_planner": true,
+      "sorted_inverse_publication_fast_path": true,
+      "internal_all_active_direct_commit": true,
+      "external_all_active_direct_commit": true,
+      "external_diagonal_support_fast_path": false
+    },
+    {
+      "id": "f9999_sparse",
+      "backend": "block_sparse_budgeted_cuda",
+      "accuracy_contract": "f9999",
+      "target_squared_fidelity": 0.9999,
+      "budgeted_signed_monomial_fast_path": true,
+      "budgeted_support_only_fast_path": true
+    },
+    {
+      "id": "f99_sparse",
+      "backend": "block_sparse_budgeted_cuda",
+      "accuracy_contract": "f99",
+      "target_squared_fidelity": 0.99,
+      "budgeted_signed_monomial_fast_path": true,
+      "budgeted_support_only_fast_path": true
+    },
+    {
+      "id": "f95_sparse",
+      "backend": "block_sparse_budgeted_cuda",
+      "accuracy_contract": "f95",
+      "target_squared_fidelity": 0.95,
+      "budgeted_signed_monomial_fast_path": true,
+      "budgeted_support_only_fast_path": true
+    },
+    {
+      "id": "f90_sparse",
+      "backend": "block_sparse_budgeted_cuda",
+      "accuracy_contract": "f90",
+      "target_squared_fidelity": 0.9,
+      "budgeted_signed_monomial_fast_path": true,
+      "budgeted_support_only_fast_path": true
+    }
+  ],
+  "hardened_evidence": {
+    "contract": "jetson-c9-hardened-evidence-v1",
+    "collector_executable": "/usr/bin/tegrastats",
+    "telemetry_interval_ms": 200,
+    "sysfs_root": "/sys",
+    "covered_roles": ["timed", "correctness_replay"],
+    "require_pass_preflight_before_launch": true,
+    "require_hardware_qualification_pass": true,
+    "paper_promotion_requires_clean_source": true,
+    "preserve_failed_cells": true,
+    "resume_rejects_all_identity_drift": true
+  },
+  "evidence_policy": {
+    "same_circuit_digest_seed_and_block_geometry_across_variants": true,
+    "timed_runs_disable_state_export_and_correctness": true,
+    "correctness_replay_is_timer_external": true,
+    "require_structural_false_zero_events": 0,
+    "preserve_all_negative_and_dominated_results": true,
+    "pareto_objectives": [
+      "maximize_vendor_dense_paired_speedup",
+      "maximize_peak_and_persistent_memory_reduction",
+      "maximize_achieved_squared_fidelity"
+    ]
+  }
+}

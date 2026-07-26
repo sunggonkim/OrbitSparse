@@ -32,7 +32,7 @@ except ImportError:  # Direct execution adds this script's directory to sys.path
 
 
 INPUT_SCHEMA_VERSION = 1
-CALIBRATION_SCHEMA_VERSION = 2
+CALIBRATION_SCHEMA_VERSION = 3
 CALIBRATION_RECORD_TYPES = frozenset({"measurement", "cuda_gate_raw"})
 SKIPPED_CALIBRATION_RECORD_TYPES = frozenset({"cuda_gate_finalize"})
 REQUIRED_CONTEXT_FIELDS = (
@@ -58,18 +58,20 @@ OPTIONAL_CONTEXT_FIELDS = (
     "target_stride",
     "control_locality",
     "pre_state_policy",
-    "pre_state_digest",
     "warmup_iterations",
     "measured_iterations",
     "gate_trace_reserve",
     "certified_support_fast_path",
     "internal_all_active_direct_commit",
     "external_all_active_direct_commit",
+    "external_diagonal_support_fast_path",
+    "finiteness_precondition",
     "trace_orbit_activity",
     "deferred_monomial_epoch",
     "affine_phase_compiler",
     "block_phase_frame",
     "active_id_orbit_planner",
+    "sorted_inverse_publication_fast_path",
     "zero_estimator_shadow",
     "max_deferred_monomial_actions",
 )
@@ -108,7 +110,10 @@ DOMAIN_FIELDS = (
     *OPTIONAL_CONTEXT_FIELDS,
     *PROVENANCE_FIELDS,
 )
-PAIRING_ONLY_FIELDS = ("case_id", "seed")
+# These fields must match between sparse and dense rows in one density cell,
+# but may legitimately differ across density points.  In particular, a
+# block-density sweep constructs a different fixed input state at every ratio.
+PAIRING_ONLY_FIELDS = ("case_id", "seed", "pre_state_digest")
 FILTERABLE_FIELDS = frozenset(
     {
         *DOMAIN_FIELDS,
@@ -122,6 +127,7 @@ FILTERABLE_FIELDS = frozenset(
     }
 )
 KNOWN_BACKEND_PAIRS = (
+    ("block_sparse_cuda", "dense_cuquantum"),
     ("block_sparse_cuda", "dense_cuda"),
     ("block_sparse", "cpu_reference"),
 )
@@ -508,11 +514,13 @@ def _validate_measurement(
         "certified_support_fast_path",
         "internal_all_active_direct_commit",
         "external_all_active_direct_commit",
+        "external_diagonal_support_fast_path",
         "trace_orbit_activity",
         "deferred_monomial_epoch",
         "affine_phase_compiler",
         "block_phase_frame",
         "active_id_orbit_planner",
+        "sorted_inverse_publication_fast_path",
         "zero_estimator_shadow",
         "orbit_activity_traced",
         "payload_stationary",
@@ -525,6 +533,42 @@ def _validate_measurement(
         value = record.get(field)
         if value is not None and type(value) is not bool:
             raise ValueError(f"{location}: {field} must be a boolean")
+    finiteness_precondition = record.get("finiteness_precondition")
+    if finiteness_precondition is not None and (
+        finiteness_precondition
+        not in {
+            "none",
+            "known_finite_certificate",
+            "runtime_scan_included",
+        }
+    ):
+        raise ValueError(
+            f"{location}: finiteness_precondition must be none, "
+            "known_finite_certificate, or runtime_scan_included"
+        )
+    if (
+        record_type == "cuda_gate_raw"
+        and finiteness_precondition == "runtime_scan_included"
+    ):
+        expected_pre_state_policy = (
+            "fresh_backend_import_then_clear_finiteness_certificate"
+        )
+        if record.get("pre_state_policy") != expected_pre_state_policy:
+            raise ValueError(
+                f"{location}: runtime_scan_included requires "
+                f"pre_state_policy={expected_pre_state_policy}"
+            )
+        scan_observed = record.get("finiteness_certificate_scanned")
+        if backend == "block_sparse_cuda" and scan_observed is not True:
+            raise ValueError(
+                f"{location}: runtime_scan_included sparse timing must "
+                "observe finiteness_certificate_scanned=true"
+            )
+        if backend != "block_sparse_cuda" and scan_observed is not False:
+            raise ValueError(
+                f"{location}: runtime_scan_included dense timing must "
+                "observe finiteness_certificate_scanned=false"
+            )
 
     required_provenance = set(COMMON_PROVENANCE_FIELDS)
     if record_type == "cuda_gate_raw":
@@ -634,6 +678,23 @@ def build_calibration(
 
     if selected_record_count == 0:
         raise ValueError("no records matched the requested backend pair")
+    if sparse_backend == "block_sparse_cuda":
+        diagonal_policy_values = domain_values[
+            "external_diagonal_support_fast_path"
+        ]
+        if None in diagonal_policy_values:
+            raise ValueError(
+                "CUDA calibration records must explicitly bind "
+                "external_diagonal_support_fast_path; regenerate legacy "
+                "measurements with the current benchmark"
+            )
+        finiteness_values = domain_values["finiteness_precondition"]
+        if None in finiteness_values:
+            raise ValueError(
+                "CUDA calibration records must explicitly bind "
+                "finiteness_precondition; regenerate legacy measurements "
+                "with the current benchmark"
+            )
     mixed_domain = {
         field: values
         for field, values in domain_values.items()

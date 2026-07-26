@@ -1,0 +1,1449 @@
+#!/usr/bin/env python3
+"""Pure-fixture tests for the Jetson fidelity-frontier campaign."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
+
+import run_fidelity_frontier as runner  # noqa: E402
+import summarize_fidelity_frontier as summary  # noqa: E402
+import generate_fidelity_frontier_tex as tex_generator  # noqa: E402
+
+
+DIGEST_A = "sha256:" + ("a" * 64)
+DIGEST_B = "sha256:" + ("b" * 64)
+DIGEST_C = "sha256:" + ("c" * 64)
+DIGEST_D = "sha256:" + ("d" * 64)
+DIGEST_E = "fnv1a64x4-v1:" + ("e" * 64)
+
+
+def trace_budget(target: float) -> float:
+    return math.sqrt(max(0.0, 1.0 - target))
+
+
+def fake_execution(
+    config: dict[str, Any],
+    workload: dict[str, Any],
+    variant: dict[str, Any],
+    task: dict[str, Any],
+    *,
+    role: str,
+    elapsed_ns: float = 100.0,
+    peak_bytes: int = 1024,
+    persistent_bytes: int = 768,
+    false_zeros: int = 0,
+    achieved: float | None = None,
+    circuit_digest: str = DIGEST_A,
+) -> dict[str, Any]:
+    sparse = variant["backend"] in runner.SPARSE_BACKENDS
+    budgeted = (
+        variant["backend"] == runner.BUDGETED_SPARSE_BACKEND
+    )
+    verified = role == runner.CORRECTNESS_ROLE
+    target = float(variant["target_squared_fidelity"])
+    approximate = variant["accuracy_contract"] != "exact"
+    debit = 0.005 if approximate else 0.0
+    receipts = (
+        [
+            {
+                "receipt_id": 1,
+                "contract_id": variant["accuracy_contract"],
+                "policy_digest": DIGEST_E,
+                "policy_digest_algorithm": "fnv1a64x4-v1",
+                "cumulative_debit_before": 0.0,
+                "cumulative_debit_after": debit,
+            }
+        ]
+        if approximate
+        else []
+    )
+    logical_blocks = 1 << (
+        int(workload["qubits"]) - int(config["block_bits"])
+    )
+    active_blocks = logical_blocks if not sparse else max(1, logical_blocks // 4)
+    authority = (
+        "exact_candidate_payload_witness" if sparse else "not_applicable"
+    )
+    record: dict[str, Any] = {
+        "status": "PASS",
+        "backend": variant["backend"],
+        "precision": config["precision"],
+        "qubits": workload["qubits"],
+        "block_bits": config["block_bits"],
+        "seed": task["effective_seed"],
+        "wire_layout": config["wire_layout"],
+        "gate_schedule": config["gate_schedule"],
+        "numerical_contract": config["numerical_contract"],
+        "circuit_semantic_digest": circuit_digest,
+        "accuracy_contract_id": variant["accuracy_contract"],
+        "accuracy_contract_target_squared_fidelity": target,
+        "accuracy_contract_trace_distance_budget": trace_budget(target),
+        "gates_applied": 1,
+        "finalization_actions": 0,
+        "structural_zero_authority": authority,
+        "structural_zero_decisions": 1 if sparse else 0,
+        "structural_false_zero_events": false_zeros,
+        "sparse_inverse_radix_sort_builds": 0,
+        "sparse_inverse_sorted_validation_builds": 0,
+        "external_all_active_direct_commits": 0,
+        "external_diagonal_support_fast_path": variant.get(
+            "external_diagonal_support_fast_path", True
+        ),
+        "external_diagonal_support_fast_path_commits": 0,
+        "execution_policy_digest": (
+            DIGEST_A if role == runner.TIMED_ROLE else DIGEST_B
+        ),
+        "execution_policy_digest_algorithm": "sha256",
+        "execution_policy_digest_scope":
+            runner.EXECUTION_POLICY_DIGEST_SCOPE,
+        "structural_false_zero_measurement": (
+            "backend_internal_prepublication_exact_candidate_payload_witness"
+            if sparse
+            else "not_applicable_no_structural_zero_deletion"
+        ),
+        "gate_traces": [
+            {
+                "gate_index": 0,
+                "active_blocks": active_blocks,
+                "allocated_bytes": persistent_bytes,
+                "structural_zero_decisions": 1 if sparse else 0,
+                "structural_false_zero_events": false_zeros,
+                "sparse_inverse_radix_sort_builds": 0,
+                "sparse_inverse_sorted_validation_builds": 0,
+                "external_all_active_direct_commits": 0,
+                "external_diagonal_support_fast_path_commits": 0,
+            }
+        ],
+        "elapsed_ns": elapsed_ns,
+        "transformation_preprocessing_elapsed_ns": 10.0,
+        "elapsed_ns_including_transformation_preprocessing": elapsed_ns + 10.0,
+        "backend_timed_region_ns": elapsed_ns - 5.0,
+        "peak_allocated_bytes": peak_bytes,
+        "verification_requested": verified,
+        "final_state_evidence_requested": verified,
+        "approximation_policy_name": (
+            "retained-mass" if budgeted else None
+        ),
+        "approximation_policy_config": (
+            {
+                "minimum_retained_mass": config[
+                    "minimum_retained_mass"
+                ],
+                "approximation_interval": config[
+                    "approximation_interval"
+                ],
+                "block_bits": config["block_bits"],
+                "precision": config["precision"],
+                "wire_layout": config["wire_layout"],
+                "numerical_contract": config["numerical_contract"],
+                "budgeted_signed_monomial_fast_path": variant[
+                    "budgeted_signed_monomial_fast_path"
+                ],
+                "budgeted_support_only_fast_path": variant[
+                    "budgeted_support_only_fast_path"
+                ],
+            }
+            if budgeted
+            else None
+        ),
+        "approximation_policy_digest": DIGEST_E if budgeted else None,
+        "approximation_policy_digest_algorithm": (
+            "fnv1a64x4-v1" if budgeted else None
+        ),
+        "approximation_experiment_policy_digest": (
+            DIGEST_A if budgeted else None
+        ),
+        "approximation_experiment_policy_digest_algorithm": (
+            "sha256" if budgeted else None
+        ),
+        "approximation_policy_digest_scope": (
+            "cuda_backend_contract_interval_retained_mass_precision_"
+            "geometry_signed_monomial_fast_path_support_only_fast_path"
+            if budgeted
+            else None
+        ),
+        "approximation_cumulative_debit": debit if budgeted else None,
+        "approximation_receipt_count": (
+            len(receipts) if budgeted else None
+        ),
+        "approximation_receipts": receipts if budgeted else None,
+        "cuda_budgeted_pruning_counters": (
+            {
+                "total_pruning_elapsed_ns": 7.0,
+                "approximately_deleted_blocks": 2 if approximate else 0,
+                "exact_zero_blocks_deleted": 3,
+                "structural_zero_witnessed_decisions": 1,
+                "structural_false_zero_vetoes": false_zeros,
+                "structural_zero_witness_payload_bytes_read": 4096,
+                "support_only_scans": 1,
+                "mass_measurements": 1,
+            }
+            if budgeted
+            else None
+        ),
+    }
+    for key, record_key, _enabled, _disabled in (
+        runner.EXACT_EXECUTION_FLAGS
+    ):
+        if key in variant:
+            record[record_key] = variant[key]
+    if not verified:
+        record.update(
+            {
+                "achieved_final_fidelity_squared": None,
+                "relative_l2": None,
+                "norm_drift": None,
+                "final_state_digest": None,
+            }
+        )
+        return record
+    if achieved is None:
+        achieved = 1.0 if target == 1.0 else min(1.0, target + 0.001)
+    record.update(
+        {
+            "accuracy_validated": True,
+            "verified_final_state": True,
+            "verification_backend": "dense_cuda",
+            "final_state_finite": True,
+            "fidelity_definition": "normalized_squared_state_overlap",
+            "achieved_final_fidelity_squared": achieved,
+            "relative_l2": 0.0 if target == 1.0 else math.sqrt(1.0 - achieved),
+            "norm_drift": 1.0e-14,
+            "norm_drift_tolerance": 1.0e-12,
+            "final_state_digest": DIGEST_B,
+            "final_state_semantic_digest": DIGEST_C,
+            "exact_support_digest": DIGEST_D,
+        }
+    )
+    return record
+
+
+class FidelityFrontierTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.config_path = (
+            REPOSITORY_ROOT
+            / "configs"
+            / "experiments"
+            / "jetson-fidelity-frontier.json"
+        )
+        cls.config = runner.load_config(cls.config_path)
+        cls.workloads = {
+            value["id"]: value for value in cls.config["workloads"]
+        }
+        cls.variants = {
+            value["id"]: value for value in cls.config["variants"]
+        }
+
+    def test_config_locks_production_axes_and_accuracy_tiers(self) -> None:
+        axes = runner.effective_axes(self.config, production=True)
+        self.assertGreaterEqual(len(axes["instance_seeds"]), 5)
+        self.assertGreaterEqual(len(axes["thermal_blocks"]), 5)
+        self.assertEqual(axes["warmup_iterations"], 10)
+        self.assertEqual(axes["measured_repetitions"], 100)
+        self.assertEqual(
+            set(self.variants),
+            {
+                "vendor_dense",
+                "exact_sparse",
+                "f9999_sparse",
+                "f99_sparse",
+                "f95_sparse",
+                "f90_sparse",
+            },
+        )
+        self.assertIn("heavy_tail_monomial", self.workloads)
+        self.assertIs(
+            self.variants["exact_sparse"][
+                "external_diagonal_support_fast_path"
+            ],
+            False,
+        )
+        for identifier in (
+            "f9999_sparse",
+            "f99_sparse",
+            "f95_sparse",
+            "f90_sparse",
+        ):
+            self.assertIs(
+                self.variants[identifier][
+                    "budgeted_signed_monomial_fast_path"
+                ],
+                True,
+            )
+            self.assertIs(
+                self.variants[identifier][
+                    "budgeted_support_only_fast_path"
+                ],
+                True,
+            )
+
+    def test_schedule_is_pair_complete_and_pair_contiguous(self) -> None:
+        schedule = runner.build_schedule(self.config)
+        measured = [item for item in schedule if item["phase"] == "measured"]
+        pairs: dict[str, list[dict[str, Any]]] = {}
+        for item in measured:
+            pairs.setdefault(item["pair_id"], []).append(item)
+        self.assertEqual(len(pairs), 12)
+        for items in pairs.values():
+            self.assertEqual(
+                {item["variant"] for item in items},
+                set(runner.VARIANT_CONTRACT),
+            )
+            self.assertEqual(len({item["effective_seed"] for item in items}), 1)
+            self.assertEqual(len({item["block_bits"] for item in items}), 1)
+            positions = sorted(
+                item["global_randomized_order"] for item in items
+            )
+            self.assertEqual(positions, list(range(positions[0], positions[0] + 6)))
+
+    def test_command_separates_timer_and_correctness(self) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "f99_sparse"
+        )
+        timed = runner.command_for(
+            Path("/fake/sparseq-run"),
+            Path("/fake/platform.json"),
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants[task["variant"]],
+            task,
+            role=runner.TIMED_ROLE,
+            output=Path("/tmp/timed.jsonl"),
+        )
+        replay = runner.command_for(
+            Path("/fake/sparseq-run"),
+            Path("/fake/platform.json"),
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants[task["variant"]],
+            task,
+            role=runner.CORRECTNESS_ROLE,
+            output=Path("/tmp/replay.jsonl"),
+        )
+        self.assertIn("--no-verify-final-state", timed)
+        self.assertIn("--no-final-state-evidence", timed)
+        self.assertIn("--verify-final-state", replay)
+        self.assertIn("--final-state-evidence", replay)
+        self.assertEqual(
+            timed[timed.index("--accuracy-contract") + 1], "f99"
+        )
+        self.assertIn(
+            "--budgeted-signed-monomial-fast-path", timed
+        )
+        self.assertIn(
+            "--budgeted-signed-monomial-fast-path", replay
+        )
+        self.assertIn(
+            "--budgeted-support-only-fast-path", timed
+        )
+        self.assertIn(
+            "--budgeted-support-only-fast-path", replay
+        )
+        dense_task = {**task, "variant": "vendor_dense"}
+        dense = runner.command_for(
+            Path("/fake/sparseq-run"),
+            Path("/fake/platform.json"),
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants["vendor_dense"],
+            dense_task,
+            role=runner.TIMED_ROLE,
+            output=Path("/tmp/dense.jsonl"),
+        )
+        self.assertNotIn("--approximation-policy", dense)
+        self.assertNotIn(
+            "--budgeted-signed-monomial-fast-path", dense
+        )
+        self.assertNotIn(
+            "--budgeted-support-only-fast-path", dense
+        )
+        exact_task = {**task, "variant": "exact_sparse"}
+        exact = runner.command_for(
+            Path("/fake/sparseq-run"),
+            Path("/fake/platform.json"),
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants["exact_sparse"],
+            exact_task,
+            role=runner.TIMED_ROLE,
+            output=Path("/tmp/exact.jsonl"),
+        )
+        self.assertIn("--no-external-diagonal-support-fast-path", exact)
+
+    def test_replay_validates_target_and_all_required_metrics(self) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f95_sparse"
+        )
+        record = fake_execution(
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants[task["variant"]],
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        metrics = runner.validate_execution_record(
+            record,
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants[task["variant"]],
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        for key in (
+            "achieved_squared_fidelity",
+            "relative_l2",
+            "norm_drift",
+            "cumulative_debit",
+            "receipt_count",
+            "post_prune_block_density",
+            "peak_allocated_bytes",
+            "persistent_allocated_bytes",
+            "elapsed_ns",
+            "backend_timed_region_ns",
+            "pruning_elapsed_ns",
+        ):
+            self.assertIn(key, metrics)
+
+    def test_timed_replay_join_binds_signed_monomial_policy(self) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        timed = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        replay = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        runner.validate_timed_correctness_join(
+            timed, replay, context="sealed join"
+        )
+        replay["approximation_policy_config"] = dict(
+            replay["approximation_policy_config"]
+        )
+        replay["approximation_policy_config"][
+            "budgeted_signed_monomial_fast_path"
+        ] = False
+        with self.assertRaisesRegex(
+            ValueError, "approximation_policy_config"
+        ):
+            runner.validate_timed_correctness_join(
+                timed, replay, context="tampered join"
+            )
+
+    def test_below_contract_accuracy_and_false_zero_are_rejected(self) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        below = fake_execution(
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants[task["variant"]],
+            task,
+            role=runner.CORRECTNESS_ROLE,
+            achieved=0.98,
+        )
+        with self.assertRaisesRegex(ValueError, "violates contract"):
+            runner.validate_execution_record(
+                below,
+                self.config,
+                self.workloads[task["workload"]],
+                self.variants[task["variant"]],
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+        false_zero = fake_execution(
+            self.config,
+            self.workloads[task["workload"]],
+            self.variants[task["variant"]],
+            task,
+            role=runner.TIMED_ROLE,
+            false_zeros=1,
+        )
+        with self.assertRaisesRegex(ValueError, "false zero"):
+            runner.validate_execution_record(
+                false_zero,
+                self.config,
+                self.workloads[task["workload"]],
+                self.variants[task["variant"]],
+                task,
+                role=runner.TIMED_ROLE,
+            )
+
+    def test_budgeted_record_requires_independent_witness_evidence(self) -> None:
+        task = next(
+            item
+            for item in runner.build_correctness_schedule(self.config)
+            if item["variant"] == "f99_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants[task["variant"]]
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        record["structural_false_zero_measurement"] = (
+            "not_applicable_no_structural_zero_deletion"
+        )
+        with self.assertRaisesRegex(ValueError, "witness is not authoritative"):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.CORRECTNESS_ROLE,
+        )
+        record["cuda_budgeted_pruning_counters"][
+            "structural_zero_witnessed_decisions"
+        ] = 0
+        with self.assertRaisesRegex(ValueError, "witness counters differ"):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+
+    def test_execution_policy_digest_and_diagonal_counter_are_sealed(
+        self,
+    ) -> None:
+        task = next(
+            item
+            for item in runner.build_schedule(self.config)
+            if item["phase"] == "measured"
+            and item["variant"] == "exact_sparse"
+        )
+        workload = self.workloads[task["workload"]]
+        variant = self.variants["exact_sparse"]
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        record["execution_policy_digest"] = "sha256:legacy"
+        with self.assertRaisesRegex(
+            ValueError, "complete CLI execution policy seal"
+        ):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+
+        record = fake_execution(
+            self.config,
+            workload,
+            variant,
+            task,
+            role=runner.TIMED_ROLE,
+        )
+        record["external_diagonal_support_fast_path_commits"] = 1
+        with self.assertRaisesRegex(
+            ValueError, "trace/root exact-publication totals differ"
+        ):
+            runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+
+    def test_checkpoint_is_schedule_bound_and_atomic(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "checkpoint.json"
+            records = [{
+                "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                "campaign_policy_history": runner.CAMPAIGN_POLICY_HISTORY,
+                "campaign_policy_digest": DIGEST_A,
+                "task_id": "one",
+            }]
+            runner.save_checkpoint(
+                path,
+                records,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            loaded = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one"},
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            self.assertEqual(loaded, records)
+            self.assertFalse(path.with_suffix(".json.tmp").exists())
+            with self.assertRaisesRegex(ValueError, "seal differs"):
+                runner.load_checkpoint(
+                    path,
+                    schedule_sha256="tampered",
+                    role=runner.TIMED_ROLE,
+                    id_field="task_id",
+                    valid_ids={"one"},
+                    campaign_policy_digest_value=DIGEST_A,
+                )
+            runner.atomic_write_json(
+                path,
+                {
+                    "schema_version": 1,
+                    "role": runner.TIMED_ROLE,
+                    "schedule_sha256": "abc",
+                    "records": records,
+                },
+            )
+            with self.assertRaisesRegex(ValueError, "seal differs"):
+                runner.load_checkpoint(
+                    path,
+                    schedule_sha256="abc",
+                    role=runner.TIMED_ROLE,
+                    id_field="task_id",
+                    valid_ids={"one"},
+                    campaign_policy_digest_value=DIGEST_A,
+                )
+
+    def test_crossed_bootstrap_and_pareto_are_deterministic(self) -> None:
+        observations = [
+            {"instance_seed": seed, "thermal_block": block, "value": value}
+            for seed, values in ((1, (2.0, 3.0)), (2, (4.0, 5.0)))
+            for block, value in enumerate(values)
+        ]
+        first = summary.crossed_geomean_bootstrap(
+            observations, resamples=100, confidence=0.95, seed=7
+        )
+        second = summary.crossed_geomean_bootstrap(
+            observations, resamples=100, confidence=0.95, seed=7
+        )
+        self.assertEqual(first, second)
+        points = [
+            {
+                "variant": "dominant",
+                "vendor_speedup_geomean": 2.0,
+                "peak_memory_reduction_geomean": 2.0,
+                "persistent_memory_reduction_geomean": 2.0,
+                "minimum_achieved_squared_fidelity": 0.99,
+            },
+            {
+                "variant": "dominated",
+                "vendor_speedup_geomean": 1.5,
+                "peak_memory_reduction_geomean": 1.5,
+                "persistent_memory_reduction_geomean": 1.5,
+                "minimum_achieved_squared_fidelity": 0.95,
+            },
+        ]
+        annotated = summary.pareto_frontier(points)
+        dominated = next(
+            point for point in annotated if point["variant"] == "dominated"
+        )
+        self.assertFalse(dominated["pareto_optimal"])
+        self.assertEqual(dominated["dominated_by"], ["dominant"])
+
+    def _write_complete_smoke_fixture(self, root: Path) -> None:
+        campaign_digest = runner.campaign_policy_digest(
+            self.config, production=False
+        )
+        schedule = [
+            task
+            for task in runner.build_schedule(self.config)
+            if task["phase"] == "measured"
+        ]
+        correctness_schedule = runner.build_correctness_schedule(self.config)
+        timed: list[dict[str, Any]] = []
+        for task in schedule:
+            workload = self.workloads[task["workload"]]
+            variant = self.variants[task["variant"]]
+            elapsed = {
+                "vendor_dense": 100.0,
+                "exact_sparse": (
+                    150.0 if task["workload"] == "random" else 50.0
+                ),
+                "f9999_sparse": 45.0,
+                "f99_sparse": 40.0,
+                "f95_sparse": 35.0,
+                "f90_sparse": 30.0,
+            }[task["variant"]]
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+                elapsed_ns=elapsed,
+                peak_bytes=1024 if task["variant"] == "vendor_dense" else 512,
+                persistent_bytes=(
+                    768 if task["variant"] == "vendor_dense" else 256
+                ),
+                circuit_digest=(
+                    "sha256:"
+                    + runner.short_digest(
+                        {
+                            "workload": task["workload"],
+                            "seed": task["instance_seed"],
+                        }
+                    ).ljust(64, "0")
+                ),
+            )
+            metrics = runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.TIMED_ROLE,
+            )
+            timed.append(
+                {
+                    "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                    "campaign_policy_history":
+                        runner.CAMPAIGN_POLICY_HISTORY,
+                    "campaign_policy_digest": campaign_digest,
+                    **task,
+                    "role": runner.TIMED_ROLE,
+                    "record": record,
+                    "metrics": metrics,
+                    "invocation": {},
+                }
+            )
+        correctness: list[dict[str, Any]] = []
+        for task in correctness_schedule:
+            workload = self.workloads[task["workload"]]
+            variant = self.variants[task["variant"]]
+            record = fake_execution(
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+                elapsed_ns=120.0,
+                peak_bytes=1024 if task["variant"] == "vendor_dense" else 512,
+                persistent_bytes=(
+                    768 if task["variant"] == "vendor_dense" else 256
+                ),
+                circuit_digest=(
+                    "sha256:"
+                    + runner.short_digest(
+                        {
+                            "workload": task["workload"],
+                            "seed": task["instance_seed"],
+                        }
+                    ).ljust(64, "0")
+                ),
+            )
+            metrics = runner.validate_execution_record(
+                record,
+                self.config,
+                workload,
+                variant,
+                task,
+                role=runner.CORRECTNESS_ROLE,
+            )
+            correctness.append(
+                {
+                    "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                    "campaign_policy_history":
+                        runner.CAMPAIGN_POLICY_HISTORY,
+                    "campaign_policy_digest": campaign_digest,
+                    **task,
+                    "role": runner.CORRECTNESS_ROLE,
+                    "record": record,
+                    "metrics": metrics,
+                    "invocation": {},
+                }
+            )
+        runner.atomic_write_json(
+            root / "records.json",
+            {
+                "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                "campaign_policy_history": runner.CAMPAIGN_POLICY_HISTORY,
+                "campaign_policy_digest": campaign_digest,
+                "timed": timed,
+                "correctness_replay": correctness,
+            },
+        )
+        axes = runner.effective_axes(self.config, production=False)
+        runner.atomic_write_json(
+            root / "effective-config.json",
+            {
+                "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                "experiment": self.config["experiment"],
+                "source_config_sha256": runner.sha256(self.config_path),
+                "campaign_policy_history": runner.CAMPAIGN_POLICY_HISTORY,
+                "campaign_policy_digest": campaign_digest,
+                "production": False,
+                **axes,
+                "timed_schedule_records": 108,
+                "correctness_schedule_records": 36,
+            },
+        )
+        (root / "thermal").mkdir(parents=True)
+        runner.atomic_write_json(
+            root / "thermal" / "qualification.json",
+            {
+                "schema_version": 1,
+                "final": True,
+                "qualification": "exploratory_only",
+                "reasons": ["fixture"],
+            },
+        )
+        runner.atomic_write_json(
+            root / "manifest.json",
+            {
+                "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                "experiment": self.config["experiment"],
+                "status": "complete",
+                "production": False,
+                "qualification": "exploratory_only",
+                "qualification_sha256": runner.sha256(
+                    root / "thermal" / "qualification.json"
+                ),
+                "source_config_sha256": runner.sha256(self.config_path),
+                "effective_config_sha256": runner.sha256(
+                    root / "effective-config.json"
+                ),
+                "campaign_policy_history":
+                    runner.CAMPAIGN_POLICY_HISTORY,
+                "campaign_policy_digest": campaign_digest,
+                "execution_policy_digest_inventory":
+                    runner.execution_policy_inventory(
+                        [*timed, *correctness]
+                    ),
+                "execution_policy_digest_inventory_sha256":
+                    hashlib.sha256(
+                        runner.canonical_bytes(
+                            runner.execution_policy_inventory(
+                                [*timed, *correctness]
+                            )
+                        )
+                    ).hexdigest(),
+                "campaign_execution_policy_binding_digest":
+                    runner.execution_policy_binding_digest(
+                        campaign_digest,
+                        runner.execution_policy_inventory(
+                            [*timed, *correctness]
+                        ),
+                    ),
+                "instance_seeds": [41],
+                "thermal_blocks": [0],
+                "warmup_iterations": 1,
+                "measured_repetitions": 2,
+                "expected_timed_records": 72,
+                "timed_records": 72,
+                "expected_correctness_records": 36,
+                "correctness_records": 36,
+                "failure_records": 0,
+                "timer_accuracy_separation": (
+                    "timed_no_export_then_one_timer_external_full_state_replay"
+                ),
+            },
+        )
+        runner.write_raw_hash_manifest(root)
+
+    def test_complete_fixture_preserves_negative_results_and_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_complete_smoke_fixture(root)
+            result = summary.summarize(root, self.config_path)
+            self.assertEqual(result["status"], "PASS")
+            self.assertEqual(result["claim_qualification"], "exploratory_only")
+            self.assertEqual(len(result["groups"]), 36)
+            tex_generator.validate_evidence(result, root)
+            rendered = tex_generator.render(result)
+            self.assertIn(
+                r"\newcommand{\FidelitySmokeTimedRecords}{72}",
+                rendered,
+            )
+            self.assertIn(
+                r"\newcommand{\FidelitySmokeRandomExactSpeedup}",
+                rendered,
+            )
+            self.assertIn(
+                r"\newcommand{\FidelitySmokeApproxSpeedupMin}",
+                rendered,
+            )
+            self.assertIn(
+                r"\newcommand{\FidelitySmokeAffineFourNinesSpeedup}",
+                rendered,
+            )
+            self.assertIn(
+                r"\newcommand{\FidelitySmokeWitnessDecisions}",
+                rendered,
+            )
+            tier_table = tex_generator.render_summary_table(result)
+            self.assertIn(
+                r"Workload & \multicolumn{3}{c}{Exact sparse}",
+                tier_table,
+            )
+            self.assertIn(
+                r"F99.99--F90 speedups",
+                tier_table,
+            )
+            self.assertIn(
+                r"\label{tab:fidelity-smoke}",
+                tier_table,
+            )
+            self.assertIn("Affine F99.99/F99/F95/F90", tier_table)
+            full_matrix = tex_generator.render_tier_matrix_artifact(result)
+            self.assertIn(
+                r"Tier & Heavy-tail & Affine rev.",
+                full_matrix,
+            )
+            self.assertIn("Tier & QFT & Random", full_matrix)
+            self.assertNotIn(r"\label{tab:fidelity-smoke}", full_matrix)
+            slowdowns = result["negative_results_preserved"]["slowdowns"]
+            self.assertTrue(
+                any(
+                    point["workload"] == "random"
+                    and point["variant"] == "exact_sparse"
+                    for point in slowdowns
+                )
+            )
+            (root / "records.json").write_text("{}\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "raw hash mismatch"):
+                summary.verify_raw_hash_manifest(root)
+
+    def test_tex_evidence_rejects_raw_mutation_and_unlisted_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_complete_smoke_fixture(root)
+            result = summary.summarize(root, self.config_path)
+            tex_generator.validate_evidence(result, root)
+
+            records_path = root / "records.json"
+            original = records_path.read_bytes()
+            records_path.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "raw hash mismatch"):
+                tex_generator.validate_evidence(result, root)
+            records_path.write_bytes(original)
+
+            unlisted = root / "unlisted.json"
+            unlisted.write_text("{}\n", encoding="utf-8")
+            with self.assertRaisesRegex(
+                ValueError, "raw hash manifest file set differs"
+            ):
+                tex_generator.validate_evidence(result, root)
+            unlisted.unlink()
+
+            # The manifest explicitly permits temporary writer files.
+            (root / "allowed.tmp").write_text("in progress\n", encoding="utf-8")
+            tex_generator.validate_evidence(result, root)
+
+    def test_tex_evidence_rejects_summary_and_manifest_rebinding(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_complete_smoke_fixture(root)
+            result = summary.summarize(root, self.config_path)
+
+            rebound = {
+                **result,
+                "raw_hash_aggregate_sha256": "0" * 64,
+            }
+            with self.assertRaisesRegex(
+                ValueError, "not bound to this raw hash aggregate"
+            ):
+                tex_generator.validate_evidence(rebound, root)
+
+            manifest_path = root / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["measured_repetitions"] = 3
+            runner.atomic_write_json(manifest_path, manifest)
+            runner.write_raw_hash_manifest(root)
+            rebound["raw_hash_aggregate_sha256"] = json.loads(
+                (root / "raw-hash-manifest.json").read_text(encoding="utf-8")
+            )["aggregate_sha256"]
+            with self.assertRaisesRegex(
+                ValueError, "repetition count differs"
+            ):
+                tex_generator.validate_evidence(rebound, root)
+
+    def test_tex_evidence_rejects_unwitnessed_budgeted_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_complete_smoke_fixture(root)
+            result = summary.summarize(root, self.config_path)
+            records_path = root / "records.json"
+            records = json.loads(records_path.read_text(encoding="utf-8"))
+            budgeted = next(
+                item
+                for item in records["timed"]
+                if item["variant"] == "f99_sparse"
+            )
+            budgeted["record"]["structural_false_zero_measurement"] = (
+                "not_applicable_no_structural_zero_deletion"
+            )
+            runner.atomic_write_json(records_path, records)
+            runner.write_raw_hash_manifest(root)
+            result["raw_hash_aggregate_sha256"] = json.loads(
+                (root / "raw-hash-manifest.json").read_text(encoding="utf-8")
+            )["aggregate_sha256"]
+            with self.assertRaisesRegex(
+                ValueError, "lacks authoritative independent witness"
+            ):
+                tex_generator.validate_evidence(result, root)
+
+    def test_dry_run_seals_schedule_and_raw_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "raw"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(
+                        REPOSITORY_ROOT
+                        / "scripts"
+                        / "run_fidelity_frontier.py"
+                    ),
+                    "--config",
+                    str(self.config_path),
+                    "--output-dir",
+                    str(output),
+                    "--dry-run",
+                ],
+                cwd=REPOSITORY_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            manifest = json.loads(
+                (output / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["status"], "dry_run")
+            summary.verify_raw_hash_manifest(output)
+            self.assertEqual(
+                len(runner.load_jsonl(output / "schedule.jsonl")),
+                manifest["schedule_records"],
+            )
+
+    def test_c9_q22_heavy_tail_config_is_fully_crossed(self) -> None:
+        path = (
+            REPOSITORY_ROOT
+            / "configs"
+            / "experiments"
+            / "jetson-fidelity-frontier-q22-heavy-tail.json"
+        )
+        config = runner.load_config(path)
+        axes = runner.effective_axes(config, production=True)
+        workloads = runner.effective_workloads(
+            config, production=True
+        )
+        self.assertEqual(axes["instance_seeds"], [41, 73, 107, 149, 193])
+        self.assertEqual(axes["thermal_blocks"], [0, 1, 2, 3, 4])
+        self.assertEqual(axes["warmup_iterations"], 10)
+        self.assertEqual(axes["measured_repetitions"], 100)
+        self.assertEqual(axes["repetition_scope"], "per_seed_thermal_block")
+        self.assertEqual(
+            (
+                workloads[0]["qubits"],
+                workloads[0]["depth"],
+                workloads[0]["active_qubits"],
+            ),
+            (22, 192, 14),
+        )
+        schedule = runner.build_schedule(config, production=True)
+        replay = runner.build_correctness_schedule(
+            config, production=True
+        )
+        self.assertEqual(len(schedule), 16_500)
+        self.assertEqual(
+            sum(item["phase"] == "warmup" for item in schedule),
+            1_500,
+        )
+        self.assertEqual(
+            sum(item["phase"] == "measured" for item in schedule),
+            15_000,
+        )
+        self.assertEqual(len(replay), 30)
+        measured_cells = {
+            (
+                item["instance_seed"],
+                item["thermal_block"],
+                item["variant"],
+            )
+            for item in schedule
+            if item["phase"] == "measured"
+        }
+        self.assertEqual(len(measured_cells), 5 * 5 * 6)
+        for cell in measured_cells:
+            self.assertEqual(
+                sum(
+                    item["phase"] == "measured"
+                    and (
+                        item["instance_seed"],
+                        item["thermal_block"],
+                        item["variant"],
+                    )
+                    == cell
+                    for item in schedule
+                ),
+                100,
+            )
+        smoke = runner.effective_workloads(
+            config, production=False
+        )[0]
+        self.assertEqual(
+            (smoke["qubits"], smoke["depth"], smoke["active_qubits"]),
+            (8, 16, 8),
+        )
+        self.assertEqual(
+            config["correctness_replay"]["verification_backend"],
+            "dense_cuquantum",
+        )
+        self.assertEqual(
+            config["budgeted_projection_mode"],
+            "mass_epoch_scoped",
+        )
+        self.assertEqual(
+            config["minimum_avoided_block_gate_uses"], 256
+        )
+        self.assertEqual(
+            config["hardened_evidence"]["collector_executable"],
+            "/usr/bin/tegrastats",
+        )
+
+    def test_telemetry_join_requires_timed_and_replay_roles(self) -> None:
+        intervals = [
+            {
+                "task_id": "timed-a",
+                "role": runner.TIMED_ROLE,
+                "qualification_required": True,
+                "thermal_epoch": 0,
+                "started_at_utc": "2026-07-26T00:00:00Z",
+                "completed_at_utc": "2026-07-26T00:00:00Z",
+                "started_at_monotonic_ns": 200_000_000,
+                "completed_at_monotonic_ns": 250_000_000,
+            },
+            {
+                "task_id": "replay:a",
+                "role": runner.CORRECTNESS_ROLE,
+                "qualification_required": True,
+                "thermal_epoch": runner.REPLAY_THERMAL_EPOCH,
+                "started_at_utc": "2026-07-26T00:00:01Z",
+                "completed_at_utc": "2026-07-26T00:00:01Z",
+                "started_at_monotonic_ns": 600_000_000,
+                "completed_at_monotonic_ns": 650_000_000,
+            },
+        ]
+        samples = [
+            {
+                "record_type": "tegrastats_sample",
+                "sample_index": index,
+                "thermal_epoch": epoch,
+                "captured_at_monotonic_ns": timestamp,
+            }
+            for index, epoch, timestamp in (
+                (0, 0, 100_000_000),
+                (1, 0, 300_000_000),
+                (2, runner.REPLAY_THERMAL_EPOCH, 500_000_000),
+                (3, runner.REPLAY_THERMAL_EPOCH, 700_000_000),
+            )
+        ]
+        joined = runner.join_intervals_with_roles(
+            intervals,
+            samples,
+            interval_ms=runner.TELEMETRY_INTERVAL_MS,
+        )
+        self.assertEqual(
+            {item["role"] for item in joined},
+            {runner.TIMED_ROLE, runner.CORRECTNESS_ROLE},
+        )
+        self.assertTrue(
+            all(
+                item["telemetry_join_status"] == "covered"
+                for item in joined
+            )
+        )
+        with self.assertRaisesRegex(
+            ValueError, "measured/replay telemetry join is incomplete"
+        ):
+            runner.join_intervals_with_roles(
+                intervals[:1],
+                samples,
+                interval_ms=runner.TELEMETRY_INTERVAL_MS,
+            )
+        merged = [
+            {
+                **samples[0],
+                "jetson_sysfs_observation": {
+                    "source_status": "complete",
+                    "missing_clock_fields": [],
+                },
+            }
+        ]
+        runner.validate_telemetry_samples(merged)
+        merged[0]["jetson_sysfs_observation"][
+            "missing_clock_fields"
+        ] = ["gpu"]
+        with self.assertRaisesRegex(
+            ValueError, "lacks merged sysfs evidence"
+        ):
+            runner.validate_telemetry_samples(merged)
+
+    def test_source_cleanliness_cannot_relabel_hardware(self) -> None:
+        hardware = {
+            "status": "PASS",
+            "qualification": "claim_qualified",
+            "reasons": [],
+        }
+        dirty_source = {
+            "status": "FAIL",
+            "clean": False,
+            "reasons": ["source_worktree_dirty_or_unknown"],
+        }
+        decision = runner.derive_promotion_decision(
+            production=True,
+            hardware=hardware,
+            source=dirty_source,
+            complete_timed=True,
+            complete_replay=True,
+            failures=[],
+        )
+        self.assertEqual(hardware["status"], "PASS")
+        self.assertFalse(decision["paper_promotion_eligible"])
+        self.assertEqual(
+            decision["reasons"], ["source_clean"]
+        )
+        self.assertTrue(
+            decision["hardware_qualification_is_independent"]
+        )
+
+    def test_failure_checkpoint_preserves_invocation_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            error = runner.InvocationError(
+                "synthetic failure",
+                {
+                    "returncode": 17,
+                    "command": ["/sealed/sparseq-run", "--help"],
+                    "stdout": "negative result stdout",
+                    "stderr": "negative result stderr",
+                    "partial_result_bytes": "{\"status\":\"FAIL\"}\n",
+                },
+            )
+            runner._failure(
+                root,
+                [],
+                identity={"task_id": "failed-cell"},
+                role=runner.TIMED_ROLE,
+                error=error,
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            envelope = json.loads(
+                (root / "failure-checkpoint.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            evidence = envelope["records"][0][
+                "invocation_evidence"
+            ]
+            self.assertEqual(evidence["returncode"], 17)
+            self.assertIn("negative result", evidence["stdout"])
+            self.assertIn("negative result", evidence["stderr"])
+            runner.verify_raw_hash_manifest_local(root)
+
+    def test_final_verifier_rejects_legacy_unsealed_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_complete_smoke_fixture(root)
+            with self.assertRaisesRegex(
+                ValueError,
+                "final manifest is not sealed and complete",
+            ):
+                runner.verify_sealed_campaign(root)
+
+    def test_atomic_artifact_publication_refuses_clobber(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sealed.json"
+            runner.atomic_write_bytes_new(path, b"first\n")
+            with self.assertRaisesRegex(
+                ValueError, "refusing to replace artifact"
+            ):
+                runner.atomic_write_bytes_new(path, b"second\n")
+            self.assertEqual(path.read_bytes(), b"first\n")
+
+    def test_resume_artifact_drift_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "campaign.json"
+            platform = root / "platform.json"
+            binary = root / "sparseq-run"
+            config.write_bytes(b"config-v1\n")
+            platform.write_bytes(b"platform-v1\n")
+            binary.write_bytes(b"binary-v1\n")
+            dependency_path = (
+                root / "artifacts" / "dependencies.json"
+            )
+            runner.atomic_write_json(
+                dependency_path,
+                {"libraries": []},
+            )
+            artifacts = {
+                name: {
+                    "source_path": str(path.resolve()),
+                    "sha256": runner.sha256(path),
+                }
+                for name, path in (
+                    ("config", config),
+                    ("platform", platform),
+                    ("binary", binary),
+                )
+            }
+            artifacts["sources"] = [
+                {
+                    "source_path": str(
+                        (REPOSITORY_ROOT / relative).resolve()
+                    ),
+                    "sha256": runner.sha256(
+                        REPOSITORY_ROOT / relative
+                    ),
+                }
+                for relative in runner.ARTIFACT_SOURCE_FILES
+            ]
+            tegrastats = {
+                "requested_path": "/usr/bin/tegrastats",
+                "resolved_path": "/usr/bin/tegrastats",
+                "sha256": "0" * 64,
+                "bytes": 1,
+                "device": 1,
+                "inode": 1,
+                "mode": 0o755,
+                "uid": 0,
+                "gid": 0,
+                "mtime_ns": 1,
+            }
+            artifacts["tegrastats"] = tegrastats
+            artifacts["runtime_dependencies"] = {
+                "path": dependency_path.relative_to(root).as_posix(),
+                "sha256": runner.sha256(dependency_path),
+            }
+            with mock.patch.object(
+                runner,
+                "trusted_tegrastats_identity",
+                return_value=tegrastats,
+            ):
+                runner.verify_external_artifact_drift(
+                    artifacts,
+                    output_dir=root,
+                    config_path=config,
+                    platform=platform,
+                    binary=binary,
+                )
+                binary.write_bytes(b"binary-v2\n")
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "resume binary source drift detected",
+                ):
+                    runner.verify_external_artifact_drift(
+                        artifacts,
+                        output_dir=root,
+                        config_path=config,
+                        platform=platform,
+                        binary=binary,
+                    )
+
+    def test_q22_dry_run_is_no_clobber(self) -> None:
+        config = (
+            REPOSITORY_ROOT
+            / "configs"
+            / "experiments"
+            / "jetson-fidelity-frontier-q22-heavy-tail.json"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "raw"
+            command = [
+                sys.executable,
+                str(
+                    REPOSITORY_ROOT
+                    / "scripts"
+                    / "run_fidelity_frontier.py"
+                ),
+                "--config",
+                str(config),
+                "--output-dir",
+                str(output),
+                "--production",
+                "--dry-run",
+            ]
+            first = subprocess.run(
+                command,
+                cwd=REPOSITORY_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            manifest = json.loads(
+                (output / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["schedule_records"], 16_500)
+            self.assertEqual(
+                manifest["correctness_schedule_records"], 30
+            )
+            second = subprocess.run(
+                command,
+                cwd=REPOSITORY_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(second.returncode, 0)
+            self.assertIn(
+                "refusing to overwrite output directory",
+                second.stderr,
+            )
+            runner.verify_raw_hash_manifest_local(output)
+
+
+if __name__ == "__main__":
+    unittest.main()

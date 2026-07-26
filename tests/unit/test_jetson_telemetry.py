@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import jetson_telemetry  # noqa: E402
 import capture_jetson_preflight  # noqa: E402
+import capture_jetson_readonly_preflight  # noqa: E402
 
 
 UTC_BASE = "2026-07-23T00:00:00Z"
@@ -57,6 +60,124 @@ def platform_contract() -> dict[str, object]:
     }
 
 
+def write_thor_snapshot_fixture(
+    sysfs_root: Path, proc_root: Path, *, fan_pwm: int = 255
+) -> None:
+    def write(root: Path, relative: str, value: str) -> None:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n", encoding="utf-8")
+
+    write(proc_root, "sys/kernel/random/boot_id", "test-boot-id")
+    for field in (
+        "scaling_cur_freq",
+        "scaling_min_freq",
+        "scaling_max_freq",
+    ):
+        write(
+            sysfs_root,
+            f"devices/system/cpu/cpu0/cpufreq/{field}",
+            "2601000",
+        )
+    for domain, frequency in (
+        ("gpu-gpc-0", "1575000000"),
+        ("bwmgr", "4266000000"),
+    ):
+        for field in ("cur_freq", "min_freq", "max_freq"):
+            write(
+                sysfs_root,
+                f"class/devfreq/{domain}/{field}",
+                frequency,
+            )
+    write(sysfs_root, "class/thermal/thermal_zone0/type", "gpu-thermal")
+    write(sysfs_root, "class/thermal/thermal_zone0/temp", "45000")
+    write(
+        sysfs_root,
+        "class/thermal/thermal_zone0/trip_point_0_type",
+        "passive",
+    )
+    write(
+        sysfs_root,
+        "class/thermal/thermal_zone0/trip_point_0_temp",
+        "109000",
+    )
+    write(sysfs_root, "class/hwmon/hwmon1/name", "pwmfan")
+    write(sysfs_root, "class/hwmon/hwmon1/pwm1", str(fan_pwm))
+
+
+def strict_thor_contract() -> dict[str, object]:
+    return {
+        "expected_clocks_mhz": {
+            "cpu": {"minimum": 2601.0, "maximum": 2601.0},
+            "gpu": {"minimum": 1575.0, "maximum": 1575.0},
+            "emc": {"minimum": 4266.0, "maximum": 4266.0},
+        },
+        "minimum_samples": 3,
+        "minimum_clock_sample_coverage": 1.0,
+        "maximum_telemetry_gap_ms": 500.0,
+        "minimum_throttle_status_coverage": 1.0,
+        "require_no_explicit_throttling": True,
+        "require_task_telemetry_join": True,
+        "require_clock_limits_locked": True,
+        "minimum_thermal_trip_margin_celsius": 10.0,
+        "required_power_mode": "MAXN",
+        "required_fan_pwm": 255,
+        "required_fan_hwmon_name": "pwmfan",
+        "maximum_preflight_age_seconds": 900.0,
+    }
+
+
+def sealed_command_record(
+    command: list[str],
+    stdout: str,
+    completed_ns: int,
+    *,
+    returncode: int = 0,
+) -> dict[str, object]:
+    captured_utc = jetson_telemetry.utc_now()
+    return {
+        "schema_version": 1,
+        "record_type": "clock_preflight",
+        "command": command,
+        "started_at_utc": captured_utc,
+        "completed_at_utc": captured_utc,
+        "started_at_monotonic_ns": completed_ns - 1,
+        "completed_at_monotonic_ns": completed_ns,
+        "returncode": returncode,
+        "timed_out": False,
+        "launch_error": None,
+        "stdout": stdout,
+        "stderr": "",
+        "stdout_sha256": hashlib.sha256(stdout.encode()).hexdigest(),
+        "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "executable_identity": jetson_telemetry._executable_identity(
+            command[0]
+        ),
+        "executable_identity_stable": True,
+    }
+
+
+def nvpmodel_record(completed_ns: int) -> dict[str, object]:
+    return sealed_command_record(
+        ["/usr/sbin/nvpmodel", "-q"],
+        "NV Power Mode: MAXN\n0\n",
+        completed_ns,
+    )
+
+
+def reseal_snapshot(record: dict[str, object]) -> None:
+    stdout = json.dumps(
+        record["snapshot"],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    record["stdout"] = stdout
+    record["stdout_sha256"] = hashlib.sha256(stdout.encode()).hexdigest()
+
+
 class JetsonTelemetryTests(unittest.TestCase):
     def test_root_preflight_writer_is_atomic_and_refuses_replacement_links(
         self,
@@ -81,6 +202,34 @@ class JetsonTelemetryTests(unittest.TestCase):
                 capture_jetson_preflight.write_new_json(
                     link, payload, replace=True
                 )
+
+            raced = root / "raced.json"
+            original_link = capture_jetson_preflight.os.link
+
+            def concurrent_creator(
+                source: object,
+                destination: object,
+                *,
+                follow_symlinks: bool,
+            ) -> None:
+                del source, follow_symlinks
+                Path(destination).write_text(
+                    '{"winner":true}\n', encoding="utf-8"
+                )
+                raise FileExistsError("simulated concurrent creator")
+
+            try:
+                capture_jetson_preflight.os.link = concurrent_creator
+                with self.assertRaises(FileExistsError):
+                    capture_jetson_preflight.write_new_json(
+                        raced, payload, replace=False
+                    )
+            finally:
+                capture_jetson_preflight.os.link = original_link
+            self.assertEqual(
+                json.loads(raced.read_text(encoding="utf-8")),
+                {"winner": True},
+            )
 
     def test_parser_extracts_clock_temperature_and_utilization(self) -> None:
         parsed = jetson_telemetry.parse_tegrastats_line(
@@ -198,6 +347,268 @@ class JetsonTelemetryTests(unittest.TestCase):
                 -1.0,
             )
 
+    def test_readonly_preflight_is_boot_bound_and_contract_checked(self) -> None:
+        with tempfile.TemporaryDirectory(
+            prefix="sparseq-readonly-preflight-"
+        ) as temporary:
+            root = Path(temporary)
+            sysfs_root = root / "sys"
+            proc_root = root / "proc"
+            write_thor_snapshot_fixture(sysfs_root, proc_root)
+            snapshot = jetson_telemetry.capture_readonly_clock_snapshot(
+                sysfs_root=sysfs_root, proc_root=proc_root
+            )
+            first_sample_ns = time.monotonic_ns()
+            records = [
+                snapshot,
+                nvpmodel_record(snapshot["completed_at_monotonic_ns"] + 1),
+            ]
+            reasons = jetson_telemetry.validate_clock_preflight(
+                records,
+                contract=strict_thor_contract(),
+                first_sample_monotonic_ns=first_sample_ns,
+                proc_root=proc_root,
+            )
+            self.assertEqual(reasons, [])
+            sealed = snapshot["snapshot"]
+            self.assertEqual(
+                sealed["boot_id_sha256"],
+                hashlib.sha256(b"test-boot-id").hexdigest(),
+            )
+            self.assertEqual(
+                sealed["fan_pwm_observations"],
+                [
+                    {
+                        "hwmon_name": "pwmfan",
+                        "sysfs_path": "class/hwmon/hwmon1/pwm1",
+                        "pwm": 255,
+                    }
+                ],
+            )
+
+            cases: list[tuple[str, object, str]] = [
+                (
+                    "fan",
+                    lambda value: value["snapshot"][
+                        "fan_pwm_observations"
+                    ][0].__setitem__("pwm", 128),
+                    "clock_preflight_fan_pwm_mismatch",
+                ),
+                (
+                    "unlocked",
+                    lambda value: value["snapshot"]["sysfs_observation"][
+                        "clock_limits_mhz"
+                    ]["gpu"]["minimum"].__setitem__(0, 1200.0),
+                    "clock_preflight_gpu_limits_not_locked",
+                ),
+                (
+                    "range",
+                    lambda value: (
+                        value["snapshot"]["sysfs_observation"][
+                            "clock_observations_mhz"
+                        ]["gpu"].__setitem__(0, 1200.0),
+                        value["snapshot"]["sysfs_observation"][
+                            "clock_limits_mhz"
+                        ]["gpu"]["minimum"].__setitem__(0, 1200.0),
+                        value["snapshot"]["sysfs_observation"][
+                            "clock_limits_mhz"
+                        ]["gpu"]["maximum"].__setitem__(0, 1200.0),
+                    ),
+                    "clock_preflight_gpu_out_of_expected_range",
+                ),
+                (
+                    "thermal",
+                    lambda value: value["snapshot"]["sysfs_observation"][
+                        "thermal_trip_observation"
+                    ].__setitem__("status", "asserted"),
+                    "clock_preflight_thermal_status_not_clear",
+                ),
+                (
+                    "thermal-contradiction",
+                    lambda value: (
+                        value["snapshot"]["sysfs_observation"][
+                            "thermal_trip_observation"
+                        ]["signals"][0].__setitem__("value", "on"),
+                        value["snapshot"]["sysfs_observation"][
+                            "thermal_trip_observation"
+                        ]["signals"][0].__setitem__(
+                            "margin_celsius", -1.0
+                        ),
+                        value["snapshot"]["sysfs_observation"][
+                            "thermal_trip_observation"
+                        ].__setitem__(
+                            "minimum_margin_celsius", -1.0
+                        ),
+                    ),
+                    "clock_preflight_thermal_status_not_clear",
+                ),
+                (
+                    "fan-identity",
+                    lambda value: value["snapshot"][
+                        "fan_pwm_observations"
+                    ][0].__setitem__(
+                        "hwmon_name", "unrelated-regulator"
+                    ),
+                    "clock_preflight_fan_identity_mismatch",
+                ),
+            ]
+            for name, mutate, expected_reason in cases:
+                with self.subTest(name=name):
+                    broken = copy.deepcopy(snapshot)
+                    mutate(broken)
+                    reseal_snapshot(broken)
+                    rejected = jetson_telemetry.validate_clock_preflight(
+                        [broken, records[1]],
+                        contract=strict_thor_contract(),
+                        first_sample_monotonic_ns=first_sample_ns,
+                        proc_root=proc_root,
+                    )
+                    self.assertIn(expected_reason, rejected)
+
+            missing_contract = jetson_telemetry.validate_clock_preflight(
+                records,
+                contract=None,
+                first_sample_monotonic_ns=first_sample_ns,
+                proc_root=proc_root,
+            )
+            self.assertIn(
+                "clock_preflight_snapshot_contract_missing",
+                missing_contract,
+            )
+            duplicate = jetson_telemetry.validate_clock_preflight(
+                [snapshot, snapshot, records[1]],
+                contract=strict_thor_contract(),
+                first_sample_monotonic_ns=first_sample_ns,
+                proc_root=proc_root,
+            )
+            self.assertIn("clock_preflight_duplicate_command", duplicate)
+
+            missing_digest = copy.deepcopy(snapshot)
+            del missing_digest["stdout_sha256"]
+            self.assertIn(
+                "clock_preflight_output_digest_mismatch",
+                jetson_telemetry.validate_clock_preflight(
+                    [missing_digest, records[1]],
+                    contract=strict_thor_contract(),
+                    first_sample_monotonic_ns=first_sample_ns,
+                    proc_root=proc_root,
+                ),
+            )
+            missing_schema = copy.deepcopy(snapshot)
+            del missing_schema["schema_version"]
+            self.assertIn(
+                "clock_preflight_record_schema_invalid",
+                jetson_telemetry.validate_clock_preflight(
+                    [missing_schema, records[1]],
+                    contract=strict_thor_contract(),
+                    first_sample_monotonic_ns=first_sample_ns,
+                    proc_root=proc_root,
+                ),
+            )
+            missing_timestamp = copy.deepcopy(snapshot)
+            del missing_timestamp["started_at_utc"]
+            self.assertIn(
+                "clock_preflight_utc_timestamp_invalid",
+                jetson_telemetry.validate_clock_preflight(
+                    [missing_timestamp, records[1]],
+                    contract=strict_thor_contract(),
+                    first_sample_monotonic_ns=first_sample_ns,
+                    proc_root=proc_root,
+                ),
+            )
+            unexpected_record = sealed_command_record(
+                ["/usr/bin/true"], "", first_sample_ns - 1
+            )
+            self.assertIn(
+                "clock_preflight_unexpected_command",
+                jetson_telemetry.validate_clock_preflight(
+                    [snapshot, records[1], unexpected_record],
+                    contract=strict_thor_contract(),
+                    first_sample_monotonic_ns=first_sample_ns,
+                    proc_root=proc_root,
+                ),
+            )
+            future_record = copy.deepcopy(records[1])
+            future_record["started_at_monotonic_ns"] = first_sample_ns + 1
+            future_record["completed_at_monotonic_ns"] = first_sample_ns + 2
+            self.assertIn(
+                "clock_preflight_after_telemetry",
+                jetson_telemetry.validate_clock_preflight(
+                    [snapshot, future_record],
+                    contract=strict_thor_contract(),
+                    first_sample_monotonic_ns=first_sample_ns,
+                    proc_root=proc_root,
+                ),
+            )
+            reversed_interval = copy.deepcopy(records[1])
+            reversed_interval["started_at_monotonic_ns"] = (
+                reversed_interval["completed_at_monotonic_ns"] + 1
+            )
+            self.assertIn(
+                "clock_preflight_monotonic_interval_invalid",
+                jetson_telemetry.validate_clock_preflight(
+                    [snapshot, reversed_interval],
+                    contract=strict_thor_contract(),
+                    first_sample_monotonic_ns=first_sample_ns,
+                    proc_root=proc_root,
+                ),
+            )
+
+            wrong_proc = root / "other-proc"
+            (wrong_proc / "sys/kernel/random").mkdir(parents=True)
+            (wrong_proc / "sys/kernel/random/boot_id").write_text(
+                "other-boot\n", encoding="utf-8"
+            )
+            wrong_boot = jetson_telemetry.validate_clock_preflight(
+                records,
+                contract=strict_thor_contract(),
+                first_sample_monotonic_ns=first_sample_ns,
+                proc_root=wrong_proc,
+            )
+            self.assertIn("clock_preflight_boot_id_mismatch", wrong_boot)
+
+    def test_readonly_preflight_payload_has_profile_and_script_digests(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(
+            prefix="sparseq-readonly-envelope-"
+        ) as temporary:
+            root = Path(temporary)
+            sysfs_root = root / "sys"
+            proc_root = root / "proc"
+            write_thor_snapshot_fixture(sysfs_root, proc_root)
+            profile_path = root / "platform.json"
+            profile = {
+                "schema_version": 1,
+                "platform": "fixture-thor",
+                "evidence_clock_contract": strict_thor_contract(),
+            }
+            profile_path.write_text(json.dumps(profile), encoding="utf-8")
+            original_capture = (
+                capture_jetson_readonly_preflight.capture_clock_preflight
+            )
+            try:
+                capture_jetson_readonly_preflight.capture_clock_preflight = (
+                    lambda command: nvpmodel_record(time.monotonic_ns())
+                )
+                payload = capture_jetson_readonly_preflight.capture_payload(
+                    profile_path,
+                    sysfs_root=sysfs_root,
+                    proc_root=proc_root,
+                )
+            finally:
+                capture_jetson_readonly_preflight.capture_clock_preflight = (
+                    original_capture
+                )
+            self.assertEqual(payload["status"], "PASS")
+            self.assertEqual(
+                payload["record_type"],
+                "jetson_readonly_clock_preflight",
+            )
+            self.assertEqual(payload["platform"], "fixture-thor")
+            self.assertRegex(payload["platform_profile_sha256"], r"^[0-9a-f]{64}$")
+            self.assertRegex(payload["capture_script_sha256"], r"^[0-9a-f]{64}$")
+
     def test_preflight_seals_success_and_permission_failure(self) -> None:
         success = jetson_telemetry.capture_clock_preflight(
             ["/usr/bin/printf", "clock-state"], timeout_seconds=2.0
@@ -215,6 +626,15 @@ class JetsonTelemetryTests(unittest.TestCase):
         self.assertEqual(failed["returncode"], 1)
         self.assertEqual(failed["stderr"], "")
         self.assertFalse(failed["stdout_truncated"])
+        missing = jetson_telemetry.capture_clock_preflight(
+            ["/definitely/missing/sparseq-preflight"], timeout_seconds=2.0
+        )
+        self.assertIsNone(missing["returncode"])
+        self.assertEqual(
+            missing["launch_error"], "executable_identity_failed"
+        )
+        self.assertIsNone(missing["executable_identity"])
+        self.assertFalse(missing["executable_identity_stable"])
 
     def test_failed_or_missing_preflight_disqualifies_claim(self) -> None:
         samples = [
@@ -223,12 +643,13 @@ class JetsonTelemetryTests(unittest.TestCase):
             sample(2, 1_400_000_000),
         ]
         preflight = [
-            {"command": ["jetson_clocks", "--show"], "returncode": 1,
-             "timed_out": False, "stdout_truncated": False,
-             "stderr_truncated": False},
-            {"command": ["nvpmodel", "-q"], "returncode": 0,
-             "timed_out": False, "stdout_truncated": False,
-             "stderr_truncated": False},
+            sealed_command_record(
+                ["/usr/bin/jetson_clocks", "--show"],
+                "",
+                900_000_000,
+                returncode=1,
+            ),
+            nvpmodel_record(950_000_000),
         ]
         result = jetson_telemetry.evaluate_claim_qualification(
             platform_contract(), operator_lock_asserted=True, samples=samples,
@@ -294,6 +715,7 @@ class JetsonTelemetryTests(unittest.TestCase):
                 "minimum_thermal_trip_margin_celsius": 10.0,
                 "required_power_mode": "MAXN",
                 "required_fan_pwm": 255,
+                "required_fan_hwmon_name": "pwmfan",
                 "maximum_preflight_age_seconds": 1.0,
             }
         )
@@ -313,29 +735,15 @@ class JetsonTelemetryTests(unittest.TestCase):
                 }
             }
         preflight = [
-            {
-                "command": ["jetson_clocks", "--show"],
-                "returncode": 0,
-                "timed_out": False,
-                "stdout": (
+            sealed_command_record(
+                ["/usr/bin/jetson_clocks", "--show"],
+                (
                     "FAN Dynamic Speed Control=disabled hwmon1_pwm1=255\n"
                     "NV Power Mode: MAXN\n"
                 ),
-                "stderr": "",
-                "stdout_truncated": False,
-                "stderr_truncated": False,
-                "completed_at_monotonic_ns": 900_000_000,
-            },
-            {
-                "command": ["nvpmodel", "-q"],
-                "returncode": 0,
-                "timed_out": False,
-                "stdout": "NV Power Mode: MAXN\n0\n",
-                "stderr": "",
-                "stdout_truncated": False,
-                "stderr_truncated": False,
-                "completed_at_monotonic_ns": 950_000_000,
-            },
+                900_000_000,
+            ),
+            nvpmodel_record(950_000_000),
         ]
         result = jetson_telemetry.evaluate_claim_qualification(
             profile,

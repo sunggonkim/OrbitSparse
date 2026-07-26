@@ -1,0 +1,135 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace sparseq {
+
+enum class AccuracyContractId {
+  kExact,
+  kF9999,
+  kF99,
+  kF95,
+  kF90,
+};
+
+struct AccuracyContract {
+  AccuracyContractId id{AccuracyContractId::kExact};
+  double target_fidelity_squared{1.0};
+  double trace_distance_budget{0.0};
+  bool deliberate_deletion_allowed{false};
+};
+
+[[nodiscard]] AccuracyContract MakeAccuracyContract(AccuracyContractId id);
+[[nodiscard]] AccuracyContract ParseAccuracyContract(std::string_view value);
+[[nodiscard]] const char* ToString(AccuracyContractId id) noexcept;
+
+enum class ApproximationMethod {
+  kBlockNorm,
+  kBlockRetainedMass,
+  kAmplitudeRetainedMass,
+  kBasisAdaptiveRetainedMass,
+  kLossyCodec,
+};
+
+[[nodiscard]] const char* ToString(ApproximationMethod method) noexcept;
+
+using PolicyDigest = std::array<std::uint8_t, 32>;
+
+struct ProjectionDebit {
+  double candidate_pre_norm2{};
+  double removed_norm2{};
+  double removed_mass_fraction_upper{};
+  double local_overlap_abs_lower{};
+  double local_fidelity_squared_lower{};
+  double trace_distance_debit_upper{};
+};
+
+// Computes an outward-rounded upper bound for a projection followed by
+// renormalization. The caller must supply a finite positive pre-projection
+// norm and a finite, strictly positive removed norm smaller than the pre-norm.
+[[nodiscard]] ProjectionDebit ComputeProjectionDebit(
+    double candidate_pre_norm2, double removed_norm2);
+
+struct ApproximationProposal {
+  std::uint64_t receipt_id{};
+  std::uint64_t gate_index{};
+  std::uint64_t operation_index{};
+  std::uint64_t pre_semantic_generation{};
+  AccuracyContractId contract_id{AccuracyContractId::kExact};
+  ApproximationMethod method{ApproximationMethod::kBlockNorm};
+  double candidate_pre_norm2{};
+  double removed_norm2{};
+  PolicyDigest policy_digest{};
+};
+
+enum class AdmissionDecision {
+  kAdmit,
+  kExactFallback,
+};
+
+struct ApproximationReceipt {
+  std::uint32_t schema_version{1};
+  std::uint64_t receipt_id{};
+  std::uint64_t gate_index{};
+  std::uint64_t operation_index{};
+  std::uint64_t pre_semantic_generation{};
+  std::uint64_t post_semantic_generation{};
+  AccuracyContractId contract_id{AccuracyContractId::kExact};
+  ApproximationMethod method{ApproximationMethod::kBlockNorm};
+  ProjectionDebit debit{};
+  double cumulative_debit_before{};
+  double cumulative_debit_after{};
+  PolicyDigest policy_digest{};
+};
+
+struct ProjectionAdmission {
+  AdmissionDecision decision{AdmissionDecision::kExactFallback};
+  std::optional<ApproximationReceipt> receipt;
+};
+
+// AccuracyLedger separates a logical-state generation from sparse-index
+// generations. PrepareProjection performs all validation and allocation that
+// may fail. CommitPrepared is allocation-free and noexcept, allowing a backend
+// to publish its state buffers and receipt as one final commit sequence.
+class AccuracyLedger final {
+ public:
+  explicit AccuracyLedger(AccuracyContract contract);
+
+  [[nodiscard]] const AccuracyContract& contract() const noexcept;
+  [[nodiscard]] std::uint64_t semantic_generation() const noexcept;
+  [[nodiscard]] double cumulative_debit() const noexcept;
+  [[nodiscard]] const std::vector<ApproximationReceipt>& receipts() const
+      noexcept;
+  [[nodiscard]] bool has_prepared_receipt() const noexcept;
+
+  [[nodiscard]] ProjectionAdmission PrepareProjection(
+      const ApproximationProposal& proposal);
+
+  // Returns false if the caller presents a stale or different receipt.
+  // A successful call advances semantic_generation exactly once.
+  [[nodiscard]] bool CommitPrepared(
+      const ApproximationReceipt& receipt) noexcept;
+
+  void CancelPrepared() noexcept;
+
+  // Commits a gate that did not deliberately delete state.
+  // Throws if expected_generation is stale or an approximation is pending.
+  void CommitExact(std::uint64_t expected_generation);
+
+ private:
+  [[nodiscard]] bool HasReceiptId(std::uint64_t receipt_id) const noexcept;
+
+  AccuracyContract contract_;
+  std::uint64_t semantic_generation_{};
+  double cumulative_debit_{};
+  std::vector<ApproximationReceipt> receipts_;
+  std::optional<ApproximationReceipt> prepared_;
+};
+
+}  // namespace sparseq

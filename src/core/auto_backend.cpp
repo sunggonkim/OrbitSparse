@@ -118,6 +118,8 @@ AutoBackend::AutoBackend(BackendConfig config,
     : config_(std::move(config)), calibration_(std::move(calibration)) {
   ValidateCalibration();
   stats_.backend_name = "auto";
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
   stats_.gate_traces.reserve(config_.gate_trace_reserve);
 }
 
@@ -190,6 +192,10 @@ void AutoBackend::Initialize(std::uint32_t num_qubits) {
   stats_.finalization_metadata_bytes_written = 0U;
   stats_.total_elapsed_ns = 0.0;
   stats_.finalization_elapsed_ns = 0.0;
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
+  stats_.structural_zero_decisions = 0U;
+  stats_.structural_false_zero_events = 0U;
   stats_.gate_traces.clear();
   initialized_ = true;
 }
@@ -220,6 +226,10 @@ void AutoBackend::ImportState(
   stats_.finalization_metadata_bytes_written = 0U;
   stats_.total_elapsed_ns = 0.0;
   stats_.finalization_elapsed_ns = 0.0;
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
+  stats_.structural_zero_decisions = 0U;
+  stats_.structural_false_zero_events = 0U;
   stats_.gate_traces.clear();
 }
 
@@ -229,6 +239,16 @@ void AutoBackend::ApplyGate(const Gate& gate) {
   }
   if (stats_.gates_applied == std::numeric_limits<std::uint64_t>::max()) {
     throw std::overflow_error("auto backend gate counter overflow");
+  }
+  const std::uint64_t structural_counter_capacity =
+      sparse_ == nullptr ? 0U : sparse_->logical_block_count();
+  if (stats_.structural_zero_decisions >
+          std::numeric_limits<std::uint64_t>::max() -
+              structural_counter_capacity ||
+      stats_.structural_false_zero_events >
+          std::numeric_limits<std::uint64_t>::max() -
+              structural_counter_capacity) {
+    throw std::overflow_error("auto structural-zero counter overflow");
   }
   PrepareGateTraceAppend(stats_);
 
@@ -430,6 +450,10 @@ void AutoBackend::ValidateDomainForInitialization(
   ValidateOptionalPolicy(domain.external_all_active_direct_commit,
                          config_.enable_external_all_active_direct_commit,
                          "external_all_active_direct_commit");
+  ValidateOptionalPolicy(
+      domain.external_diagonal_support_fast_path,
+      config_.enable_external_diagonal_support_fast_path,
+      "external_diagonal_support_fast_path");
   ValidateOptionalPolicy(domain.trace_orbit_activity,
                          config_.trace_orbit_activity,
                          "trace_orbit_activity");
@@ -445,6 +469,10 @@ void AutoBackend::ValidateDomainForInitialization(
   ValidateOptionalPolicy(domain.active_id_orbit_planner,
                          config_.enable_active_id_orbit_planner,
                          "active_id_orbit_planner");
+  ValidateOptionalPolicy(
+      domain.sorted_inverse_publication_fast_path,
+      config_.enable_sorted_inverse_publication_fast_path,
+      "sorted_inverse_publication_fast_path");
   ValidateOptionalPolicy(domain.zero_estimator_shadow,
                          config_.enable_zero_estimator_shadow,
                          "zero_estimator_shadow");
@@ -513,6 +541,9 @@ void AutoBackend::RecordLatestGate(const BackendStats& child_stats) {
   GateTrace trace = child_stats.gate_traces.back();
   trace.gate_index = static_cast<std::size_t>(stats_.gates_applied);
   ++stats_.gates_applied;
+  stats_.structural_zero_decisions += trace.structural_zero_decisions;
+  stats_.structural_false_zero_events +=
+      trace.structural_false_zero_events;
   stats_.total_elapsed_ns += trace.elapsed_ns;
   stats_.peak_allocated_bytes =
       std::max(stats_.peak_allocated_bytes, child_stats.peak_allocated_bytes);

@@ -27,6 +27,7 @@ namespace {
 
 constexpr std::uint32_t kMaximumQubits = 62;
 std::atomic<std::int64_t> allocation_failure_countdown{-1};
+std::atomic<bool> structural_zero_misclassification_for_testing{false};
 
 void MaybeFailBlockAllocationForTesting() {
   std::int64_t current =
@@ -208,6 +209,8 @@ BlockSparseBackend::BlockSparseBackend(BackendConfig config)
         "block-sparse backend received an invalid precision");
   }
   stats_.backend_name = "block_sparse";
+  stats_.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
 }
 
 BlockSparseBackend::~BlockSparseBackend() = default;
@@ -245,6 +248,12 @@ void BlockSparseBackend::SetAllocationFailureCountdownForTesting(
                                      std::memory_order_relaxed);
 }
 
+void BlockSparseBackend::SetStructuralZeroMisclassificationForTesting(
+    bool enabled) {
+  structural_zero_misclassification_for_testing.store(
+      enabled, std::memory_order_relaxed);
+}
+
 std::string_view BlockSparseBackend::name() const noexcept {
   return "block_sparse";
 }
@@ -273,6 +282,8 @@ void BlockSparseBackend::Initialize(std::uint32_t num_qubits) {
       config_.precision, static_cast<std::size_t>(next_block_size));
   BackendStats next_stats;
   next_stats.backend_name = "block_sparse";
+  next_stats.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
   next_stats.gate_traces.reserve(config_.gate_trace_reserve);
 
   std::visit(
@@ -307,6 +318,8 @@ void BlockSparseBackend::ImportState(
       config_.precision, static_cast<std::size_t>(block_size_));
   BackendStats next_stats;
   next_stats.backend_name = "block_sparse";
+  next_stats.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
   next_stats.gate_traces.reserve(config_.gate_trace_reserve);
 
   std::visit(
@@ -354,6 +367,16 @@ void BlockSparseBackend::ApplyGate(const Gate& gate) {
   if (stats_.gates_applied == std::numeric_limits<std::uint64_t>::max()) {
     throw std::overflow_error("block-sparse gate counter overflow");
   }
+  const std::uint64_t maximum_gate_zero_decisions = logical_block_count();
+  if (stats_.structural_zero_decisions >
+          std::numeric_limits<std::uint64_t>::max() -
+              maximum_gate_zero_decisions ||
+      stats_.structural_false_zero_events >
+          std::numeric_limits<std::uint64_t>::max() -
+              maximum_gate_zero_decisions) {
+    throw std::overflow_error(
+        "block-sparse structural-zero counter overflow");
+  }
   PrepareGateTraceAppend(stats_);
 
   const auto start = std::chrono::steady_clock::now();
@@ -361,6 +384,8 @@ void BlockSparseBackend::ApplyGate(const Gate& gate) {
   trace.gate_index = stats_.gate_traces.size();
   trace.gate_name = gate.name;
   trace.support_proof = SupportProofKind::kPostGateExactReduction;
+  trace.structural_zero_authority =
+      StructuralZeroAuthority::kExactCandidatePayloadWitness;
   trace.input_active_blocks =
       static_cast<std::uint64_t>(impl_->directory.size());
   trace.candidate_orbits = PowerOfTwo(
@@ -404,6 +429,16 @@ void BlockSparseBackend::ApplyGate(const Gate& gate) {
   }
   std::unordered_set<std::uint64_t> touched_blocks;
   touched_blocks.reserve(working_impl->directory.size());
+  // For cross-block gates this generation-bound witness records every actual
+  // nonzero output observed before allocation/publication. It makes an absent
+  // candidate plus a nonzero output an explicit backend invariant violation,
+  // rather than something inferred later from ExportState().
+  std::unordered_set<std::uint64_t> output_nonzero_witnesses;
+  output_nonzero_witnesses.reserve(working_impl->directory.size());
+  const bool inject_structural_false_zero =
+      structural_zero_misclassification_for_testing.exchange(
+          false, std::memory_order_relaxed);
+  bool structural_fault_injected = false;
 
   if (!transactional) {
     // Pre-populating this set ensures that no node allocation can occur after
@@ -425,7 +460,8 @@ void BlockSparseBackend::ApplyGate(const Gate& gate) {
   std::visit(
       [this, working_impl, transactional, &gate, &block_orbit_bases,
        &low_targets, &processed_nonzero_orbits, &trace, &touched_blocks,
-       &next_peak_allocated_bytes](auto& pool) {
+       &output_nonzero_witnesses, inject_structural_false_zero,
+       &structural_fault_injected, &next_peak_allocated_bytes](auto& pool) {
         using Pool = std::remove_reference_t<decltype(pool)>;
         using Complex = typename Pool::Complex;
         using Real = typename Complex::value_type;
@@ -456,9 +492,19 @@ void BlockSparseBackend::ApplyGate(const Gate& gate) {
 
         const auto write_amplitude =
             [this, working_impl, transactional, &pool, &touched_blocks,
+             &output_nonzero_witnesses,
              &next_peak_allocated_bytes](std::uint64_t index, Complex value) {
           const std::uint64_t logical_block = index / block_size_;
           const std::uint64_t offset = index % block_size_;
+          if (transactional) {
+            // In the transactional path this insertion may allocate safely.
+            // It ensures a completely zero candidate that never acquires a
+            // physical slot is still audited exactly once at publication.
+            touched_blocks.insert(logical_block);
+            if (!IsExactZero(value)) {
+              output_nonzero_witnesses.insert(logical_block);
+            }
+          }
           auto found = working_impl->directory.find(logical_block);
           if (found == working_impl->directory.end()) {
             if (IsExactZero(value)) {
@@ -548,23 +594,52 @@ void BlockSparseBackend::ApplyGate(const Gate& gate) {
         for (const std::uint64_t logical_block : touched_blocks) {
           const auto iterator = working_impl->directory.find(logical_block);
           if (iterator == working_impl->directory.end()) {
+            ++trace.structural_zero_decisions;
+            if (output_nonzero_witnesses.contains(logical_block)) {
+              ++trace.structural_false_zero_events;
+              throw std::logic_error(
+                  "sparse publication omitted a block with an exact nonzero "
+                  "output witness");
+            }
             continue;
           }
           Complex* const block = pool.Data(iterator->second);
-          bool block_is_zero = true;
+          bool classifier_says_zero = true;
           for (std::uint64_t offset = 0; offset < block_size_; ++offset) {
             if (!IsExactZero(block[offset])) {
-              block_is_zero = false;
+              classifier_says_zero = false;
               break;
             }
           }
-          if (!block_is_zero) {
+          if (inject_structural_false_zero &&
+              !structural_fault_injected && !classifier_says_zero) {
+            classifier_says_zero = true;
+            structural_fault_injected = true;
+          }
+          if (!classifier_says_zero) {
+            continue;
+          }
+          ++trace.structural_zero_decisions;
+
+          // This second, complete payload scan is deliberately independent of
+          // the short-circuit classifier above. A proposed zero decision that
+          // has any exact nonzero witness is counted and vetoed before the
+          // physical slot can be released.
+          bool witness_is_nonzero = false;
+          for (std::uint64_t offset = 0; offset < block_size_; ++offset) {
+            witness_is_nonzero =
+                witness_is_nonzero || !IsExactZero(block[offset]);
+          }
+          if (witness_is_nonzero) {
+            ++trace.structural_false_zero_events;
             continue;
           }
           pool.Release(iterator->second);
           working_impl->directory.erase(iterator);
         }
 
+        trace.candidate_blocks =
+            static_cast<std::uint64_t>(touched_blocks.size());
         trace.allocated_bytes =
             pool.resident_bytes(working_impl->directory.size());
         next_peak_allocated_bytes =
@@ -609,6 +684,9 @@ void BlockSparseBackend::ApplyGate(const Gate& gate) {
     impl_ = std::move(transaction);
   }
   stats_.peak_allocated_bytes = next_peak_allocated_bytes;
+  stats_.structural_zero_decisions += trace.structural_zero_decisions;
+  stats_.structural_false_zero_events +=
+      trace.structural_false_zero_events;
   ++stats_.gates_applied;
   stats_.total_elapsed_ns += trace.elapsed_ns;
   stats_.gate_traces.push_back(std::move(trace));

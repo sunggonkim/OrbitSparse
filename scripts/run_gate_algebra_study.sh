@@ -949,12 +949,34 @@ def validate_record(
         and record.get("exact_support_digest") is None,
         "performance invocation emitted timer-external correctness evidence",
     )
+    structural_decisions = record.get("structural_zero_decisions")
+    structural_false_zeros = record.get("structural_false_zero_events")
     require(
-        record.get("structural_false_zero_events") is None
-        and record.get("structural_false_zero_measurement")
-        == "not_measured_by_final_state_export",
-        "performance invocation manufactured a false-zero count",
+        isinstance(structural_decisions, int)
+        and not isinstance(structural_decisions, bool)
+        and structural_decisions >= 0
+        and structural_false_zeros == 0,
+        "performance invocation lacks backend-internal zero counters",
     )
+    if record.get("backend") == "dense_cuda":
+        require(
+            record.get("structural_zero_authority") == "not_applicable"
+            and structural_decisions == 0
+            and record.get("structural_false_zero_measurement")
+            == "not_applicable_no_structural_zero_deletion",
+            "dense invocation fabricated a structural deletion",
+        )
+    else:
+        require(
+            record.get("structural_zero_authority")
+            == "exact_candidate_payload_witness"
+            and record.get("structural_false_zero_measurement")
+            == (
+                "backend_internal_prepublication_"
+                "exact_candidate_payload_witness"
+            ),
+            "sparse invocation lacks prepublication payload authority",
+        )
     require(
         isinstance(record.get("circuit_semantic_digest"), str)
         and str(record["circuit_semantic_digest"]).startswith("sha256:"),
@@ -1275,7 +1297,8 @@ def main() -> None:
                 "is recorded but not required"
             ),
             "structural_false_zero_events": (
-                "not measured by final export and never inferred from tolerance"
+                "measured at backend prepublication payload authority; never "
+                "inferred from final export or tolerance"
             ),
         },
         "environment_capture_policy": (
@@ -1740,6 +1763,8 @@ def main() -> None:
     correctness_oracles: dict[str, dict[str, Any]] = {}
     correctness_completed = 0
     correctness_processes = 0
+    structural_zero_decisions = 0
+    structural_false_zero_events = 0
 
     def execute_correctness_replay(
         command: list[str], *, role: str, identity: str
@@ -1889,6 +1914,19 @@ def main() -> None:
             summary = compare_correctness_evidence(
                 performance_evidence[task["task_id"]], replay, oracle
             )
+            replay_decisions = summary.get("structural_zero_decisions")
+            replay_false_zeros = summary.get(
+                "structural_false_zero_events"
+            )
+            require(
+                isinstance(replay_decisions, int)
+                and not isinstance(replay_decisions, bool)
+                and replay_decisions >= 0
+                and replay_false_zeros == 0,
+                "correctness summary lacks structural-zero authority",
+            )
+            structural_zero_decisions += replay_decisions
+            structural_false_zero_events += replay_false_zeros
             append_jsonl(
                 correctness_path,
                 {
@@ -1991,9 +2029,10 @@ def main() -> None:
             "numerical_comparison": (
                 "final_state_relative_l2_norm_fidelity"
             ),
-            "structural_false_zero_events": None,
+            "structural_zero_decisions": structural_zero_decisions,
+            "structural_false_zero_events": structural_false_zero_events,
             "structural_false_zero_measurement": (
-                "not_measured_by_final_state_export"
+                "backend_internal_prepublication_exact_candidate_payload_witness"
             ),
         },
         "failed_tasks": 0,

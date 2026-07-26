@@ -12,10 +12,12 @@
       ablation/.style={draw,densely dashed,align=center,minimum height=8.5mm,
                        text width=28.5mm,fill=black!2},
       flow/.style={-{Latex[length=1.8mm]},thick},
-      metadata/.style={-{Latex[length=1.7mm]},densely dashed,thick}]
+      metadata/.style={-{Latex[length=1.7mm]},densely dashed,thick},
+      stepnum/.style={circle,draw,fill=black,text=white,inner sep=0.8pt,
+                     minimum size=4.5mm,font=\footnotesize\bfseries}]
     \node[state] (input) {gate IR + controls\\sorted IDs + payload};
     \node[operation,right=of input] (dispatch) {certificate dispatcher\\
-      proof gates commit};
+      proof gates omission};
     \node[ablation,above=of dispatch] (estimator) {cost-only shadow\\
       predict, never prune};
 
@@ -31,13 +33,20 @@
 
     \node[operation,below=of execute] (sort) {candidate ID sort\\
       deterministic order};
-    \node[operation,left=of sort] (compact) {exact-active flags\\
+    \node[operation,left=of sort] (compact) {exact flags + witness\\
       scan + scatter};
 
     \node[commit,below=of compact] (publish) {build/validate inverse\\
       transactional publication};
     \node[ablation,right=of publish] (directory)
       {planner-off A/B only\\dense logical directory};
+
+    \node[stepnum] at (input.north west) {1};
+    \node[stepnum] at (dispatch.north west) {2};
+    \node[stepnum] at (frame.north west) {3};
+    \node[stepnum] at (orbit.north west) {4};
+    \node[stepnum] at (sort.north west) {5};
+    \node[stepnum] at (publish.north west) {6};
 
     \draw[flow] (input) -- (dispatch);
     \draw[metadata] (input.north) |- (estimator.west);
@@ -51,11 +60,10 @@
     \draw[flow] (compact) -- (publish);
     \draw[metadata] (directory) -- (publish);
   \end{tikzpicture}
-  \caption{\system's planner-on target dataflow.  Certificates alone authorize
-  pre-execution omission; a cost-only shadow estimator may propose a strategy
-  but cannot prune or reclaim state.  Mixing or unknown gates widen to
-  complete-orbit execution.  Candidate sort, exact flag/scan/scatter, and
-  inverse validation precede atomic publication.  Solid arrows carry state;
-  dashed arrows carry proof, telemetry, or ablation flow.}
+  \caption{\system's numbered planner-on exact dataflow: (1) bind gate/state,
+  (2) dispatch by proof, (3) advance or materialize the frame, (4) widen to
+  complete orbits, (5) sort and witness candidates, and (6) validate then
+  publish atomically.  A cost-only estimator cannot prune state.  Solid arrows
+  carry state; dashed arrows carry proof, telemetry, or ablation flow.}
   \label{fig:overview}
 \end{figure}

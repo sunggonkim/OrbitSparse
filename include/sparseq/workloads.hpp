@@ -27,6 +27,11 @@ namespace sparseq {
 // Canonical computational-basis QFT: controlled phase rotations followed by
 // the terminal bit reversal, emitted exclusively as supported 1--2 target IR.
 [[nodiscard]] Circuit MakeQftCircuit(std::uint32_t num_qubits);
+// Seeded computational-basis preparation followed by the canonical QFT.
+// This preserves QFT's dense-support behavior while providing independent
+// circuit instances for crossed-seed evaluation.
+[[nodiscard]] Circuit MakeSeededQftCircuit(
+    std::uint32_t num_qubits, std::uint64_t seed);
 // Ring-MaxCut QAOA with `depth` cost/mixer layers, decomposed into supported
 // H, CX, Rz, and Rx gates rather than an opaque multi-qubit primitive.
 [[nodiscard]] Circuit MakeQaoaRingCircuit(std::uint32_t num_qubits,
@@ -53,6 +58,14 @@ namespace sparseq {
                                             std::uint32_t depth,
                                             std::uint32_t active_qubits,
                                             std::uint64_t seed);
+// Synthetic approximation diagnostic. A deterministic sequence of unequal
+// Rx probabilities prepares a long-tailed product distribution, after which
+// only diagonal or signed-monomial gates preserve the probability multiset.
+// This isolates whether an accuracy-budgeted backend can remove low-mass
+// payload without conflating pruning with subsequent dense mixing.
+[[nodiscard]] Circuit MakeHeavyTailMonomialCircuit(
+    std::uint32_t num_qubits, std::uint32_t depth,
+    std::uint32_t active_qubits, std::uint64_t seed);
 // Places one control in superposition, then applies controlled-H to at most
 // active_qubits distinct targets. After k=min(depth, active_qubits) mixing
 // gates, exact mathematical support contains 1+2^k amplitudes. Remaining gates

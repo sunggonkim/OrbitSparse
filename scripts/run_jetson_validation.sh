@@ -44,6 +44,9 @@ UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
   ctest --test-dir "${sanitize_build_dir}" --output-on-failure
 
 if [[ ! -x "${build_dir}/test_cuda_backend" ||
+      ! -x "${build_dir}/test_cuda_auto_backend" ||
+      ! -x "${build_dir}/test_cuda_sorted_sparse_inverse" ||
+      ! -x "${build_dir}/test_cuda_budgeted_block_sparse_backend" ||
       ! -x "${build_dir}/cuda_gate_bench" ]]; then
   echo "Jetson validation requires CUDA test and benchmark targets" >&2
   exit 1
@@ -53,8 +56,23 @@ if ! command -v compute-sanitizer >/dev/null 2>&1; then
   exit 1
 fi
 
+cuda_sanitizer_tests=(
+  test_cuda_backend
+  test_cuda_auto_backend
+  test_cuda_sorted_sparse_inverse
+  test_cuda_budgeted_block_sparse_backend
+)
+for optional_cuda_test in \
+  test_custatevec_backend \
+  test_cuda_custatevec_auto_backend \
+  test_cuda_custatevec_portfolio_backend; do
+  if [[ -x "${build_dir}/${optional_cuda_test}" ]]; then
+    cuda_sanitizer_tests+=("${optional_cuda_test}")
+  fi
+done
+
 for sanitizer_tool in memcheck initcheck racecheck synccheck; do
-  for cuda_test in test_cuda_backend test_cuda_auto_backend; do
+  for cuda_test in "${cuda_sanitizer_tests[@]}"; do
     compute-sanitizer --tool "${sanitizer_tool}" --error-exitcode=99 \
       "${build_dir}/${cuda_test}"
   done

@@ -58,7 +58,16 @@ def write_new_json(path: pathlib.Path, value: Any, *, replace: bool) -> None:
             stream.write(canonical_bytes(value) + b"\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if replace:
+            if path.is_symlink():
+                raise ValueError("refusing symlink preflight target")
+            os.replace(temporary, path)
+        else:
+            # link(2) is the portable same-filesystem no-clobber publication
+            # primitive: a concurrent creator wins with EEXIST rather than
+            # being overwritten between an exists() check and rename().
+            os.link(temporary, path, follow_symlinks=False)
+            temporary.unlink()
         directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory)
@@ -79,8 +88,8 @@ def main() -> int:
             "capture must run in an already authenticated root shell"
         )
     records = [
-        capture_clock_preflight(["jetson_clocks", "--show"]),
-        capture_clock_preflight(["nvpmodel", "-q"]),
+        capture_clock_preflight(["/usr/bin/jetson_clocks", "--show"]),
+        capture_clock_preflight(["/usr/sbin/nvpmodel", "-q"]),
     ]
     reasons = validate_clock_preflight(records)
     payload = {

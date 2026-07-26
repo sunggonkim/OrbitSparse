@@ -36,12 +36,13 @@
     "minimum_thermal_trip_margin_celsius": 10.0,
     "required_power_mode": "MAXN",
     "required_fan_pwm": 255,
+    "required_fan_hwmon_name": "pwmfan",
     "maximum_preflight_age_seconds": 900.0
   },
   "notes": [
     "Calibration must be produced on the active power/clock profile.",
     "Clock bounds are measured from a root-prepared jetson_clocks lock on 2026-07-26; every campaign must re-evidence them through unprivileged sysfs sampling.",
-    "A root-captured fixed-command preflight must be fresh, MAXN, and fan PWM 255; an operator assertion alone is insufficient.",
+    "A boot-bound read-only sysfs+nvpmodel preflight (or trusted root preflight) must be fresh, MAXN, identify pwmfan at PWM 255, and seal executable/module hashes; an operator assertion alone is insufficient.",
     "No password or machine-specific absolute path is stored here.",
     "Perlmutter and GDS conclusions cannot be inferred from this profile."
   ]

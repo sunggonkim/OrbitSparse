@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,15 @@ SUPPORT_TRACE_REPLAY_ROLE = "support_trace_replay"
 INVOCATION_ROLES = frozenset(
     {TIMED_ROLE, CORRECTNESS_REPLAY_ROLE, SUPPORT_TRACE_REPLAY_ROLE}
 )
+CONFIG_SCHEMA_VERSION = 2
+ARTIFACT_SCHEMA_VERSION = 3
+CAMPAIGN_POLICY_HISTORY = (
+    "jetson-paper-a-confirmation-execution-policy-v2"
+)
+EXECUTION_POLICY_DIGEST_SCOPE = (
+    "complete_cli_backend_execution_policy_v1"
+)
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 def canonical_bytes(value: Any) -> bytes:
@@ -99,10 +109,23 @@ def require(value: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def campaign_policy_digest(config: dict[str, Any]) -> str:
+    """Bind every checked-in campaign choice to one versioned digest."""
+
+    envelope = {
+        "history": CAMPAIGN_POLICY_HISTORY,
+        "config": config,
+    }
+    return "sha256:" + hashlib.sha256(canonical_bytes(envelope)).hexdigest()
+
+
 def load_config(path: Path) -> dict[str, Any]:
     config = json.loads(path.read_text(encoding="utf-8"))
     require(isinstance(config, dict), "confirmation config must be an object")
-    require(config.get("schema_version") == 1, "unsupported confirmation schema")
+    require(
+        config.get("schema_version") == CONFIG_SCHEMA_VERSION,
+        "unsupported confirmation schema",
+    )
     require(config.get("experiment") == "jetson-paper-a-confirmation",
             "wrong confirmation experiment")
     require(config.get("confirmation_only") is True,
@@ -116,7 +139,12 @@ def load_config(path: Path) -> dict[str, Any]:
     require(config.get("precision") in {"fp32", "fp64"}, "invalid precision")
     require(config.get("numerical_contract") in {"strict", "accumulated-v1"},
             "invalid numerical contract")
-    require(isinstance(config.get("block_bits"), int), "block_bits must be int")
+    require(
+        isinstance(config.get("block_bits"), int)
+        and not isinstance(config.get("block_bits"), bool)
+        and 0 <= config["block_bits"] < 64,
+        "block_bits must be an integer in [0, 63]",
+    )
     thermal = config.get("thermal")
     require(isinstance(thermal, dict), "thermal configuration is missing")
     interval = thermal.get("tegrastats_interval_ms")
@@ -151,10 +179,25 @@ def load_config(path: Path) -> dict[str, Any]:
             isinstance(family.get(key), (str, int))
             for key in ("id", "builtin", "qubits", "depth", "active_qubits", "epochs")
         ), "malformed family")
+        qubits = family.get("qubits")
+        require(
+            isinstance(qubits, int)
+            and not isinstance(qubits, bool)
+            and 0 <= qubits < 64,
+            f"family {family.get('id', '<unknown>')}.qubits is invalid",
+        )
+        family_block_bits = family.get("block_bits", config["block_bits"])
+        require(
+            isinstance(family_block_bits, int)
+            and not isinstance(family_block_bits, bool)
+            and 0 <= family_block_bits <= qubits,
+            f"family {family.get('id', '<unknown>')}.block_bits is invalid",
+        )
     for variant in config["variants"]:
         require(isinstance(variant, dict)
                 and isinstance(variant.get("id"), str)
-                and isinstance(variant.get("backend"), str),
+                and isinstance(variant.get("backend"), str)
+                and variant.get("wire_layout") in {"identity", "planned"},
                 "malformed variant")
         for key in (
             "certified_support",
@@ -162,6 +205,8 @@ def load_config(path: Path) -> dict[str, Any]:
             "affine_phase_compiler",
             "block_phase_frame",
             "active_id_orbit_planner",
+            "sorted_inverse_publication_fast_path",
+            "external_diagonal_support_fast_path",
         ):
             require(
                 type(variant.get(key)) is bool,
@@ -201,7 +246,9 @@ def command_for(
         "--active-qubits", str(family["active_qubits"]),
         "--epochs", str(family["epochs"]), "--seed", str(seed),
         "--backend", str(variant["backend"]), "--precision", config["precision"],
-        "--block-bits", str(config["block_bits"]), "--platform", str(platform),
+        "--block-bits", str(family.get("block_bits", config["block_bits"])),
+        "--wire-layout", str(variant["wire_layout"]),
+        "--platform", str(platform),
         "--numerical-contract", config["numerical_contract"],
         (
             "--trace-orbit-activity"
@@ -223,6 +270,16 @@ def command_for(
         ("block_phase_frame", "--block-phase-frame", "--no-block-phase-frame"),
         ("active_id_orbit_planner", "--active-id-orbit-planner",
          "--no-active-id-orbit-planner"),
+        (
+            "sorted_inverse_publication_fast_path",
+            "--sorted-inverse-publication-fast-path",
+            "--no-sorted-inverse-publication-fast-path",
+        ),
+        (
+            "external_diagonal_support_fast_path",
+            "--external-diagonal-support-fast-path",
+            "--no-external-diagonal-support-fast-path",
+        ),
     ):
         command.append(enabled if variant.get(key) is True else disabled)
     if role != TIMED_ROLE:
@@ -257,6 +314,29 @@ def validate_phase_record(
         f"{role_label} active_id_orbit_planner policy mismatch",
     )
     require(
+        record.get("sorted_inverse_publication_fast_path")
+        is variant["sorted_inverse_publication_fast_path"],
+        f"{role_label} sorted inverse publication policy mismatch",
+    )
+    require(
+        record.get("external_diagonal_support_fast_path")
+        is variant["external_diagonal_support_fast_path"],
+        f"{role_label} external diagonal support policy mismatch",
+    )
+    execution_digest = record.get("execution_policy_digest")
+    require(
+        isinstance(execution_digest, str)
+        and SHA256_DIGEST_RE.fullmatch(execution_digest) is not None
+        and record.get("execution_policy_digest_algorithm") == "sha256"
+        and record.get("execution_policy_digest_scope")
+        == EXECUTION_POLICY_DIGEST_SCOPE,
+        f"{role_label} execution policy digest is invalid",
+    )
+    require(
+        record.get("wire_layout") == variant["wire_layout"],
+        f"{role_label} wire-layout policy mismatch",
+    )
+    require(
         record.get("trace_orbit_activity") is expected_orbit_trace,
         f"{role_label} orbit-trace policy mismatch",
     )
@@ -284,6 +364,26 @@ def validate_phase_record(
         isinstance(gate_traces, list) and len(gate_traces) == gates_applied,
         f"{role_label} gate trace cardinality mismatch",
     )
+    diagonal_commits = record.get(
+        "external_diagonal_support_fast_path_commits"
+    )
+    external_direct_commits = record.get(
+        "external_all_active_direct_commits"
+    )
+    require(
+        isinstance(diagonal_commits, int)
+        and not isinstance(diagonal_commits, bool)
+        and 0 <= diagonal_commits <= gates_applied,
+        f"{role_label} external diagonal commit counter is invalid",
+    )
+    require(
+        isinstance(external_direct_commits, int)
+        and not isinstance(external_direct_commits, bool)
+        and 0 <= external_direct_commits <= gates_applied,
+        f"{role_label} external direct commit counter is invalid",
+    )
+    traced_diagonal_commits = 0
+    traced_external_direct_commits = 0
     for gate_index, trace in enumerate(gate_traces):
         require(
             isinstance(trace, dict) and trace.get("gate_index") == gate_index,
@@ -307,10 +407,36 @@ def validate_phase_record(
             and trace["skipped_zero_orbits"] <= trace["candidate_orbits"],
             f"{role_label} gate orbit counts are inconsistent",
         )
+        trace_diagonal_commits = trace.get(
+            "external_diagonal_support_fast_path_commits"
+        )
+        require(
+            isinstance(trace_diagonal_commits, int)
+            and not isinstance(trace_diagonal_commits, bool)
+            and trace_diagonal_commits in {0, 1},
+            f"{role_label} gate diagonal commit counter is invalid",
+        )
+        traced_diagonal_commits += trace_diagonal_commits
+        trace_external_direct_commits = trace.get(
+            "external_all_active_direct_commits"
+        )
+        require(
+            isinstance(trace_external_direct_commits, int)
+            and not isinstance(trace_external_direct_commits, bool)
+            and trace_external_direct_commits in {0, 1}
+            and trace_external_direct_commits + trace_diagonal_commits <= 1,
+            f"{role_label} mutually exclusive external fast paths overlap",
+        )
+        traced_external_direct_commits += trace_external_direct_commits
         if trace_evidence:
             if str(variant["backend"]).startswith("block_sparse"):
                 require(
-                    trace.get("orbit_activity_traced") is True,
+                    trace.get("orbit_activity_traced") is True
+                    or (
+                        trace.get("support_proof")
+                        == "diagonal_support_nonexpanding"
+                        and trace_diagonal_commits == 1
+                    ),
                     f"{role_label} gate orbit evidence is missing",
                 )
             else:
@@ -325,7 +451,7 @@ def validate_phase_record(
                 and not isinstance(qubits, bool)
                 and isinstance(block_bits, int)
                 and not isinstance(block_bits, bool)
-                and 0 < block_bits <= qubits < 64,
+                and 0 <= block_bits <= qubits < 64,
                 f"{role_label} state geometry is invalid",
             )
             require(
@@ -333,6 +459,16 @@ def validate_phase_record(
                 and trace["nonzero_amplitudes"] <= (1 << qubits),
                 f"{role_label} support counts exceed state geometry",
             )
+    require(
+        traced_diagonal_commits == diagonal_commits
+        and traced_external_direct_commits == external_direct_commits
+        and diagonal_commits + external_direct_commits <= gates_applied
+        and (
+            variant["external_diagonal_support_fast_path"]
+            or diagonal_commits == 0
+        ),
+        f"{role_label} external diagonal trace/root counters differ",
+    )
 
 
 def invoke(
@@ -360,6 +496,61 @@ def platform_path(config: dict[str, Any]) -> Path:
             else (REPOSITORY_ROOT / candidate)).resolve()
 
 
+def execution_policy_inventory(
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return the canonical role/variant/geometry policy-digest inventory."""
+
+    inventory: set[tuple[str, str, int, str]] = set()
+    for item in records:
+        variant = item.get("variant")
+        require(isinstance(variant, str), "policy inventory variant is invalid")
+        for role, key in (
+            (TIMED_ROLE, "timed"),
+            (CORRECTNESS_REPLAY_ROLE, "replay"),
+            (SUPPORT_TRACE_REPLAY_ROLE, "trace_replay"),
+        ):
+            execution = item.get(key)
+            require(
+                isinstance(execution, dict),
+                f"policy inventory {role} execution is missing",
+            )
+            block_bits = execution.get("block_bits")
+            digest = execution.get("execution_policy_digest")
+            require(
+                isinstance(block_bits, int)
+                and not isinstance(block_bits, bool)
+                and block_bits >= 0
+                and isinstance(digest, str)
+                and SHA256_DIGEST_RE.fullmatch(digest) is not None,
+                f"policy inventory {role} entry is invalid",
+            )
+            inventory.add((variant, role, block_bits, digest))
+    return [
+        {
+            "variant": variant,
+            "role": role,
+            "block_bits": block_bits,
+            "execution_policy_digest": digest,
+        }
+        for variant, role, block_bits, digest in sorted(inventory)
+    ]
+
+
+def execution_policy_binding_digest(
+    policy_digest: str, inventory: list[dict[str, Any]]
+) -> str:
+    return "sha256:" + hashlib.sha256(
+        canonical_bytes(
+            {
+                "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
+                "campaign_policy_digest": policy_digest,
+                "execution_policy_digest_inventory": inventory,
+            }
+        )
+    ).hexdigest()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path,
@@ -382,6 +573,7 @@ def main() -> int:
     args = parser.parse_args()
     config_file = args.config.resolve()
     config = load_config(config_file)
+    policy_digest = campaign_policy_digest(config)
     runner = args.build_dir.resolve() / "sparseq-run"
     platform = platform_path(config)
     require(platform.is_file(), "platform profile is missing")
@@ -404,6 +596,9 @@ def main() -> int:
         cells=config["families"], variants=[variant["id"] for variant in config["variants"]],
         campaign_seed=config["campaign_seed"],
     )
+    for task in schedule:
+        task["campaign_policy_history"] = CAMPAIGN_POLICY_HISTORY
+        task["campaign_policy_digest"] = policy_digest
     schedule_task_ids = {str(task["task_id"]) for task in schedule}
     require(
         len(schedule_task_ids) == len(schedule),
@@ -426,10 +621,15 @@ def main() -> int:
         write_jsonl(schedule_path, schedule)
     if args.dry_run:
         write_json(args.output_dir / "manifest.json", {
-            "schema_version": 2, "experiment": config["experiment"],
+            "schema_version": ARTIFACT_SCHEMA_VERSION,
+            "experiment": config["experiment"],
             "status": "dry_run", "qualification": "exploratory_only",
             "schedule_records": len(schedule), "config_sha256": sha256(config_file),
             "schedule_sha256": sha256(schedule_path),
+            "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
+            "campaign_policy_digest": policy_digest,
+            "campaign_execution_policy_binding_digest":
+                execution_policy_binding_digest(policy_digest, []),
         })
         print(json.dumps({"status": "PASS", "mode": "dry_run",
                           "schedule_records": len(schedule)}))
@@ -437,6 +637,22 @@ def main() -> int:
 
     profile = json.loads(platform.read_text(encoding="utf-8"))
     require(isinstance(profile, dict), "platform profile must be an object")
+    provenance_path = args.output_dir / "provenance.json"
+    if args.resume:
+        provenance = json.loads(
+            provenance_path.read_text(encoding="utf-8")
+        )
+        require(
+            isinstance(provenance, dict)
+            and provenance.get("schema_version") == 2
+            and provenance.get("campaign_policy_history")
+            == CAMPAIGN_POLICY_HISTORY
+            and provenance.get("campaign_policy_digest") == policy_digest
+            and provenance.get("config_sha256") == sha256(config_file)
+            and provenance.get("platform_sha256") == sha256(platform)
+            and provenance.get("runner_sha256") == sha256(runner),
+            "resume provenance belongs to an older or different policy",
+        )
     operator_lock_asserted = os.environ.get("SPARSEQ_CLOCKS_VERIFIED") == "1"
     # Do not attempt privilege escalation.  A fixed-command root capture can
     # be supplied explicitly; otherwise a permission failure is sealed and
@@ -479,10 +695,12 @@ def main() -> int:
         external_preflight_sha256 = None
         write_json(preflight_path, {"schema_version": 1, "records": clock_preflight})
     if not args.resume:
-        write_json(args.output_dir / "provenance.json", {
-            "schema_version": 1, "experiment": config["experiment"],
+        write_json(provenance_path, {
+            "schema_version": 2, "experiment": config["experiment"],
             "started_at": utc_now(), "config_sha256": sha256(config_file),
             "platform_sha256": sha256(platform), "runner_sha256": sha256(runner),
+            "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
+            "campaign_policy_digest": policy_digest,
             "operator_clock_lock_asserted": operator_lock_asserted,
             "clock_preflight_sha256": sha256(preflight_path),
             "clock_preflight_capture_mode": preflight_capture_mode,
@@ -511,6 +729,11 @@ def main() -> int:
         require(
             isinstance(variant_id, str) and variant_id in variants,
             "timed checkpoint variant is invalid",
+        )
+        require(
+            item.get("campaign_policy_history") == CAMPAIGN_POLICY_HISTORY
+            and item.get("campaign_policy_digest") == policy_digest,
+            "timed checkpoint campaign policy differs",
         )
         timed_record = item.get("timed")
         require(isinstance(timed_record, dict),
@@ -625,6 +848,11 @@ def main() -> int:
             isinstance(variant_id, str) and variant_id in variants,
             "replay checkpoint variant is invalid",
         )
+        require(
+            item.get("campaign_policy_history") == CAMPAIGN_POLICY_HISTORY
+            and item.get("campaign_policy_digest") == policy_digest,
+            "replay checkpoint campaign policy differs",
+        )
         replay_record = item.get("replay")
         require(
             isinstance(replay_record, dict),
@@ -642,6 +870,11 @@ def main() -> int:
             and item["timed"].get("circuit_semantic_digest")
             == replay_record.get("circuit_semantic_digest"),
             "timed/correctness replay circuit semantic digest mismatch",
+        )
+        require(
+            item["timed"].get("execution_policy_digest")
+            == replay_record.get("execution_policy_digest"),
+            "timed/correctness replay execution policy digest mismatch",
         )
         require(
             item.get("replay_evidence") == replay_evidence,
@@ -663,6 +896,13 @@ def main() -> int:
         ):
             raise RuntimeError(
                 "timed/correctness replay circuit semantic digest mismatch"
+            )
+        if (
+            item["timed"].get("execution_policy_digest")
+            != replay_record.get("execution_policy_digest")
+        ):
+            raise RuntimeError(
+                "timed/correctness replay execution policy digest mismatch"
             )
         evidence = validate_final_state_evidence(
             replay_record, role="confirmation correctness replay"
@@ -711,6 +951,11 @@ def main() -> int:
             and task_id not in trace_by_task,
             "support-trace checkpoint task ID is invalid or duplicated",
         )
+        require(
+            entry.get("campaign_policy_history") == CAMPAIGN_POLICY_HISTORY
+            and entry.get("campaign_policy_digest") == policy_digest,
+            "support-trace checkpoint campaign policy differs",
+        )
         source = correctness_by_task[task_id]
         variant_id = source.get("variant")
         require(
@@ -733,6 +978,11 @@ def main() -> int:
             source["timed"].get("circuit_semantic_digest")
             == trace_record.get("circuit_semantic_digest"),
             "timed/support-trace circuit semantic digest mismatch",
+        )
+        require(
+            source["timed"].get("execution_policy_digest")
+            != trace_record.get("execution_policy_digest"),
+            "support tracing did not change the execution policy digest",
         )
         require(
             entry.get("trace_replay_evidence") == trace_evidence,
@@ -768,6 +1018,13 @@ def main() -> int:
             raise RuntimeError(
                 "timed/support-trace circuit semantic digest mismatch"
             )
+        if (
+            item["timed"].get("execution_policy_digest")
+            == trace_record.get("execution_policy_digest")
+        ):
+            raise RuntimeError(
+                "support tracing did not change the execution policy digest"
+            )
         trace_evidence = validate_final_state_evidence(
             trace_record, role="confirmation support-trace replay"
         )
@@ -784,6 +1041,8 @@ def main() -> int:
             )
         entry = {
             "task_id": task_id,
+            "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
+            "campaign_policy_digest": policy_digest,
             "trace_replay": trace_record,
             "trace_replay_evidence": trace_evidence,
         }
@@ -808,8 +1067,10 @@ def main() -> int:
             "trace_replay_timing_claim_eligible": False,
         })
     write_json(args.output_dir / "records.json", records)
+    policy_inventory = execution_policy_inventory(records)
     manifest = {
-        "schema_version": 2, "experiment": config["experiment"],
+        "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "experiment": config["experiment"],
         "created_at": utc_now(), "qualification": qualification["qualification"],
         "qualification_reasons": qualification["reasons"],
         "config_sha256": sha256(config_file), "platform_sha256": sha256(platform),
@@ -833,6 +1094,16 @@ def main() -> int:
             config["timer_external_trace_replay"],
         "support_trace_execution_path_equivalent_to_timed": False,
         "support_trace_timing_claim_eligible": False,
+        "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
+        "campaign_policy_digest": policy_digest,
+        "execution_policy_digest_inventory": policy_inventory,
+        "execution_policy_digest_inventory_sha256": hashlib.sha256(
+            canonical_bytes(policy_inventory)
+        ).hexdigest(),
+        "campaign_execution_policy_binding_digest":
+            execution_policy_binding_digest(
+                policy_digest, policy_inventory
+            ),
     }
     write_json(args.output_dir / "manifest.json", manifest)
     print(json.dumps({"status": "PASS", "records": len(records),

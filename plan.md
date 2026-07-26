@@ -4,7 +4,10 @@
 > 문서 역할: 구현, 실험, 논문 claim을 묶는 단일 checkpoint 계약  
 > 로컬 우선순위: Jetson AGX Thor에서 작은 회로를 dense oracle과 끝까지 대조  
 > 장기 우선순위: 로컬 gate 통과 후에만 Perlmutter와 storage/distributed 확장  
-> 공개 명칭: `sparseQ`는 기존 SparQ/SparQSim과 충돌하므로 내부 codename이다.
+> 명칭: 저장소 `sparseQ`는 기존 SparQ/SparQSim과 충돌하는 내부 codename이다.
+> 논문 working name은 `OrbitSparse`로 분리하되, 2026-07-26 exact-name web
+> screening만 통과했으므로 최종 trademark/domain/name-freeze audit 전에는
+> 확정 공개 명칭으로 주장하지 않는다.
 
 ## 0. 이번 재설계의 결론
 
@@ -45,6 +48,21 @@ Jetson에서 다음을 재현 가능하게 밝히는 것이 목표다.
 5. density, gate algebra, target locality와 남은 fidelity budget을 함께 보는
    controller가 fixed policy와 offline oracle 사이 어디에 위치하는가.
 
+증거의 우선순위는 다음으로 고정한다. 뒤의 역사적 run 설명이 현재 정본을
+덮어쓰지 않는다.
+
+1. accuracy/controller 정본:
+   `projection_controller_ab_20260726T_static_preflight_v2_exploratory.json`
+   과 같은 바이너리의 legacy/fixed/mass-v2 세 campaign
+2. exact scale 정본:
+   `exact_qubit_scaling_20260726T_workspace_v2_exploratory.json`
+3. diagonal finite-precondition mechanism 정본:
+   `diagonal-support-ab/20260726T193900Z-v3-auditable-exploratory-summary-v1.json`
+4. qualified planner-off 음성 baseline:
+   `paper_a_confirmation_20260726T_locked_current_source_v1.json`
+5. v12 fixed-interval support-witness smoke: controller가 해결해야 할 비용을
+   드러낸 역사적 진단이며 current performance 정본이 아님
+
 현재 근거는 이 연구가 필요하다는 사실을 이미 보여준다. legacy q22 FP32
 `X` microbenchmark는 active-block density 1.5625%에서 P50 geometric mean
 1.831×였지만 empirical P99는 0.956×였고, 6.25%에서는 P50 0.576×로
@@ -58,7 +76,249 @@ candidate expansion, metadata, compaction과 publication을 같이 봐야 한다
 현재 qualified 200-record campaign은 planner-off/trace-off다. hybrid median
 1.469×는 사전 등록한 1.5× gate에 미달했고 reversible/QFT/adverse는 각각
 0.387×/0.344×/0.162×였다. 따라서 이는 production planner의 성공 결과가
-아니라 재설계의 출발점이다. approximate tier의 measured 결과는 아직 0개다.
+아니라 재설계의 출발점이다.
+
+최신 auditable q22 external-RZ mechanism campaign은 반대로 density 경계를
+명확히 보였다. 1.5625%에서 scan-inclusive sparse는 cuStateVec 대비
+4.694×이고 backend-owned current/peak allocation을 98.41%/96.85% 줄였지만,
+100%에서는 cuStateVec 대비 0.353×이고 current/peak도 0.31%/100.31% 더
+사용했다. 이 run은 launch telemetry와 clean source가 없어 탐색용이지만,
+exact sparse와 dense fallback을 같은 controller에 두어야 한다는 설계 근거다.
+
+그 뒤 cuStateVec, planner-on exact sparse, GPU retained-mass backend와
+support-only exact classifier를 같은 q18 FP64 회로에 묶었다. 현재 source와
+중복 inverse-sort 제거와 external all-active direct publication counter를
+포함한 최신 run은
+`20260726T-exploratory-smoke-v12-direct-counter-audit`이며 raw aggregate
+SHA-256은
+`b576b99d4d42a615148a7a0a296a3005e9583e1c61e35bb6e78d17b66a579345`다.
+raw/processed authority는 각각
+`data/raw/jetson/fidelity-frontier/20260726T-exploratory-smoke-v12-direct-counter-audit`와
+`data/processed/jetson/fidelity_frontier_20260726T_exploratory_smoke_v12_direct_counter_audit.json`
+(SHA-256
+`e3bd3f97592a6d7b2bc75e64737a315975c2cdb6819d0eb1792fe0b87d288644`)이다.
+72 timed record와 36 timer-external correctness replay가 있으며 모든
+correctness replay가 requested fidelity floor를 통과했다. 네 budget tier의
+timed+correctness 72 record는 모두
+`backend_internal_prepublication_exact_candidate_payload_witness`를 structural
+zero authority로 기록한다. 합계는 witnessed structural-zero decision
+97,608건, witness payload read 399,802,368 byte, support-only scan 20,904회,
+mass measurement 3,588회이며 false-zero와 witness veto는 모두 0이다.
+
+exact paired geometric-mean speedup과 peak/persistent allocation reduction은
+다음과 같다.
+
+| Workload | speedup | peak reduction | persistent reduction |
+|---|---:|---:|---:|
+| Heavy-tail | 0.530431× | 0.563000× | 7.74989× |
+| Affine reversible | 0.785285× | 98.276× | 191.311× |
+| Fixed-Hamming | 0.548686× | 10.530× | 78.002× |
+| QAOA ring | 0.340790× | 0.492646× | 0.990742× |
+| QFT | 0.515903× | 0.490181× | 0.990308× |
+| Random | 0.306415× | 0.281678× | 0.977998× |
+
+네 approximate tier의 전체 speedup 범위는 0.282–1.053×다.
+affine-reversible의 네 tier가 모두 1을 근소하게 넘었고 최대점도
+1.053×였으며, 네 tier 모두 approximate block을 0개 삭제하고 fidelity
+1을 유지했으므로 이 차이를 accuracy relaxation의 인과적 이득으로
+해석하지 않는다.
+workload 전반의 승리는 아니다. workload 전체 minimum achieved squared
+fidelity는 f9999 0.999900146645407, f99 0.9905475407506856, f95 0.953125,
+f90 0.9023448704179661로 모두 target을 넘었다. 이 run은 seed 1개, thermal
+block 1개, timed observation 2개인 **exploratory diagnostic**이며 paper
+headline, tail latency 또는 신뢰구간 결과가 아니다. 핵심 결론은 threshold를
+더 공격적으로 고르는 것이 아니라, 예상되는 미래 skip 이득이 pruning 비용을
+상환할 때만 projection을 실행하는 opportunity-triggered policy가
+필요하다는 것이다.
+
+v12는 current-binary performance smoke로 v8을 supersede하고, v7/v8과 동일한
+독립 second-pass payload witness contract를 유지한다. v6의 timer-external
+full-state fidelity 대조는 유효하지만 당시 내부
+`structural_false_zero_events` 값은 독립 witness로 감사되지 않았으므로
+false-zero 안전성 증거로 재사용하지 않는다. v7/v8/v12는 각 budgeted record의
+authority, measurement method, witness byte와 veto counter를 직접 봉인한다.
+
+v12가 드러낸 fixed-interval 비용을 대상으로, 세 projection mode를 같은
+current binary에서 다시 봉인했다.
+
+- `legacy_fixed_retain`: gate interval마다 mass를 재고 큰 scratch/spare를 유지
+- `fixed_scoped`: 같은 fixed 정책이되 projection-only workspace와 과대
+  publication spare를 commit 뒤 폐기
+- `mass_epoch_scoped`: gate semantics로 block-mass가 안정적인 epoch를 정하고,
+  실제 삭제 블록 \(D\)와 보수적 future payload horizon \(H\)에 대해
+  \(D H > \tau_{\mathrm{ROI}}\)일 때만 ledger admission을 요청
+
+각 mode는 동일한 q18/FP64/\(b=8\), 6 workload×6 variant schedule에서
+36 warm-up, 72 timed, 36 timer-external correctness replay를 실행했다.
+세 campaign 합계 432 task가 모두 PASS했고, cross-mode 비교의 48개
+budgeted repeat key는 circuit/seed/repetition/block geometry와 build
+fingerprint가 일치한다. canonical v2 raw aggregate는 legacy/fixed/mass 순서로
+`9851d0f157145c8a08c053552d4e62d466dd0cc9bf84453b5337180affe6fa05`,
+`050d3be37ad882b8dc091e59f8db1de8030ef38c5649af6482066077803ad949`,
+`591f8f42ac8a20eeea6c422eb6e982fddf8ceda7bb055b03128bccaea4c876e7`다.
+mass v2 processed authority는
+`data/processed/jetson/fidelity_frontier_20260726T_controller_mass256_v2_static_preflight_exploratory.json`
+(SHA-256
+`7fbc6328214df95c277414fa95791318a34d8f9fa3913ee4e5d251c5de684399`)이고,
+repeat-level cross-campaign authority는
+`data/processed/jetson/projection_controller_ab_20260726T_static_preflight_v2_exploratory.json`
+(SHA-256
+`c1158684d342e05afe62a10d6cc6b8b03781d9d1e0256b137d00577f982f1f8c`)이다.
+후자는 v2 3-way를 `primary_same_binary`, mass v1→v2를
+`secondary_source_change`로 분리한다.
+
+mass-epoch v2는 8,292 opportunity 중 5,382개를 mass 측정 전에 veto했고,
+나머지에서 2,910번 mass를 측정해 294개 실제 proposal을 평가했다.
+48개를 admit하고 246개를 veto했으며 OOD fallback과 false-zero는 0이었다.
+static upper bound
+\(LH\le\tau_{\mathrm{ROI}}\)이면 gate payload를
+generic projection 경로로 바꾸기 전 fail closed한다. 이 조기 veto로
+affine-reversible은 mass measurement/approximate deletion 0, \(F=1\)을
+유지하면서 cuStateVec 대비 F99.99/F99/F95/F90
+3.701/3.997/3.965/3.705×가 됐다. 이는 accuracy relaxation의 효과가 아니라
+불필요한 projection materialization을 제거한 controller 효과다.
+
+paired geometric mean에서 mass v2는 legacy 대비 전체 runtime/peak/persistent
+memory를 1.337/1.536/2.569× 개선했고 favorable 세 family는
+1.678/1.929/4.537×였다. adverse 세 family runtime도 합계 1.065×였지만
+random은 0.990×로 소폭 손해였다. fixed-scoped는 legacy보다 runtime
+0.994×로 미세하게 느린 대신 persistent memory를 2.532× 줄였다.
+mass v2는 fixed-scoped 대비 runtime/peak/persistent를
+1.345/1.331/1.015× 개선했지만 heavy-tail persistent는 0.897×로
+악화됐다. negative cell을 숨기지 않는다. 이 campaign도 single seed,
+2 timed repetition, unlocked clocks인 `exploratory_only`다. 따라서 현재
+결론은 “ROI controller가 완성됐다”가 아니라, semantic epoch+upper-bound가
+fixed policy를 크게 이기는 구간을 확인했고 다음 calibration은 candidate
+count만이 아니라 selection time, shared CUB high-water, gate byte cost와
+random-workload regret까지 포함해야 한다는 것이다.
+
+matrix-semantic signed-monomial fast path는
+projection opportunity 사이에서 block norm 측정, radix selection과 compaction을
+건너뛴다. q18, 256-gate, single-support affine-reversible 전용 microbenchmark에서
+generic budgeted path보다 13.237–14.719× 빨랐고 relative-\(L_2\)는 0이었다.
+같은 전용 cell의 cuStateVec 대비 198.47–199.49×는 매우 favorable한
+single-support mechanism result일 뿐이며, v12 전체 workload frontier의
+0.282–1.053× 결과를 대체하거나 일반 GPU 우위를 뜻하지 않는다.
+
+support-only fast path도 구현되어 CLI/config/policy digest에 봉인됐다. exact
+contract, projection 사이 gate, retained mass 1, budget 소진처럼 approximation을
+시도할 수 없는 generic gate에서는 norm/sort 대신 exact support classifier를
+실행하고, 삭제 후보는 반드시 독립 payload witness를 통과한다. fixed-Hamming
+q18/depth128/F99 same-binary mechanism micro에서 3 warm-up 뒤 20쌍을
+교차 실행했을 때 enabled/disabled 주변분포 median은
+18,590,365/21,846,621 ns이고 ratio-of-medians는 1.175158×다. 짝별
+disabled/enabled ratio의 median/P90은 1.178145×/1.333230×다. 주변분포
+P90은 20,653,138/24,709,371 ns이고 그 비율은 1.196398×다. enabled는 run당 mass
+measurement 16회와 support-only scan 112회, disabled는 128회와 0회였고,
+enabled witness decision은 1,048건, false-zero는 0이었다. 이는 norm work를
+exact support scan으로 바꾸는 mechanism ablation이며 production speedup
+claim이 아니다. 이 single-workload exploratory A/B의 raw aggregate SHA-256은
+`95bed942f146237f2d4a7251aff8c6f225bfcf315ee40e715b3664fa1885f65f`이며
+`data/raw/jetson/support-only-ab/20260726T-same-binary-v2-paired`와
+`data/processed/jetson/support_only_ab_20260726T_same_binary_v2_paired.json`에
+봉인했다. 다음 단계는 이 primitive 위에 cost-only opportunity trigger를
+올리고 natural workload와 mixing boundary에서 net effect를 측정하는 것이다.
+
+planner-on exact path의 첫 production bottleneck도 분리했다. 기존 Nsight
+진단에서 CUB radix sort가 전체 GPU kernel time의 67.92%였고 exact candidate
+classifier는 2.73%였다. 원인은 deterministic candidate compaction으로 이미
+정렬된 logical ID를 inverse index가 다시 radix-sort한 것이었다. 현재
+transactional `BuildFromSortedDevice`는 strictly increasing, duplicate,
+out-of-range를 device에서 검증하고 정렬이 증명된 publication에서 두 번째
+sort를 생략한다. 정렬을 증명할 수 없는 frame/materialization 경로는 기존
+generic sort로 fail closed한다.
+
+q18/b10/external-H, 네 density의 same-binary 20-pair A/B는 fast-path on에서
+gate당 inverse radix/validated build가 0/1, off에서 1/0임을 기록하고 모든
+dense/sparse/on/off full-state digest가 같으며 false-zero는 0이었다. density별
+paired off/on median은 1.028/1.223/1.211/1.234×이고 그 네 median의
+geometric mean은 1.171×다. 1.5625% cell의 주변분포 median ratio는 0.993×로
+방향이 바뀌므로 그 cell을 독립 승리로 주장하지 않는다. raw aggregate
+SHA-256은
+`06f9d79097e3722f4c8ff6bc59517aa7678cac2de324cbd6d127619851191069`,
+processed SHA-256은
+`2e8d4078fa8c43763fa9ee1a851ac8d11b4ec47648305b3adb4c0cf568ad2b3b`이며
+`data/raw/jetson/sorted-inverse-ab/20260726T-same-binary-v1-exploratory`와
+`data/processed/jetson/sorted_inverse_ab_20260726T_same_binary_v1_exploratory.json`에
+봉인했다. clock 미고정 single-gate result이므로 exploratory mechanism
+evidence다.
+
+같은 binary/argv의 Nsight on/off profile에서 radix kernel instance는
+416→104, radix time은 7.409→1.863 ms, 전체 kernel time은
+10.914→5.360 ms로 줄었다. CUDA API time도 255.737→218.871 ms이고
+allocation/free call은 각각 4,264→3,328회였다. 즉 다음 C4 우선순위는
+classifier tolerance가 아니라 candidate compaction sort와 gate-local
+allocation/copy workspace 재사용이다. profiler 자체도 kernel stage와
+allocation/free/copy/synchronization 비율을 hash-bound manifest로 기록한다.
+paired profile 요약은
+`data/processed/jetson/cuda_profile_pair_20260726T_sorted_inverse_fast_path_v1_exploratory.json`
+(SHA-256
+`2e81b60830e4b74ffa942fd6e037b9f2b6bbf64285e81564cfce1ab2e753055e`)에
+봉인했다.
+
+external target에서 candidate가 모두 exact active이면 compaction
+mark/scan/scatter를 생략하고 candidate payload와 logical-ID buffer를 그대로
+publish하는 두 번째 exact 경로도 구현했다. commit counter는 전체 transaction이
+성공한 뒤에만 증가하며, partial-active, toggle-off, overflow와 allocation
+failure에서는 0을 유지하고 기존 deterministic compaction 또는 rollback으로
+fail closed한다. q18/b10/external-H, 네 density, 같은 binary의 3 warm-up+
+20 alternating pair A/B에서 on/off와 dense의 full-state digest가 모두 같고
+false-zero는 0이었다. density별 paired off/on median은
+1.160/1.045/1.023/0.970×, 네 median의 geometric mean은 1.047×였고,
+off/on peak-allocation ratio는 1.677/1.668/1.644/1.499×였다. 즉 이 경로는
+낮은 density에서 시간과 transactional peak를 줄이지만, full density에서는
+시간상 손해이므로 density-aware 선택이 필요하다. raw aggregate SHA-256은
+`29e5c1b32b0367080978bbf7ef0dca3a1f474eb2304b4d24fa41915d18350587`,
+processed SHA-256은
+`882faa41d9ebdd4b4bf73125bc2d50ad7de467ead8e57834250cb4b74cd6913b`이며
+`data/raw/jetson/direct-publication-ab/20260726T-same-binary-v1-exploratory`와
+`data/processed/jetson/direct_publication_ab_20260726T_same_binary_v1_exploratory.json`
+에 봉인했다.
+
+같은 정책의 Nsight pair는 compaction 관련 4개 kernel stage를 제거하고
+전체 kernel time을 5.373→4.351 ms로 19.03% 줄였지만, CUDA API total은
+234.455→247.253 ms로 5.46% 늘었다. allocation/free와 launch call은 각각
+3,328→2,808, 1,664→1,144로 줄었으나 남은 allocation latency variance가
+end-to-end gain을 가렸다. 이 결과는 “kernel 제거=system speedup”으로
+해석하지 않으며 reusable workspace가 다음 C4 실험임을 직접 정한다.
+profile 요약은
+`data/processed/jetson/direct_publication_profile_pair_20260726T_v1_exploratory.json`
+(SHA-256
+`56f1057baa4ba00155ed137d68f372042338fbd6972baf890aa8445404c9df27`)에
+봉인했다. 위 두 A/B 모두 clock 미고정 exploratory mechanism evidence다.
+
+reusable gate-orbit/audit workspace까지 포함한 현재 exact binary는
+q18/20/22/24/26, FP64, \(b=8\)에서 affine-reversible, fixed-Hamming,
+heavy-tail-monomial을 cuStateVec과 같은 순서 교차 pair로 비교했다. 15개
+cell의 3 warm-up pair, 10 measured pair와 backend별 timer-external full-state
+replay는 90 warm-up + 300 timed + 30 replay, 총 420 task다. 150개 measured
+pair와 30개 replay가 모두 PASS했고, exact 계약은 deliberate deletion 없이
+\(F=1\), structural false-zero 0을 유지했다. q18의 family별 paired median은
+0.723/0.594/0.491×로 **세 family 모두 음성 결과**였지만, 처음 관측된
+median crossover는 모두 q20이었다. q18→q26 median은 각각
+0.723→142.671×, 0.594→94.458×, 0.491→43.457×였다. q26의
+peak-memory 절감은 99.996/99.932/90.509%, persistent-memory 절감은
+99.998/99.992/99.772%였다. 전체 150 pair의 geometric mean은 6.578×다.
+
+이 수치는 bounded/small support인 세 선택 family에서 dense denominator가
+qubit 수와 함께 증가할 때의 **exploratory exact scaling**이지 일반 회로
+speedup이 아니다. 특히 heavy-tail q20은 runtime median이 1.078×로
+역전됐어도 peak-memory reduction은 -255.1%, 즉 sparse peak가 dense의
+약 3.551×였다. 음성 q18 pair 30개와 이 memory expansion을 artifact에서
+제거하지 않는다. log2 paired-median fit의 equal-time crossover
+q=18.586/18.977/19.490도 관측 q18–q26 안의 기술적 model summary일 뿐
+production dispatch threshold나 외삽 claim이 아니다. seed 1개, thermal
+block 1개, unlocked clocks이므로 `exploratory_only`,
+`promotion_eligible=false`다.
+
+raw directory는
+`data/raw/jetson/exact-qubit-scaling/20260726T-workspace-v2-exploratory`,
+raw inventory SHA-256은
+`cc1c2cffc566d6fa1fe88c982cf10944bb1a8c90f36705771048c4d1d5d3ca00`다.
+processed authority는
+`data/processed/jetson/exact_qubit_scaling_20260726T_workspace_v2_exploratory.json`
+(SHA-256
+`0a1731be4c16108434bc6aec768ea524044f3fa588aea4ae48f125eac6ded233`)이다.
 
 ### 0.1 네 문장 paper contract
 
@@ -173,14 +433,16 @@ squared overlap을 쓰지만 AALC/SC19/BMQSim 일부 식은 unsquared overlap을
 backend acceptance, chemistry energy convergence도 final-state fidelity와
 같지 않다. raw schema는 `overlap_abs`와 `fidelity_squared`를 둘 다 기록한다.
 
-### 1.3 세 density와 candidate expansion
+### 1.3 density, uniqueness와 candidate expansion
 
 한 density로 sparse 효과를 설명하지 않는다.
 
 \[
 \rho_b=A/L,\qquad
 \rho_a=\mathrm{nnz}(\psi)/2^n,\qquad
-\rho_{\mathrm{in}}=\rho_a/\rho_b.
+\rho_{\mathrm{in}}=\rho_a/\rho_b,\qquad
+\rho_o=O_{\mathrm{active}}/O_{\mathrm{logical}},\qquad
+\rho_u=U/A.
 \]
 
 - \(\rho_b\): active block density. persistent block payload와 active-ID가
@@ -188,8 +450,40 @@ backend acceptance, chemistry energy convergence도 final-state fidelity와
 - \(\rho_a\): amplitude density. per-amplitude/top-\(k\) scheme의 실제 support다.
 - \(\rho_{\mathrm{in}}\): active block 안 occupancy. block 내부 zero 낭비와
   block-size 선택을 설명한다.
+- \(\rho_o\): complete gate-orbit density. 실제 launch 가능한 orbit 수와
+  exact skip 기회를 설명한다.
+- \(\rho_u\): active block 중 bytewise-unique payload 비율. \(U\)는
+  collision-verified unique payload 수이며 \(1-\rho_u\)가 structural
+  sharing opportunity다. 아직 구현되지 않았으므로 현재 artifact에서는
+  측정값이 아니라 open checkpoint다.
 - candidate expansion \(\chi=C/A\): 한 gate가 active block 하나당 얼마나
   많은 candidate를 만드는지 나타낸다.
+
+향후 exact payload interning의 persistent memory 모델은 \(ABs\)가 아니라
+
+\[
+M_{\mathrm{share}} =
+UBs + A M_{\mathrm{ref}} + M_{\mathrm{hash}} + M_{\mathrm{COW}}
+\]
+
+이다. hash는 후보 검색일 뿐이고 bytewise equality가 최종 exact authority다.
+같은 payload라는 이유만으로 gate 연산 결과를 재사용하지 않는다. output reuse는
+complete orbit tuple, controls, gate digest와 normalized phase가 모두 같을
+때만 별도 증명을 통해 허용한다.
+
+독립 amplitude 활성 확률이라는 단순 모델에서 \(k\)-target mixing gate의
+orbit 크기 \(d=2^k\)에 대해
+
+\[
+\rho_o^{\mathrm{iid}}=1-(1-\rho_a)^d
+\]
+
+이다. 따라서 one-target은 \(2\rho_a-\rho_a^2\), two-target은
+\(4\rho_a-6\rho_a^2+4\rho_a^3-\rho_a^4\)이고, amplitude density보다
+실행해야 할 orbit density가 더 빨리 증가한다. 이는 policy authority가
+아니라 calibration용 모델이다. 실제 quantum state support는 강한 상관과
+대칭을 가지므로 결과에는 measured \(\rho_o\)와 iid prediction error를 모두
+기록한다.
 
 이상적 payload work만 보면 internal gate는 대략
 \(\rho_b 2^n\) amplitude를 읽는다. external one-target/two-target gate는
@@ -206,6 +500,24 @@ T_{\text{allocate}}+
 T_{\text{convert}}.
 \]
 
+pruning도 공짜인 주기적 maintenance로 취급하지 않는다. 현재 gate \(g\)에서
+scheme \(s\)를 실행할 조건은 calibration uncertainty까지 포함해
+
+\[
+T_{\mathrm{select}}^{(s)}+T_{\mathrm{publish}}^{(s)}
++T_{\mathrm{convert}}^{(s)}
+<
+\sum_{j=g+1}^{g+H}
+\left(\widehat T^{\mathrm{without}\ s}_j-
+      \widehat T^{\mathrm{with}\ s}_j\right)-U_s
+\]
+
+materialization/dense conversion까지의 보수적 horizon이고 \(U_s\)는
+calibration/OOD uncertainty다. 즉, projection 직후 한 gate만 빨라지는지가
+아니라 앞으로 피할 orbit, payload byte와 allocation이 selection/sort 비용을
+상환하는지를 본다. 예측은 이 cost gate에만 관여하며 삭제 권한은 실제
+measured mass와 ledger에 있다.
+
 메모리도 두 축으로 고정한다.
 
 - persistent: active payload + IDs + inverse + phase/frame + controller state
@@ -216,7 +528,80 @@ zero block 미할당은 persistent memory를 줄이지만 candidate expansion �
 peak가 dense를 넘을 수 있다. “memory saving”은 persistent와 peak를 항상
 함께 제시한다.
 
-### 1.4 Gate-semantic taxonomy
+### 1.4 Density–gate decision map
+
+절대 density threshold를 논문에 하드코딩하지 않는다. block size, gate
+signature, precision, conversion cost가 묶인 Jetson calibration table을
+기준으로 다음 상대 구간을 판정한다.
+
+| 관측 구간 | 우선 전략 | 실제로 피하는 것 | 전환/중단 조건 |
+|---|---|---|---|
+| \(\rho_b,\rho_o\) 매우 낮음 | exact complete-orbit sparse | zero orbit compute, payload allocation/read/write | join/launch overhead가 dense payload pass보다 커지기 전 |
+| support-preserving gate epoch | exact affine–phase/frame | payload pass 전체 | boundary materialization을 남은 epoch가 상환하지 못할 때 |
+| \(\rho_b\) 낮고 \(\rho_{\mathrm{in}}\) 높음 | block sparse + block retained mass | low-mass block과 future orbit | ledger 또는 opportunity cost gate 실패 |
+| \(\rho_b\) 높고 \(\rho_{\mathrm{in}}\) 낮음 | amplitude/subtile top-\(k\) 후보 | block 내부 zero work와 over-allocation | selection workspace가 peak/dense를 넘으면 제거 |
+| moderate/irregular | regular core + residual cleanup | bulk path divergence와 irregular tail | measured regularization 이득이 reorder/restore보다 작을 때 |
+| \(\rho_b,\rho_o\) 높음 또는 support collapse | cuStateVec dense | sparse metadata/compaction 자체 | 아래 amortized dense inequality가 참일 때 |
+
+sparse에서 dense로 전환할 때는 세 gate의 단순 density streak가 아니라 남은
+horizon에서
+
+\[
+C_{s\rightarrow d}+\sum_{j=g}^{g+H}\widehat T_{d,j}
+<
+\sum_{j=g}^{g+H}\widehat T_{s,j}-U_{s,d}
+\]
+
+를 만족해야 한다. hysteresis와 minimum residence를 두고 v1은 one-way
+fallback을 유지한다. 반대로 density가 같아도 monomial/diagonal gate는
+payload-stationary frame으로 이길 수 있고, external mixing gate는
+\(\chi\), sort와 compaction 때문에 질 수 있다. 따라서 Figure와 결과 표는
+density만으로 policy를 설명하지 않고 gate algebra, locality, \(\rho_o\),
+\(\chi\), horizon을 함께 기록한다.
+
+opportunity controller는 state 삭제를 직접 결정하지 않는다. immutable
+scheduled-circuit digest와 evaluation-disjoint calibration cell을 읽어
+`mass/select를 시도할 가치가 있는가`만 제안한다.
+
+```text
+candidate orbit/ID construction
+        ↓
+cost-only opportunity decision
+        ├── attempt: actual block mass → selection → ledger admission
+        └── decline: support-only exact classifier
+                          ↓
+                    independent zero witness/veto
+                          ↓
+              exact-zero compaction or direct publication
+```
+
+다음 경우에는 prediction 없이 exact support-only 경로로 fail-closed한다.
+
+- exact contract 또는 `minimum_retained_mass == 1`
+- remaining budget/horizon이 0
+- planned gate digest가 actual schedule과 불일치
+- \(\rho_b,\rho_{\mathrm{in}},\chi\)가 calibration domain 밖
+- predicted post-projection support 감소가 0
+- conservative future saving이 projection upper cost + uncertainty 이하
+
+support-only는 norm/sort만 생략한다. general mixing gate가 cancellation으로
+exact zero를 만들 수 있으므로 actual-value classifier는 생략하지 않는다.
+삭제 후보는 classifier와 다른 reduction의 second-pass payload witness가
+publication 전에 다시 읽고, nonzero를 하나라도 찾으면 삭제를 veto하고
+false-zero event를 증가시킨다. signed-monomial support certificate만 이
+post-gate scan 자체를 안전하게 우회할 수 있다.
+
+현재 source에는 support-only classifier, 독립 witness/veto, fault injection,
+counter와 CLI/config/policy-digest A/B bit가 구현되어 있다. 또한
+`mass_epoch_scoped`는 gate-semantic opportunity, static future-work upper
+bound, actual deletion ROI와 OOD exact fallback으로 projection 시도 여부를
+결정한다. 다만 이 controller는 현재 analytic exploratory policy다.
+evaluation-disjoint calibration table, measured selection/byte model,
+uncertainty와 learned/offline-oracle regret 비교는 아직 열려 있다. 따라서
+“cost-only opportunity primitive와 analytic controller를 구현했다”까지가
+현재 범위이며, “calibrated joint controller를 완성했다”고 주장하지 않는다.
+
+### 1.5 Gate-semantic taxonomy
 
 | Gate/placement | support effect | exact strategy | approximate opportunity |
 |---|---|---|---|
@@ -233,7 +618,7 @@ AI의 ReLU는 negative scalar를 many-to-one으로 zero화한다. unitary orbit�
 injective하고 complex cancellation을 포함한다. 따라서 SnaPEA/SparseInfer식
 sign predictor를 quantum semantic skip에 직접 적용하지 않는다.
 
-### 1.5 권한 분리
+### 1.6 권한 분리
 
 | Component | 볼 수 있는 것 | 허용 권한 | 금지 |
 |---|---|---|---|
@@ -251,8 +636,8 @@ mode의 state/support/sample digest가 같고 path/time/allocation만 달라지�
 
 primary-source cutoff와 접근 상태는
 [`paper/literature-ledger.md`](paper/literature-ledger.md)에 기록한다. 현재
-bounded registry는 research work 61편, vendor baseline 1개, patent disclosure
-3개다. 이는 “웹 전체 조사 완료”가 아니라 named seed와 한정된 snowball의
+bounded registry는 research work 70편 이상, vendor baseline과 patent
+disclosure를 함께 추적한다. 이는 “웹 전체 조사 완료”가 아니라 named seed와 한정된 snowball의
 재현 가능한 checkpoint다.
 
 ### 2.1 AI sparse-computation transfer
@@ -265,31 +650,44 @@ bounded registry는 research work 61편, vendor baseline 1개, patent disclosure
 | SnaPEA predictive/ZAP/SeerNet | cheap shadow prediction | cost proposal, verification order | 없음 |
 | Spartan | density monitor, format conversion, sparse/dense crossover | per-gate density calibration과 conversion gate | observed zero만; FP16 payload path는 approximate |
 | ExTensor/SIGMA/SpArch/GAMMA | sparse join, merge locality, irregular reduction | sorted active-ID orbit join, duplicate reduction | 실제 index에만 |
+| GMR | lossless row/column permutation으로 crossbar utilization 향상 | wire/index/physical-slot permutation의 net-cost baseline | 일관된 quantum map만 exact; runtime amplitude zero 권한 없음 |
 | PowerInfer | hot/cold placement, async prediction, heterogeneous paths | hot gate/layout cache, async metadata prep | 없음 |
+| DejaVu/ShadowLLM | per-layer async mask와 early global shadow, global-vs-layer budget | cost-only gate-horizon proposal, global-vs-local budget ablation | 없음 |
+| CATS/TEAL | context/magnitude threshold와 실제 sparse kernel | fixed threshold와 training-free magnitude baseline | dense state 대비 approximate |
+| WINA | activation magnitude × downstream weight-column norm | amplitude mass와 gate-aware saliency의 degeneracy test | 없음 |
+| LaRoSA | layerwise orthogonal rotation 뒤 top-\(k\) | S7 fixed-basis 대비 rotation+top-\(k\) baseline | truncation은 approximate |
 | SparseInfer | packed sign predictor, tunable conservativeness | cheap cost shadow/negative control | 없음; semantic skip은 approximate |
 | Grasp | magnitude group와 outlier-aware predictor | block/group feature, irregular cleanup | 없음 |
-| oFFN | FFN row/column static reorder, activity/outlier clustering, hot/cold path | qubit/index/block layout과 regular/irregular CUDA split | 일관된 permutation만 exact |
+| oFFN | FFN weight static reorder와 activity/outlier clustering | qubit/index/block의 profile-guided static grouping | 일관된 permutation만 exact |
 | R-Sparse | sparse/low-rank per-layer recipe | gate/phase별 scheme recipe의 평가 형식 | tiny full-rank unitary에 low-rank residual을 직접 적용하지 않음 |
 | WiSparse | saliency와 mixed-granularity sparsity allocation | uniform threshold 대신 gate/phase-sensitive budget allocation | 없음 |
 | SVD contextual predictor | calibrated low-rank activation prediction | predictor latency/OOD/held-out violation audit | statistical prediction은 exact proof가 아님 |
 | DAC'26 moderate sparse GPU | regular sparse core + irregular residual, density crossover | moderate density의 regular CUDA core/cleanup 분리 | pruning이 만든 sparsity는 approximate |
+| ICLR'25 2:4 activation / ACL'26 flexible N:M activation | intrinsic zero 우선, regular core+residual, 2:4–16:32 accuracy–structure sweep | measured-zero subtile packing과 구조별 fidelity/metadata/net-time ablation | 자연 exact zero만 exact; N:M을 맞추기 위한 nonzero 삭제는 approximate |
+| Euro-Par'26 N:M search–kernel co-design | micro-dense Tensor-Core dataflow와 latency-budgeted layerwise sparsity search | regular subtile 후보와 end-to-end budget constrained scheme search | N:M state pruning과 latency search는 approximate |
 | Sparse Tensor Core | deliberate structured pruning + hardware | later approximate operator baseline | state exactness 없음 |
 
 사용자가 제시한
 [oFFN](https://doi.org/10.1145/3779212.3790194)은 ASPLOS 2026 논문이다.
-공식 metadata/프로그램/기관 설명으로 row/column static reordering,
-activity/outlier clustering, hot/cold execution과 batch 변화 대응을 확인했다.
+공식 metadata/프로그램/기관 설명으로 activation-vector outlier dimension과
+output-neuron activity를 이용한 static weight-axis grouping, 유사 sparsity
+neuron clustering과 Tensor/CUDA 상보 실행을 확인했다.
 이 환경에서는 ACM full text가 access-control로 열리지 않았고 공개 author
 PDF/artifact도 찾지 못했다. 따라서 세부 layout, restore, metadata와 compaction
-비용은 `not_verified`로 남긴다.
+비용, runtime hot/cold switching과 batch 적응은 `not_verified`로 남긴다.
 
 추가 recent delta는
 [R-Sparse](https://arxiv.org/abs/2504.19449),
 [WiSparse](https://arxiv.org/html/2602.14452),
 [SVD contextual predictors](https://arxiv.org/html/2603.14110),
-[moderately unstructured sparse GPU kernels](https://arxiv.org/abs/2607.08786)다.
+[moderately unstructured sparse GPU kernels](https://arxiv.org/abs/2607.08786),
+[2:4 activation sparsity](https://arxiv.org/abs/2503.16672),
+[flexible N:M activation sparsity](https://aclanthology.org/2026.acl-industry.17/),
+[N:M search–kernel co-design](https://arxiv.org/abs/2607.12505)다.
 이들은 sensitivity-aware budget, predictor calibration, regular core +
-irregular residual과 moderate-density crossover를 강화하지만 모두
+irregular residual, intrinsic-zero 우선 구조화, 2:4–16:32 granularity sweep,
+micro-dense execution, moderate-density crossover와 latency-constrained
+sparsity allocation을 강화하지만 모두
 quantum exact deletion authority와는 무관하다.
 
 quantum에 옮길 핵심은 “gate matrix를 AI weight matrix처럼 reorder”가 아니다.
@@ -301,16 +699,35 @@ quantum에 옮길 핵심은 “gate matrix를 AI weight matrix처럼 reorder”�
 4. regular dense/subtile path와 irregular sparse cleanup 분리
 5. density union, prediction overhead와 conversion break-even 측정
 
+추가 AI checkpoint는
+[DejaVu](https://proceedings.mlr.press/v202/liu23am.html),
+[ShadowLLM](https://aclanthology.org/2024.emnlp-main.1068/),
+[CATS](https://openreview.net/forum?id=v3w2a7EInO),
+[TEAL](https://arxiv.org/abs/2408.14690),
+[WINA](https://arxiv.org/abs/2505.19427),
+[LaRoSA](https://proceedings.mlr.press/v267/liu25cj.html)다. 이들을 그대로
+복제하지 않는다.
+unitary \(U\)는 모든 column에 \(\lVert U_{:,i}\rVert_2=1\)이므로 WINA식
+\(|\psi_i|\lVert U_{:,i}\rVert_2\) score는 \(|\psi_i|\)로 퇴화하고, 이후
+unitary도 \(L_2\) error를 보존한다. 따라서 state-global fidelity에서 semantic
+saliency는 실제 removed mass이고, quantum-specific controller가 더해 볼 것은
+그 debit으로 앞으로 피할 orbit, payload byte와 allocation뿐이다. 이
+degeneracy는 test로 확인하고 gate-column weighting이 mass-only와 다르지 않으면
+candidate에서 제거한다.
+
 ### 2.2 Direct quantum baselines
 
 | Work | 이미 차지한 scope | sparseQ 비교 축 |
 |---|---|---|
 | Jaques–Häner, qblaze | exact sparse arrays, phase/permutation queue, sampled cost policy | same-GPU queue/flush/materialization |
-| Q-GPU | GPU zero chunk, qubit involvement, gate reorder, compression | runtime block support와 planner cost |
+| Q-GPU | GPU zero chunk, qubit involvement, gate reorder, compression | structural never-involved interval 대 runtime block support와 planner net cost |
 | GraFeyn | exact parallel sparse/hybrid simulation과 density crossover | common circuit의 end-to-end time/memory |
 | SparQSim/QPlayer | realized/nonzero sparse state | representation and gate coverage |
+| QuIDD/QMDD/MQT DDSIM/FlatDD/LIMDD | decision-diagram canonical sharing, variable order와 simulation path | block-payload interning/COW의 uniqueness–time frontier; DD 전체 구조를 새 것으로 주장하지 않음 |
 | affine tracker, Maestro | support/backend prediction | cost-only selector regret |
 | cuStateVec | dense GPU matrix/permutation/distributed baseline | fastest dense denominator |
+| integrated-GPU cache-locality partitioning | dense state partition/reorder for cache locality | block-geometry and q-scaling denominator; state-zero saving으로 오인 금지 |
+| empirical GPU selector/fusion/adaptive precision | runtime backend choice, DAG fusion, precision/memory fallback | selector overhead와 exact FP64 sparse advantage 분리 |
 | AALC, SC19 compression, BMQSim | lossy state compression | iso-fidelity/iso-memory codec cost |
 | Ferreira, TruSTS | top-\(k\), retained mass, sparse tensor | sort/temporary support/achieved fidelity |
 | BASS | local basis adaptation + top-\(k\) | RDM/basis/gate-conjugation cost |
@@ -319,22 +736,61 @@ quantum에 옮길 핵심은 “gate matrix를 AI weight matrix처럼 reorder”�
 
 ### 2.3 Scheme portfolio
 
-| ID | Scheme | Contract | expected saving | mandatory cost |
-|---|---|---|---|---|
-| S0 | dense custom/cuStateVec | exact | baseline | full payload |
-| S1 | exact complete-orbit zero skip | exact | compute + persistent payload | orbit join, metadata |
-| S2 | exact monomial frame/queue | exact | payload pass 제거/지연 | proof, frame boundary |
-| S3 | exact wire/gate/block reorder | exact | locality, longer sparse epoch | planner, transpose/restore |
-| S4 | exact sparse + dense fallback | exact | adverse loss 제한 | conversion + regret |
-| S5 | block-norm pruning | fidelity tiers | block payload와 future orbit 제거 | norm scan, conservative budget |
-| S6 | amplitude/block top-\(k\) or retained mass | fidelity tiers | 더 높은 sparsity | selection, sort, duplicate sum |
-| S7 | basis-adaptive top-\(k\) | fidelity tiers | fixed basis보다 support 집중 | RDM, basis update, conjugation |
-| S8 | lossy block codec | fidelity tiers | memory/I/O | encode/decode, error receipt |
-| S9 | joint controller | all | Pareto path 선택 | feature, policy, OOD, conversion |
+| ID | Scheme | Contract | 현재 상태 | expected saving | mandatory cost |
+|---|---|---|---|---|---|
+| S0 | dense custom/cuStateVec | exact | 구현·차분·측정 | baseline | full payload |
+| S1 | exact complete-orbit zero skip | exact | 구현·차분·측정 | compute + persistent payload | orbit join, metadata |
+| S2 | exact monomial frame/queue | exact | exact backend 구현; budgeted signed-monomial bypass 구현 | payload pass 제거/지연 | proof, frame boundary |
+| S3 | exact wire/gate/block reorder | exact | wire/schedule/block planner 테스트; net-time open | locality, longer sparse epoch | planner, transpose/restore |
+| S3D | collision-verified payload sharing | exact | **미구현** | identical block payload 한 번만 저장 | strong hash, byte equality, refcount, COW |
+| S4 | exact sparse + dense fallback | exact | one-way/multi-signature 구현; regret open | adverse loss 제한 | conversion + regret |
+| S5 | block-norm/retained-mass pruning | fidelity tiers | CPU/GPU 구현·차분; mass-epoch/ROI-v2 same-binary campaign과 support-only exact bypass 완료; production qualification open | block payload와 future orbit 제거 | norm scan, conservative budget, exact witness |
+| S6 | fixed-threshold/fixed-\(k\)/retained-mass amplitude·subtile top-\(k\) | fidelity tiers | CPU global amplitude retained-mass oracle 구현·테스트; GPU publication 미구현 | 더 높은 intra-block sparsity | selection, sort, duplicate sum |
+| S7 | basis-adaptive top-\(k\) | fidelity tiers | 미구현 | fixed basis보다 support 집중 | RDM, basis update, conjugation |
+| S8 | lossy block codec | fidelity tiers | 미구현 | memory/I/O | encode/decode, error receipt |
+| S9 | joint controller | all | exact portfolio + mass-epoch ROI controller 구현; learned/oracle regret open | Pareto path 선택 | feature, policy, OOD, conversion |
 
-2:4 Tensor Core state sparsity는 초기 mainline이 아니다. 2×2/4×4 gate matrix와
+N:M Tensor Core state sparsity는 초기 mainline이 아니다. 2×2/4×4 gate matrix와
 unstructured runtime state support에 바로 맞지 않으며 deliberate structure
-creation이 필요하다. S5–S9를 닫은 뒤 별도 checkpoint에서만 검토한다.
+creation이 필요하다. 다만 ICLR'25 2:4 activation 결과처럼 이미 자연 zero인
+subtile은 추가 삭제 없이 exact structured pack 후보가 될 수 있다. 2:4, 4:8,
+8:16, 16:32를 모두 sweep하고 natural-exact coverage, 추가 removed mass,
+residual payload, pack/restore와 net time을 분리한다. 가져올 것은 N:M 자체의
+exact authority가 아니라 regular metadata, micro-dense execution,
+regular-core/residual 분리와 permutation/search–kernel co-design이다.
+S3D와 S5–S9를 닫은 뒤 별도 checkpoint에서만 검토한다.
+
+### 2.4 Approximation allocation checkpoints
+
+S5–S8은 한 번에 합치지 않고 각 fidelity tier에서 다음 순서로 비교한다.
+
+1. fixed value threshold
+2. fixed global \(k\)
+3. measured retained-mass top-\(k\)
+4. block, subtile, amplitude granularity
+5. uniform per-gate budget
+6. gate/phase-aware budget
+7. online benefit/debit policy
+8. small-circuit offline knapsack oracle
+
+online score의 benefit은 horizon 안의 predicted avoided active orbit,
+payload byte, allocation과 conversion이고 debit은 실제 measured distance
+receipt다. ShadowLLM의 global-vs-layer allocation은 quantum에서는
+global-circuit ledger와 per-gate local spending의 ablation으로 옮긴다. 모든
+결과는 requested tier가 아니라 achieved squared fidelity로 정렬한다.
+매 gate 전후 \(\rho_a,\rho_b,\rho_{\mathrm{in}},\rho_o,\chi\)와
+
+\[
+\text{projection-yield} =
+\frac{\text{realized future avoided orbit/byte cost}}
+     {\text{selection+publication+conversion cost}}
+\]
+
+를 기록한다. `projection-yield ≤ 1`이 held-out cell에서 반복되면 해당 scheme
+또는 trigger를 제거한다. exact/QPlayer/qblaze/Q-GPU와
+approximate SWCS/Ferreira/TruSTS/BASS는 공통 직렬화 회로와 full-state
+differential/achieved-fidelity contract를 통과한 경우에만 timing baseline이
+된다.
 
 ## 3. Quantum-specific reordering strategy
 
@@ -384,6 +840,26 @@ offline oracle는 upper bound이며 runtime policy 결과로 쓰지 않는다.
   mainline에서 금지한다. inverse gate operator까지 유지하고 net time이
   입증되는 별도 experiment에서만 허용한다.
 
+oFFN에서 확인해 가져오는 것은 “큰 weight matrix의 값을 재배열한다”는
+표면적 연산이 아니라, profile에 따라 activity/outlier group을 정적으로
+재배열해 hardware-friendly 실행 형태를 만드는 원리다. regular core와
+irregular residual의 분리는 별도 Moderate-SpMM 계열에서 가져온다. 아래 표는
+두 아이디어를 혼합 귀속하지 않고 각각 독립 ablation으로 평가한다.
+
+| AI 원리/출처 | quantum 대응 | exact 조건 | 반드시 charge할 비용 |
+|---|---|---|---|
+| oFFN activity-profiled group | 자주 mixing되는 logical qubit을 low index bit에 배치 | 전 gate/control/output에 동일 wire bijection | circuit rewrite, initial/final map |
+| oFFN outlier-aware static group | logical block ID와 physical slot을 warp-balanced order로 배치 | logical ID semantics와 inverse를 보존 | ID sort, inverse rebuild, restore |
+| GMR row/column clustering | logical wire/index permutation으로 regular tile 점유율을 높임 | gate/control/sample/export까지 같은 bijection | planner, inverse map, changed locality |
+| multi-layer reorder의 joint grouping | commuting gate를 monomial/diagonal epoch로 묶기 | dependency/commutation proof | scheduler, changed FP order audit |
+| Moderate-SpMM regular core + residual | common locality kernel + irregular candidate cleanup | 두 경로가 complete orbit을 합쳐 정확히 덮음 | partition, residual launch, merge |
+
+작은 \(2\times2/4\times4\) gate matrix 자체의 row/column을 임의로 정렬하는
+것은 mainline 전략이 아니다. 이는 state basis까지 함께 바꾸지 않으면 다른
+unitary이며, basis를 함께 바꾸면 모든 후속 gate conjugation과 복원 비용이
+생긴다. 따라서 “matrix reordering” 결과는 wire/index/layout/schedule
+reordering과 approximate basis adaptation으로 명확히 분리해 보고한다.
+
 ### 3.4 Basis adaptation
 
 full local-basis change와 conjugated gate execution 자체는 exact하게 표현할 수
@@ -398,6 +874,30 @@ full local-basis change와 conjugated gate execution 자체는 exact하게 표�
 를 비교한다. RDM, eigendecomposition, gate conjugation, transformed matrix
 classification, top-\(k\), inverse basis와 checkpoint 비용을 모두 charge한다.
 같은 target \(F\)에서 fixed-basis pruning보다 이기지 못하면 S7을 제거한다.
+
+### 3.5 Reordering comparison and kill matrix
+
+각 회로는 원래 순서를 denominator로 두고 다음을 누적 조합하기 전에 하나씩
+분리한다.
+
+1. `R0 original`: identity wire, original gate order, sorted logical IDs
+2. `R1 wire`: static qubit placement만
+3. `R2 schedule`: proof-valid gate scheduling만
+4. `R3 block`: physical slot/group regularization만
+5. `R4 wire+schedule+block`: exact 조합
+6. `R5 basis`: R4 위 opportunity-triggered basis adaptation
+7. `R* offline oracle`: small circuit upper bound, production 결과 아님
+
+각 row는 preprocessing, payload transpose, frame boundary, inverse restore,
+peak workspace를 포함한 end-to-end time을 보고한다. 다음 중 하나라도
+만족하지 못하면 controller candidate에서 제거한다.
+
+- dense/full-state differential 또는 registered fidelity contract 통과
+- transform 후 \(\rho_b,\rho_a,\rho_{\mathrm{in}},\rho_o,\chi\) 변화가
+  실제 trace에 관측
+- avoided payload/DRAM byte가 transform byte보다 큼
+- same-scope wall time 또는 peak memory 중 적어도 한 축 Pareto improvement
+- held-out family에서 catastrophic regression을 dense fallback으로 제한
 
 ## 4. Architecture와 interface
 
@@ -634,19 +1134,27 @@ subtask로 흡수한다.
 
 | CP | 산출물 | 현재 상태 | pass condition | 실패 시 |
 |---|---|---|---|---|
-| C0 | scope/literature/paper-format freeze | **PARTIAL — FORMAT/BUILD PASS** | paper build, intro table, four-panel overview, 61-work ledger, contract freeze | claim 축소/문헌 갱신 |
-| C1 | clean source + reproducible baseline | **BLOCKED** | Git SHA, strict build/tests, env manifest, cuStateVec denominator | 성능 측정 금지 |
-| C2 | exact correctness authority | **PARTIAL** | structural false-zero 0, q≤20 exhaustive/randomized differential | mechanism 수정 |
-| C3 | density/evidence observability | **PARTIAL** | planner-on digest-matched timed/replay/trace, three densities와 \(\chi\) | 성능 claim 금지 |
-| C4 | production exact sparse engine | **PARTIAL** | no \(O(L)\) planner metadata, exact peak accounting, strong baseline | approximate 구현 보류 |
-| C5 | exact transformation planner | **PARTIAL** | wire/schedule/block semantics + net-time ablation | losing transform 제거 |
-| C6 | approximation contract/ledger | **NOT STARTED** | transactional receipt, conservative bound, dense checkpoint violation 0 | approximate campaign 중단 |
-| C7 | approximate scheme portfolio | **NOT STARTED** | S5–S8 isolated correctness/cost tests | loser scheme 제거 |
-| C8 | Jetson calibration | **MEASURED EXACT FAIL; REDESIGN** | disjoint calibration table, stable crossover, natural workloads | controller 보류 |
-| C9 | fidelity-tier Pareto campaign | **NOT STARTED** | achieved targets + sealed raw/processed/CI | target별 negative result 보고 |
-| C10 | joint controller | **PARTIAL exact auto only** | policy overhead/regret/OOD gate | fixed best policy 사용 |
-| C11 | paper artifact freeze | **DRAFT — 12-PAGE CHECK PASS** | all claims trace to raw hash, ≤12 pages, visual/citation audit | 미닫힌 claim 삭제 |
+| C0 | scope/literature/paper-format freeze | **PASS — CURRENT CONTROLLER/DD/N:M/PREVIOUS-PAPER FORMAT VERIFIED; SUBMISSION REFRESH OPEN** | paper build, readable intro table, four-panel overview + component zooms, literature ledger, contract freeze | claim 축소/문헌 갱신 |
+| C1 | clean source + reproducible baseline | **BASELINES IMPLEMENTED; RESEAL OPEN** | clean Git SHA, strict build/tests, env manifest, cuStateVec denominator | production claim 금지 |
+| C2 | exact correctness authority | **IMPLEMENTED/TESTED; CLEAN-SHA ACCEPTANCE OPEN** | structural false-zero 0, q≤20 exhaustive/randomized differential | mechanism 수정 |
+| C3 | density/evidence observability | **PARTIAL — FOUR-DENSITY A/B + PROFILE + EXPLORATORY q18–q26 BINDING COMPLETE** | planner-on digest-matched timed/replay/trace, four densities와 \(\chi\) | 성능 claim 금지 |
+| C4 | production exact sparse engine | **PARTIAL — SORT/DIRECT-PUBLISH/GATE-SCRATCH + EXPLORATORY q18–q26 COMPLETE; STRONG-BASELINE GATE OPEN** | no \(O(L)\) planner metadata, exact peak accounting, strong baseline | production approximate claim 보류 |
+| C5 | exact transformation planner | **EXPLORATORY R0/R1/R2/R4 COMPLETE; R3/R5 OPEN** | wire/schedule/block semantics + net-time ablation | losing transform 제거 |
+| C5D | exact payload structural sharing | **NOT IMPLEMENTED — LITERATURE/DESIGN GATE OPEN** | collision-verified equality, refcount/COW rollback, \(\rho_u\) frontier | dedup claim 제거 |
+| C6 | approximation contract/ledger | **CORE IMPLEMENTED/TESTED; PRODUCTION VALIDATION OPEN** | transactional receipt, conservative bound, dense checkpoint violation 0 | approximate claim 봉인 |
+| C7 | approximate scheme portfolio | **RETAINED-MASS + MASS-EPOCH ROI CONTROLLER EXPLORATORY COMPLETE; GPU AMPLITUDE/BASIS/CODEC OPEN** | S5–S8 isolated correctness/cost tests | loser scheme 제거 |
+| C8 | Jetson calibration | **V4 TELEMETRY RUNNER/PROCESSOR + DIRTY-SOURCE q22 REHEARSAL PASS; CLEAN-SOURCE/MULTI-GATE TABLE OPEN** | disjoint calibration table, stable crossover, natural workloads | controller 보류 |
+| C9 | fidelity-tier Pareto campaign | **SCHEMA-V3 RUNNER/PROCESSOR + q22/NATURAL 5×5 SCHEDULE/SMOKE PASS; CLEAN FULL RUNS OPEN** | achieved targets + sealed raw/processed/CI | target별 negative result 보고 |
+| C10 | joint controller | **EXACT AUTO + ANALYTIC MASS-EPOCH ROI IMPLEMENTED; CALIBRATED/LEARNED/ORACLE REGRET OPEN** | policy overhead/regret/OOD gate | fixed best policy 사용 |
+| C11 | paper artifact freeze | **DRAFT — CONTROLLER PIPELINE + 12 BODY-PAGE BUILD PASS; PRODUCTION EVIDENCE OPEN** | all claims trace to raw hash, ≤12 body pages excluding references, visual/citation audit | 미닫힌 claim 삭제 |
 | C12 | Perlmutter promotion | **GATED** | local acceptance + 1 GPU reproduction | M2/M3 중단 |
+
+dependency는 단순 직렬이 아니다. C6/C7의 correctness prototype과 C9의
+exploratory smoke는 C4 production speed gate 전에 허용한다. 다만 approximate
+performance claim, joint controller 학습, NVMe/MPI/Perlmutter 승격은
+`C1 clean reseal + C2 + C3 + C4`를 모두 요구한다. 이 구분은 이미 수행한
+vertical slice를 숨기지 않으면서도 실패한 exact production path 위에 논문
+headline을 쌓지 않게 한다.
 
 ### C0 — Scope, literature, Previous Papers format
 
@@ -659,78 +1167,208 @@ subtask로 흡수한다.
 - four-panel research architecture 추가
 - exact/fidelity contract를 Background/Design/Evaluation에 연결
 - oFFN/SparseInfer/Grasp와 AALC/SC19/TruSTS/Maestro primary-source delta
-- `make -C paper check` 통과: 12 pages, US-Letter, embedded fonts,
+- multi-layer tensor reorder, Mera operator sparsity, BlkQSim storage-order
+  baseline을 state sparsity와 구분
+- current-binary mass-epoch/ROI-v2 density–speed–memory 및
+  speed–memory–fidelity Introduction teaser로 교체
+- exact authority, bounded approximation, DD sharing, AI N:M/reordering,
+  activation prediction과 quantum exact/budgeted family를 분리한 intro table
+- four-panel research architecture와 numbered exact-lane component zoom
+- same-binary controller A/B JSON을 hash-bound TeX macro로 자동 연결
+- `make -C paper check` 통과: OSDI 기준 본문/그림/표 12 pages 이하
+  (references 별도), US-Letter, embedded fonts,
   unresolved citation/reference와 overfull box 0
 - full PDF page-image visual audit와 four-panel title/layout 교정
 
 남은 pass:
 
-- intro teaser를 최종 measured two-panel figure로 교체
+- exploratory Table 8은 qualified five-tier campaign 뒤 Pareto plot으로
+  교체하고 workload×tier 전체 수치는 artifact CSV/JSON/appendix source에
+  유지한다.
 - public system name freeze
 - full evaluation 전과 submission 30일 이내 literature refresh
 
 ### C1 — Reproducible source and baselines
 
-1. 사용자 remote를 추정하지 않고 local Git을 초기화하고 clean SHA를 만든다.
-2. compiler/CUDA/CMake/Ninja/json/CUB/cuQuantum version과 source hash를 봉인한다.
-3. Release `-Wall -Wextra -Werror`, CTest, CPU ASan/UBSan,
+완료:
+
+- 기존 Git baseline과 strict CMake/Ninja build
+- CUDA 13용 SBSA cuQuantum 26.06/cuStateVec 1.14 non-root 설치
+- cuStateVec backend, sparse→cuStateVec conversion, conversion microbenchmark
+- CPU/custom dense/cuStateVec full-state differential과 CLI integration test
+- environment capture script와 source/config digest
+
+남음:
+
+1. 현재 worktree의 final source/paper/test audit를 통과한 뒤 한 clean SHA로
+   봉인한다.
+2. 그 SHA에서 compiler/CUDA/CMake/Ninja/json/CUB/cuQuantum version과 build
+   fingerprint를 다시 캡처한다.
+3. Release `-Wall -Wextra -Werror`, 전체 CTest, CPU ASan/UBSan,
    CUDA memcheck/initcheck/racecheck/synccheck를 하나의 manifest로 묶는다.
-4. cuStateVec backend를 구현하고 CPU/custom dense/full-state differential을
-   통과시킨다.
-5. qblaze/Q-GPU/codec/basis baseline version과 timing scope를 registry에 고정한다.
+4. qblaze/Q-GPU/codec/basis baseline version과 timing scope를 registry에 고정한다.
+5. false `sha256:`처럼 digest algorithm을 잘못 표기하는 evidence field가
+   없는지 schema audit를 통과한다.
 
 ### C2 — Exact correctness
 
-1. backend-internal structural false-zero counter 구현
-2. support certificate exhaustive mask test
-3. one/two-target, all target placements, controls와 nonfinite test
-4. frame/queue/materialization/export/sample boundary test
-5. pre-publication rollback과 post-publication poisoned-state fault injection
-6. auto conversion의 exact digest test
+구현/테스트 완료:
+
+1. backend-internal structural false-zero witness/counter와 fault injection
+2. support certificate mask test
+3. one/two-target, target placements, controls, signed-zero/subnormal/nonfinite
+4. frame/queue/materialization/export/sample boundary
+5. pre-publication rollback과 post-publication poisoned-state failure
+6. sparse→dense conversion의 exact state/support digest
+7. v12 budgeted 72 record의 독립 payload witness authority와
+   false-zero/veto 0 계측
+8. exact q18–q26 15개 cell의 30개 full-state replay, \(F=1\),
+   structural false-zero 0
+
+남은 acceptance는 clean production SHA에서 q4–q20 randomized/exhaustive
+matrix를 다시 봉인하는 것이다.
 
 false-zero 1건이면 C3 이후 실험을 중단한다.
 
 ### C3 — Density and evidence
 
-1. planner-on을 production default로 고정
-2. timed/correctness/support replay를 동일 digest로 join
-3. \(\rho_a,\rho_b,\rho_{\mathrm{in}},C/A\) per-gate trace
-4. certificate/orbit/candidate/survivor/skip counter
-5. logical/requested/physical peak와 DRAM byte
-6. trace-on overhead를 timing result에서 분리
+완료된 기반은 timed/correctness role 분리, semantic/policy digest join,
+gate trace, active/final/peak block density, candidate/support counter와 raw hash
+manifest다. 네 density의 sorted-inverse same-binary A/B와 같은 binary/argv의
+Nsight pair도 raw manifest와 processed SHA-256으로 묶었으며, profiler 결과는
+`exploratory_only`와 `promotion_eligible=false`를 강제한다. 같은 정책으로
+q18–q26 exact 420-task schedule도 raw inventory, 150 paired record, 30
+timer-external full-state replay와 processed SHA-256까지 봉인했다.
+
+남음:
+
+1. planner-on을 production campaign policy로 명시하고 CLI default 여부를
+   paper와 schema에 그대로 기록한다.
+2. timed/correctness/support replay를 동일 digest로 join한다.
+3. \(\rho_a,\rho_b,\rho_{\mathrm{in}},\rho_o,C/A\)를 per-gate trace로 완성한다.
+4. certificate/orbit/candidate/survivor/skip counter를 모든 backend에 맞춘다.
+5. logical/requested/allocator physical peak와 profiler DRAM byte를 분리한다.
+6. trace-on overhead를 timing result에서 분리한다.
 
 ### C4 — Production exact engine
 
 1. canonical owner atomic append를 deterministic owner-flag/scan/scatter로 교체
-2. active-ID sorted inverse의 모든 runtime path에서 \(O(L)\) directory 제거
-3. reusable candidate/sort/scan workspace와 physical pool residency 계측
-4. fused exact any-nonzero classifier와 actual-value nonzero witness 비교
-5. q62/b12/A=1→2→1 capacity smoke
-6. internal/external/2-target density crossover 재측정
-7. exact favorable 1.5×와 adverse auto overhead 10% gate 재평가
+2. **부분 완료:** sorted publication의 중복 inverse radix sort를
+   transactional strictly-increasing validation으로 교체했다. 정렬되지 않은
+   경로는 generic radix build로 fail closed한다.
+3. **완료:** all-active external candidate의 exact count 뒤 candidate
+   payload/logical buffer를 직접 publish한다. partial-active는 기존
+   deterministic compaction으로 fallback하고, failure는 rollback한다.
+4. **KEEP/KILL 판정 완료:** gate-orbit/audit scratch와 deterministic compaction의
+   index/sorted-ID/sorted-index/active-flag/scan-offset 5개 array는 resident
+   high-water workspace로 재사용한다. Compaction workspace 증가는 gate
+   commit 뒤에만 승격되며 cold/warm allocation-fault sweep, rollback,
+   reinitialize와 retained/peak accounting을 FP32/FP64, b1/b3 cancellation
+   geometry까지 검증했다. 반면 candidate payload/ID/phase와
+   sparse-inverse publication은 **수동 resident pool 대상에서 KILL**한다.
+   이 버퍼들은 transactional gate에서 old generation과 candidate generation이
+   동시에 살아야 하고, 성공 시 candidate가 곧 committed generation이 되므로
+   소유권을 유지한 pool은 losing/old generation을 추가로 붙잡아 peak를
+   악화시킨다. 이후 allocator 최적화는 소유권을 바꾸지 않는 stream-ordered
+   temporary arena 또는 CUDA allocation-latency 제거가 measured
+   time/peak Pareto improvement를 동시에 보일 때만 재개한다.
+5. fused exact any-nonzero classifier와 actual-value nonzero witness 비교
+6. q62/b12/A=1→2→1 capacity smoke
+7. internal/external/2-target density crossover 재측정
+8. exact favorable 1.5×와 adverse auto overhead 10% gate 재평가
+
+현재 v12 planner-on exact에서 affine reversible은 0.785×이고 natural
+fixed-Hamming은 0.549×이므로 gate는 여전히 닫혀 있다. redundant inverse
+sort 제거는 external-H mechanism A/B의 네 density paired-median 기하평균
+1.171×, Nsight kernel-time 2.036× 감소로 원인을 확인했다. all-active direct
+publication은 같은 네 density에서 geometric-mean 1.047×와 peak-allocation
+1.50–1.68× 감소를 보였지만 full-density time은 0.970×였고 paired profile의
+CUDA API total은 오히려 5.46% 늘었다. 모두 clock 미고정 single-gate
+exploratory result이므로 production 승격 근거가 아니다.
+
+gate scratch reuse를 포함한 q18–q26 exact scaling에서는 세 family 모두
+q18 median이 0.723/0.594/0.491×로 느렸고 q20에서 처음 1을 넘었다.
+q26 median은 142.671/94.458/43.457×, peak 절감은
+99.996/99.932/90.509%였지만, heavy-tail q20 peak는 dense보다 3.551×
+컸다. 150 pair의 6.578× geometric mean도 bounded/small-support 세 family,
+single seed/block, unlocked clocks의 exploratory 결과다. 그러므로 C4는
+production pass가 아니다. 같은 binary의 q20/b8/external-H FP32
+gate-scratch reuse A/B(5 warm-up, 50 samples)는 density
+1/64, 1/16, 1/4, 1에서 각각 1.004/1.006/0.992/1.023×에 그쳤고 retained
+bytes는 증가했다. 따라서 resident metadata/CUB scratch는 allocation churn
+제거를 위해 유지하되 이를 headline speedup으로 주장하지 않는다. 다음 C4
+gate는 fixed-clock multi-seed/thermal block에서 held-out natural 및 adverse
+family, dense-auto overhead를 함께 재측정하고, logical requested capacity와
+process-global CUDA default-pool reservation을 분리해 보고하는 것이다.
 
 ### C5 — Exact transformations
 
-1. static qubit placement greedy/beam/ILP oracle
-2. proof-valid DAG scheduler
-3. payload-stationary frame/queue/forced materialization
-4. physical slot/block order
-5. original mapping으로 canonical export
-6. preprocessing/restore 포함 end-to-end ablation
+1. **탐색 완료:** static R1 wire placement, proof-valid R2 DAG schedule,
+   R4 wire+schedule과 canonical inverse export의 charged end-to-end ablation
+2. static qubit placement greedy/beam/ILP oracle
+3. epoch-wide gate–qubit hypergraph planner
+4. payload-stationary frame/queue/forced materialization
+5. R3 physical slot/block order와 regular-core/residual partition
+6. R5 basis adaptation/rotation/conjugation/restore
+7. preprocessing/restore 포함 end-to-end ablation
+
+q18 세 family의 12개 R0/R1/R2/R4 correctness cell은 dense final-state 대조와
+false-zero 0을 통과했다. R1의 charged speedup은 phase-locality 0.946×,
+number-conserving 1.061×, QFT 0.995×였다. phase-locality의 block density는
+3.125%→1.5625%, backend peak는 29.14% 줄었지만 변환/복원 비용 때문에 느렸다.
+R2는 0.748/0.892/0.782×, R4는 0.744/0.956/0.774×여서 one-shot policy에서
+prune한다. raw schedule/records/summary SHA-256은 각각
+`a943df76a4504f0de73dd0b3da0e9a2375c920a8e9bb87d0320af09369f2e3a9`,
+`9fa5a702fbfa3049ab8950913dddcd362898aafacc9c3f6f52b545aa2d4bc247`,
+`abfef4b72b52ef5af3161090e6d16638acc37a8d677d703897426f5d066a10f6`다.
+R3는 runtime physical ordering/byte accounting 부재, R5는 basis receipt
+부재로 실행하지 않았고 명시적으로 blocked 상태를 기록했다. 모든 결과는
+clock 미고정 exploratory smoke다.
 
 transform은 dense oracle를 통과해도 net time 또는 peak memory를 개선하지 못하면
 main controller option에서 제거한다.
 
+### C5D — Exact payload structural sharing
+
+기존 candidate-ID deduplication과 zero-block suppression을 “payload
+deduplication”이라고 부르지 않는다. 이 checkpoint는 QuIDD/QMDD/MQT
+DDSIM/FlatDD/LIMDD의 canonical sharing precedent를 인정하고, packed GPU
+block substrate에서 다음의 더 제한된 mechanism을 검증한다.
+
+1. immutable payload interning과 reference count
+2. strong hash candidate lookup 뒤 full bytewise equality
+3. normalized phase tag를 포함한 canonical identity
+4. gate write 전 copy-on-write와 publication/rollback 원자성
+5. collision, `+0/-0`, subnormal, `NaN/Inf`, stale reference와 allocation
+   failure test
+6. identical payload storage와 identical gate-orbit computation reuse를
+   분리; 후자는 orbit/control/gate/phase digest가 모두 같을 때만 허용
+7. \(\rho_u=U/A\), sharing ratio, hash/equality/COW time, peak/persistent
+   memory와 dense/DD baseline 비교
+
+near-duplicate/epsilon merge는 exact C5D가 아니다. 별도의 approximation
+receipt로 local error를 측정하고 C6 ledger가 승인해야 한다. C5D가 구현되지
+않으면 논문 제목·abstract·contribution에서 “deduplication system”을
+주장하지 않고 future portfolio로만 남긴다.
+
 ### C6 — Approximation ledger
 
-1. `AccuracyContract`와 `ApproximationReceipt` type
-2. projection/codec local error 계산
-3. conservative trace-distance budget
-4. state+ledger transactional publish/rollback
-5. budget-exhausted exact fallback
-6. overlap/squared-overlap/retained-mass schema
-7. every-gate q≤20 dense checkpoint validator
-8. adversarial debit/stale receipt/fault test
+구현/테스트 완료:
+
+1. immutable `AccuracyContract`, `ApproximationReceipt`, `AccuracyLedger`
+2. projection removed-mass interval과 conservative trace-distance debit
+3. state+ledger transactional publish/rollback
+4. budget-exhausted/nonfinite/arithmetic exact fallback
+5. overlap/squared-overlap/retained-mass/relative-\(L_2\)/norm schema
+6. CPU/GPU adversarial debit, stale digest, allocation/fault test
+
+남음:
+
+1. codec pre/post local-error receipt
+2. q4–q20 every-gate dense-checkpoint production validator
+3. **완료:** CPU SHA-256과 CUDA `fnv1a64x4-v1` algorithm/scope를 정직하게
+   serialization하고 receipt/harness가 이를 검증
+4. clean-SHA five-tier violation=0 reseal
 
 한 target violation이라도 나오면 bound/implementation을 수정한 새 clean
 campaign 전까지 approximate performance 숫자를 봉인하지 않는다.
@@ -739,29 +1377,157 @@ campaign 전까지 approximate performance 숫자를 봉인하지 않는다.
 
 구현 순서:
 
-1. block \(L_2\)-norm pruning
-2. global/segmented top-\(k\)와 retained-mass selection
-3. duplicate/collision deterministic reduction
-4. basis-adaptive RDM/rotation/conjugation
-5. lossless zero suppression + lossy codec baseline
+1. **완료:** CPU block \(L_2\)-norm와 CPU/GPU block retained-mass pruning
+2. **완료:** signed-monomial bypass와 generic support-only exact
+   classifier/witness 구현, 차분·fault-injection·CLI A/B micro 완료
+3. **CPU oracle 완료:** global amplitude retained-mass top-\(k\). deterministic
+   tie, duplicate/shape reject, NaN fail-closed, signed-zero/subnormal,
+   repeated projection과 모든 fidelity tier를 테스트했다.
+4. GPU global/segmented amplitude top-\(k\) 및 subtile retained-mass publication
+5. duplicate/collision deterministic reduction
+6. basis-adaptive RDM/rotation/conjugation
+7. lossless zero suppression + lossy codec baseline
+8. **탐색 구현/검증:** gate-semantic mass epoch, static ROI upper-bound veto,
+   actual-deletion ROI veto, OOD exact fallback와 scoped workspace retirement
 
 각 scheme은 selection/sort/4k·8k temporary support/RDM/codec workspace까지
 peak memory에 넣는다. 같은 target에서 exact 또는 단순 top-\(k\)에 speed/memory
 둘 다 지면 제거한다.
+
+v12에서 block retained-mass는 fidelity contract를 모두 지켰고 독립
+structural-zero witness도 false-zero/veto 0을 기록했다. 그러나 speedup은
+0.282–1.053×였고 affine-reversible의 네 exploratory point만 1을
+근소하게 넘었다. 그 네 점은 모두 approximate block을
+0개 삭제하고 fidelity 1을 유지했으므로 accuracy relaxation의 인과적 승리가
+아니다. QAOA/QFT/random 같은 dense화 family는 계속 큰 time/memory 손실을
+보였다. 따라서 fixed-interval retained-mass는 현재 production candidate가
+아니며 다음 ablation을 통과해야 한다.
+
+- **완료:** signed-monomial gate에서 payload scan, generic no-projection
+  gate에서 norm/sort를 우회하되 exact classifier+witness 유지
+- **탐색 완료:** legacy fixed-retain, fixed-scoped, mass-epoch-scoped 3-way
+  same-binary A/B. mass v2는 legacy 대비 전체/favorable/adverse runtime
+  1.337/1.678/1.065×지만 random 0.990×와 heavy-tail fixed 대비 persistent
+  0.897×를 남겼다.
+- projection interval 1/2/4/8/16/32 전체 sensitivity와 offline epoch oracle
+- full sort 대신 histogram/select 또는 segmented/subtile selection
+- candidate upper bound, measured selection/byte cost와 uncertainty까지
+  포함해 expected future saving이 pruning cost보다 작은 경우 exact 유지
+- workspace 재사용 후에도 peak가 dense를 넘으면 해당 density에서 disable
 
 ### C8 — Calibration
 
 calibration seed/family는 evaluation과 분리한다.
 
 - gate semantic signature
-- three densities and candidate expansion
+- four densities and candidate expansion
 - block size/precision/hardware
 - transform/strategy cost
 - remaining horizon와 conversion cost
 
-현재 schema-v2 한 gate 1-D density curve와 irreversible dense switch는 partial
-구현이다. multi-class table이 learned model보다 먼저다. learned selector는
-table을 이긴 뒤에만 유지한다.
+production curve는 schema-v3 exact-policy digest와 다음
+`finiteness_precondition` 중 하나를 함께 봉인한다.
+
+- `none`: 해당 gate/path가 state-finiteness certificate를 요구하지 않는다.
+- `known_finite_certificate`: 유효한 cached certificate가 있는 동안만 곡선을
+  적용한다. 일반 산술 gate 뒤 certificate가 무효화되면 같은 diagonal
+  signature라도 이 곡선은 OOD다.
+- `runtime_scan_included`: finite-sensitive diagonal
+  support-nonexpanding path가 certificate를 재구축하는 device-wide scan을
+  `ApplyGate`의 timed scope 안에서 수행한 곡선이다. benchmark는 timed call
+  전에 cached certificate만 무효화하고, 실제 scan 비용은 timer 밖으로
+  빼지 않는다.
+
+Gate가 finite certificate를 요구하지 않으면 `none`만 match하고, 요구할 때는
+`known_finite_certificate`가 실제 cached certificate와 함께 있거나
+`runtime_scan_included` 곡선이어야 한다. 이 두 curve를 평균하거나 fresh-state
+known-finite 결과로 steady-state diagonal suffix를 가격하지 않는다.
+precondition이 없거나 다르면 selector는 fail closed하고 sparse generic path를
+유지한다. production calibration은 cold/fresh certificate와
+steady-state scan-inclusive case를 분리해 domain coverage, scan count/byte,
+P50/P99/P99.9와 suffix amortization을 보고한다.
+
+현재 schema-v3 one-way switch, cuStateVec conversion benchmark, full gate
+signature, multi-signature portfolio, policy-sealed builder와 OOD fail-closed
+경로가 구현됐다. 남은 것은 scan-inclusive curve의 production 봉인,
+evaluation-disjoint 5×5 calibration table, transform 및 remaining-horizon
+feature, measured uncertainty/hysteresis다. 현재 sealed fidelity,
+direct-publication, support-only와 exact q-scaling artifact는 이
+finite-precondition campaign보다 먼저 생성됐으므로 diagonal fast-path
+성능 근거로 재해석하지 않는다. learned selector는 table을 이긴 뒤에만
+유지한다.
+
+2026-07-26 `v3-auditable-exploratory`는 이 경계의 현재
+**감사 가능한 mechanism campaign**이다. q22/FP32/\(b=12\)/external RZ,
+네 block density와 다섯 crossed process-launch block에서 context당
+10 warm-up/100 sample을 수집했다. 실행 전 21개 launch의 argv와
+on/off 순서, UTC와 monotonic interval을 manifest에 선언했고, 8,000개 timed
+row, 80개 finalize row, 10개 timer-external correctness replay와 40개
+dense/sparse full-state differential을 독립 processor가 다시 검증했다.
+통계 단위는 개별 gate가 아니라 block-P50이며 다섯 paired ratio의 geometric
+mean과 \(5^5=3{,}125\)개 deterministic exhaustive paired-bootstrap 95% CI를
+보고한다.
+
+| Block density | fast-off / fast-on GM [95% CI] | cuStateVec / fast-on GM [95% CI] | fast-on current / peak 절감 |
+|---:|---:|---:|---:|
+| 1.5625% | 1.346 [1.325, 1.368]× | 4.694 [4.302, 5.273]× | 98.41% / 96.85% |
+| 6.25% | 1.249 [1.227, 1.265]× | 3.751 [3.563, 4.001]× | 93.71% / 87.46% |
+| 25% | 2.445 [2.406, 2.487]× | 2.177 [2.085, 2.290]× | 74.90% / 49.90% |
+| 100% | 1.284 [1.216, 1.324]× | 0.353 [0.337, 0.369]× | -0.31% / -100.31% |
+
+여기서 절감률은 backend가 보고한 논리적 current/peak allocation이며 CUDA
+context, default mempool backing, process RSS나 시스템 전체 메모리는 아니다.
+fast-on은 네 density에서 필수 finiteness scan을 모두 timed scope 안에서
+수행하고 support를 확장하지 않는 active payload만 갱신했다. 1.5625%에서
+534,232/1,058,520 byte만 사용했지만 full density에서는
+33,657,112/67,211,544 byte로 dense의 33,554,432/33,554,432 byte보다
+나빴다. 따라서 low-density의 계산/payload 생략과 high-density dense
+fallback이 모두 필요하다는 crossover가 확인됐다. 다만 raw schema에는
+실행/생략 FLOP, 정확한 payload/metadata traffic, scan byte/분리 시간이 없어
+이를 추정하지 않는다.
+
+correctness replay의 최대 FP32 relative-L2는
+\(3.528\times10^{-8}\), 최대 norm drift는 \(1.031\times10^{-8}\),
+최소 squared fidelity는 \(0.9999999999999988\)이며 finite/shape/semantic
+identity, 40개 fast-on/off final-bit digest pair와 false-zero 0건을 모두
+통과했다. raw manifest SHA-256은
+`04dcf376a235af16085d6f888d49ff2337e72c2f0939d0dc1e10462984ef6d81`,
+raw inventory는
+`cb5581fff0e22d29d5ef833dbe97eba700b6e96cd6d28a9fd3340649815bdc7d`,
+frozen runner/config/binary는 각각
+`b7c86ac3bf9d3b9e1df36b4f6e250cc43360e72bf73bea76fb224ba10f9e37b9`,
+`6c59df225ae835c9217ce0b31810d5472ea9fae5c5b050ed008de444c63cbcc3`,
+`e6b4f0176d98cfccfcc054a7e14059e0f074fb76411536c1d1d6b513d14e0154`다.
+canonical processed summary SHA-256은
+`ff0ffed0fcce428ddf2e1bf3aeaf95e2f650d62b7a1e83489d074c6eb184dd92`이고,
+두 독립 unique output의 byte-identical 재생성을 확인했다.
+
+이 결과는 read-only fixed-clock preflight는 통과했지만 launch 중 trusted
+telemetry를 join하지 않았고 source가 dirty이며 한 gate/geometry/precision만
+포함하므로 계속 `exploratory_only`, `promotion_eligible=false`다. 따라서
+paper headline, C8 pass나 Perlmutter 승격 근거가 아니다. `runtime-scan-v2`는
+launch order와 replay가 없는 선행 탐색으로만 보존하고 v3가 mechanism
+감사의 정본이다. v3에서 드러난 결손을 닫기 위해 v4는
+`/usr/bin/tegrastats` 200 ms sample과 sysfs를 모든 timed/replay interval에
+bracket/join하고 preflight, telemetry qualification, source cleanliness와
+promotion 결정을 서로 재검증하도록 구현했다. 다음 acceptance는 clean
+source에서 FP32/FP64, internal/mixed/external diagonal, 여러 semantic digest와
+held-out suffix를 교차하는 것이다.
+
+그 v4 수집기와 fail-closed processor까지 현재 구현·테스트했다.
+`/usr/bin/tegrastats`의 root-owned/non-writable executable identity와
+SHA-256, 200 ms raw line, 같은 시점의 read-only sysfs clock/thermal 값을
+봉인하며 timed/replay 20개 launch 각각에 pre/post sample을 요구한다.
+config/platform/binary/runner/helper/dynamic dependency, raw inventory와
+source cleanliness도 서로 독립적으로 재검증한다. q22 production-mode
+rehearsal은 21/21 launch, 858 sample, 20/20 strict bracket, throttle 0,
+최소 thermal-trip margin 59.5°C, 40개 differential과 false-zero 0을
+통과했다. hardware qualification은 PASS였지만 dirty source 하나 때문에
+paper promotion은 fail-closed했다. processor는 block-P50 GM,
+\(5^5=3{,}125\) exhaustive CI, P50/P99/P99.9, backend-owned requested
+capacity와 process-global CUDA pool 제외를 byte-identical하게 재생성했다.
+이 rehearsal은 clean-source canonical artifact가 아니므로 위 v3 수치의
+대체 paper claim으로 쓰지 않는다.
 
 ### C9 — Fidelity-tier campaign
 
@@ -778,12 +1544,41 @@ table을 이긴 뒤에만 유지한다.
 
 target miss는 실패 cell로 남기고 target 값으로 clamp하지 않는다.
 
+v12 direct-counter smoke 뒤 같은 바이너리의 legacy/fixed/mass-epoch v2
+3-way campaign까지 닫았다. mass v2의 workload 전체 minimum achieved
+squared fidelity는 F99.99/F99/F95/F90에서
+0.999900/0.990035/0.950195/0.900391이고 false-zero 0이다. 각 mode는
+36 warm-up+72 timed+36 correctness task를 완료했지만 one seed, one thermal
+block과 2 timed repetition의 exploratory 결과다.
+production C9는 10 warm-up/100 measured repetition, 5 seed×5 thermal block,
+planner/transform policy freeze, sampling/observable metric과 여러 scheme을
+요구한다. v12/v2의 degenerate bootstrap interval과 P99/P99.9는 논문에 쓰지 않는다.
+
+현재 schema-v3 C9 runner와 processor는 두 production slice를 고정한다.
+
+- q22/FP64/\(b=8\) heavy-tail-monomial은 dense cuStateVec, exact sparse,
+  F99.99/F99/F95/F90의 6개 scheme을 pair-contiguous random order로
+  `1,500 warm-up + 15,000 measured + 30 correctness replay`에 배치한다.
+- q18/FP64/\(b=8\) natural suite는 fixed-Hamming, QAOA ring, seeded QFT의
+  favorable/transitional/adverse 세 family를 같은 여섯 scheme으로
+  `4,500 warm-up + 45,000 measured + 90 correctness replay`에 배치한다.
+
+두 slice 모두 5 seed×5 thermal block×100 measured repetition이며, processor는
+suite별 exact cardinality, P50/P99/P99.9, crossed 95% bootstrap,
+backend-owned current/peak requested capacity, achieved fidelity와 false-zero
+0을 fail-closed 검증한다. 실제 q8 heavy-tail과 q10 natural smoke는 read-only
+preflight, trusted telemetry, timed/replay join과 hardware PASS를 통과했지만
+smoke/dirty source이므로 promotion은 거부됐다. production schedule/replay
+digest와 immutable resume/no-clobber도 검증했다. 남은 순서는 clean-SHA에서
+두 full run을 봉인하고 processed summary와 paper table을 재생성하는 것이다.
+q22 synthetic slice만으로 C9를 PASS 처리하지 않는다.
+
 ### C10 — Joint controller
 
 입력:
 
 - gate algebra/locality/control
-- \(\rho_a,\rho_b,\rho_{\mathrm{in}},C/A\)
+- \(\rho_a,\rho_b,\rho_{\mathrm{in}},\rho_o,\rho_u,C/A\)
 - certificate coverage/frame depth
 - recent stage time/bytes
 - remaining fidelity budget/horizon
@@ -808,6 +1603,21 @@ baseline:
 
 primary metric은 end-to-end regret, selector overhead, target violation,
 conversion count/byte다. OOD에서는 table/dense exact로 fail-closed한다.
+
+exact multi-signature portfolio와 conversion failure/OOD/provenance test는
+완료됐다. analytic mass-epoch controller도 immutable opportunity digest,
+static/actual ROI veto, scoped workspace와 OOD exact fallback까지 구현하고
+same-binary exploratory A/B를 통과했다. 그러나 현재 score
+\(D H\)는 selection time, payload byte, CUB high-water와 gate별 kernel cost를
+직접 예측하지 않아 random에서 legacy 대비 0.990×, heavy-tail persistent
+memory에서 fixed 대비 0.897×라는 negative cell을 남겼다.
+
+다음 비교는 같은 feature/evidence contract에서 (1) analytic epoch planner,
+(2) SeerNet식 low-precision shadow cost predictor, (3) history/table 또는 GBDT,
+(4) offline oracle다. predictor label은 zero mask가 아니라 다음 epoch의
+survivor/orbit density와 net saved time/byte다. approximate joint selection,
+held-out regret, selector overhead와 adverse≤10% production 측정은 아직 열려
+있고 predictor는 어느 경우에도 deletion authority를 갖지 않는다.
 
 ### C11 — Paper artifact
 
@@ -836,7 +1646,7 @@ constraint/scratch는 environment variable로 받고 절대경로를 넣지 않�
 ## 7. Paper format — Previous Papers를 따라야 하는 규칙
 
 publisher class는 복사하지 않는다. 현재 USENIX style을 유지하되
-`paper/Previous Papers`의 논리·시각 문법을 따른다.
+`paper/PreviousPapers`의 논리·시각 문법을 따른다.
 
 ### 7.1 Introduction 순서
 
@@ -903,8 +1713,11 @@ TikZ/PGFPlots 또는 versioned plot script로 재생성한다.
 - adverse auto overhead ≤10%
 - persistent와 peak memory 모두 보고
 
-현재 exact system은 이 gate에 **FAIL**이다. hybrid 1.469×이고 다른 세 family가
-loss이므로 redesign 후 새 held-out run이 필요하다.
+현재 exact system은 이 gate에 **FAIL**이다. historical hybrid는 1.469×이고,
+새 planner-on cuStateVec exploratory smoke에서는 affine reversible도
+0.902×였다.
+fixed-Hamming과 adverse family는 모두 time loss이므로 redesign 후 새
+held-out/production-count run이 필요하다.
 
 ### 8.2 Approximate gate
 
@@ -929,22 +1742,47 @@ loss이므로 redesign 후 새 held-out run이 필요하다.
 
 ### 8.4 Expansion gate
 
-C8 exact/local acceptance와 C9 tier campaign이 닫히기 전 storage/distributed
+C1–C4 local acceptance와 C9 production tier campaign이 닫히기 전 storage/distributed
 implementation을 시작하지 않는다. local negative result는 숨기지 않고
 Perlmutter extrapolation을 금지한다.
 
 ## 9. 즉시 실행 순서
 
-1. paper와 plan build/audit를 닫아 C0를 완료한다.
-2. clean Git/environment/evidence freeze와 cuStateVec baseline으로 C1을 닫는다.
-3. structural false-zero counter와 production planner-on으로 C2/C3을 닫는다.
-4. reversible slowdown의 stage/DRAM 원인을 수정해 C4 exact gate를 다시 본다.
-5. static qubit placement + proof-valid scheduling을 C5로 구현한다.
-6. `AccuracyContract`/receipt/ledger를 C6으로 먼저 구현한다.
-7. block norm → top-\(k\) → basis → codec 순서로 C7을 구현한다.
-8. disjoint calibration C8 뒤에만 full five-tier C9 campaign을 실행한다.
-9. fixed policy가 충분히 강한 뒤 C10 controller를 학습/평가한다.
-10. C11 paper freeze 뒤 C12 Perlmutter로 승격한다.
+1. **완료:** paper/plan을 current-binary v12 support-witness,
+   direct-publication A/B와 exact q18–q26 scaling evidence에 맞추고
+   build/visual/citation audit를 통과했다. C0의 production measured teaser와
+   A–D component zoom figure는 열려 있다.
+2. **완료:** GPU retained-mass signed-monomial/support-only bypass,
+   독립 witness/veto, digest algorithm과 두 fast-path enable bit를
+   CLI/config/receipt evidence에 봉인했다.
+3. **부분 완료:** production planner-on exact path의 중복 inverse sort,
+   all-active direct publication, reusable gate scratch와 transactional
+   planner-compaction metadata pool을 구현했고 420-task q18–q26 exact
+   exploratory campaign을 봉인했다. Candidate payload/ID/phase와
+   sparse-inverse publication의 resident pooling은 transactional
+   old/new-generation 공존과 peak 증가 때문에 KILL했다. 다음은
+   fixed-clock multi-seed natural/adverse+auto campaign으로 C4를 판정하고,
+   소유권 보존형 stream-ordered arena는 measured time/peak Pareto 조건을
+   만족할 때만 별도 A/B한다.
+4. **부분 완료:** R0/R1/R2/R4 reordering smoke로 one-shot R2/R4를 prune했다.
+   R3 physical order와 R5 basis는 구현·receipt 뒤에만 측정한다.
+5. C6 clean-SHA every-gate acceptance와 병행해 C7의 다음 주 경로는
+   fixed-interval retained-mass가 아니라 mass-stable gate epoch당 한 번만
+   선택하는 ROI-gated block projection이다. cost predictor에는 삭제 권한을
+   주지 않고 actual mass+ledger만 commit하게 하며, GPU amplitude top-\(k\)는
+   block-packed representation에서 compute/storage 절감이 생기는 payload
+   설계 뒤로 미룬다.
+6. evaluation과 분리한 C8 calibration table을 봉인하고 위 ROI trigger와
+   dense horizon inequality를 학습 없이 먼저 평가한다.
+7. **runner/processor/schedule/smoke 완료:** final audit 뒤 먼저 source를
+   clean SHA로 봉인하고 그 SHA를 binary에 다시 embed한다. 그 다음 10/100,
+   5 seed×5 thermal block의 q22 heavy-tail six-scheme C9와 q18 natural
+   favorable/transitional/adverse suite를 각각 production artifact로
+   실행·처리한다.
+8. clean C8/C9 artifact를 generated TeX/figure와 claim manifest에 연결하고
+   full build/test/paper audit로 C1/C11을 다시 봉인한다.
+9. fixed policy가 충분히 강한 뒤 C10 approximate controller의 regret/OOD를
+   평가하고, local acceptance가 닫힌 뒤에만 C12 Perlmutter로 승격한다.
 
 ## 10. 보안과 claim 경계
 
@@ -955,4 +1793,6 @@ Perlmutter extrapolation을 금지한다.
 - 공개 저장소로 나가기 전 secret scan을 실행한다.
 - source가 없는 AURORA-Q component를 직접 통합했다고 주장하지 않는다.
 - oFFN full text가 검증되지 않은 세부는 논문/plan에서 추론으로 채우지 않는다.
-- `sparseQ` 공개 명칭은 name-freeze gate 전까지 사용하지 않는다.
+- 저장소 codename `sparseQ`는 공개 시스템명으로 쓰지 않는다.
+- 논문 working name `OrbitSparse`는 최종 trademark/domain/name-freeze
+  audit 전까지 provisional이다.

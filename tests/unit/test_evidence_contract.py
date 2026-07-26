@@ -44,9 +44,12 @@ def replay_record() -> dict[str, object]:
         "norm_drift": 1.0e-7,
         "norm_drift_tolerance": 1.0e-5,
         "fidelity": 0.9999999,
-        "structural_false_zero_events": None,
+        "structural_zero_authority": "exact_candidate_payload_witness",
+        "structural_zero_decisions": 3,
+        "structural_false_zero_events": 0,
         "structural_false_zero_measurement": (
-            "not_measured_by_final_state_export"
+            "backend_internal_prepublication_"
+            "exact_candidate_payload_witness"
         ),
     }
 
@@ -71,7 +74,8 @@ class EvidenceContractTests(unittest.TestCase):
         )
         self.assertTrue(summary["final_state_bitwise_match"])
         self.assertTrue(summary["exact_support_match"])
-        self.assertIsNone(summary["structural_false_zero_events"])
+        self.assertEqual(summary["structural_false_zero_events"], 0)
+        self.assertEqual(summary["structural_zero_decisions"], 3)
 
     def test_support_mismatch_is_never_hidden_by_accuracy(self) -> None:
         oracle = replay_record()
@@ -91,10 +95,23 @@ class EvidenceContractTests(unittest.TestCase):
         self.assertFalse(summary["final_state_bitwise_match"])
         self.assertTrue(summary["exact_support_match"])
 
-    def test_structural_false_zero_count_cannot_be_inferred(self) -> None:
+    def test_structural_false_zero_count_requires_backend_authority(self) -> None:
         replay = replay_record()
+        replay["structural_zero_authority"] = None
+        replay["structural_zero_decisions"] = None
         replay["structural_false_zero_events"] = 0
+        replay["structural_false_zero_measurement"] = (
+            "not_measured_by_final_state_export"
+        )
         with self.assertRaisesRegex(ValueError, "must not manufacture"):
+            evidence_contract.validate_final_state_evidence(
+                replay, role="variant replay"
+            )
+
+    def test_caught_structural_false_zero_rejects_replay(self) -> None:
+        replay = replay_record()
+        replay["structural_false_zero_events"] = 1
+        with self.assertRaisesRegex(ValueError, "caught a structural"):
             evidence_contract.validate_final_state_evidence(
                 replay, role="variant replay"
             )

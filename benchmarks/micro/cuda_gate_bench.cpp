@@ -1,4 +1,7 @@
 #include "sparseq/cuda_backend.hpp"
+#ifdef SPARSEQ_HAS_CUQUANTUM
+#include "sparseq/custatevec_backend.hpp"
+#endif
 
 #include <cuda_runtime_api.h>
 #include <unistd.h>
@@ -17,12 +20,14 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -43,6 +48,11 @@ namespace {
 #define SPARSEQ_CUDA_BUILD_FINGERPRINT "unknown"
 #endif
 
+#ifndef SPARSEQ_CUQUANTUM_BUILD_FINGERPRINT
+#define SPARSEQ_CUQUANTUM_BUILD_FINGERPRINT "unknown"
+#endif
+
+using sparseq::Backend;
 using sparseq::BackendConfig;
 using sparseq::CudaBackend;
 using sparseq::Gate;
@@ -60,9 +70,12 @@ struct Options {
   bool affine_phase_compiler{false};
   bool block_phase_frame{true};
   bool active_id_orbit_planner{false};
+  bool sorted_inverse_publication_fast_path{true};
   bool zero_estimator_shadow{false};
   bool internal_all_active_direct_commit{true};
   bool external_all_active_direct_commit{true};
+  bool external_diagonal_support_fast_path{true};
+  bool runtime_finiteness_scan{false};
   bool gate_scratch_reuse{true};
   bool final_export{false};
   std::size_t max_deferred_actions{1024U};
@@ -72,6 +85,7 @@ struct Options {
   std::optional<std::uint32_t> control;
   bool control_value{true};
   std::string gate{"x"};
+  std::string dense_backend{"dense_cuda"};
 };
 
 struct Provenance {
@@ -86,6 +100,62 @@ struct Provenance {
   int compute_major{};
   int compute_minor{};
 };
+
+struct CaseResult {
+  std::string case_id;
+  std::string pre_state_digest;
+  std::string final_state_digest;
+  std::vector<std::complex<double>> final_state;
+};
+
+struct DifferentialMetrics {
+  bool finite{false};
+  bool shape_match{false};
+  double relative_l2{};
+  double dense_norm{};
+  double sparse_norm{};
+  double dense_norm_drift{};
+  double sparse_norm_drift{};
+  double squared_fidelity{};
+  double infidelity{};
+};
+
+[[nodiscard]] std::string_view BackendName(const Options& options,
+                                           bool sparse_mode) noexcept {
+  return sparse_mode ? std::string_view{"block_sparse_cuda"}
+                     : std::string_view{options.dense_backend};
+}
+
+[[nodiscard]] std::string_view ImplementationVariant(
+    const Options& options, bool sparse_mode) noexcept {
+  if (!sparse_mode) {
+    return options.dense_backend == "dense_cuquantum"
+               ? std::string_view{"vendor_custatevec"}
+               : std::string_view{"dense_cuda"};
+  }
+  if (options.affine_phase_compiler) {
+    return "sparse_affine_phase";
+  }
+  return options.certified_support ? std::string_view{"sparse_gate_algebra"}
+                                   : std::string_view{"sparse_generic"};
+}
+
+[[nodiscard]] std::unique_ptr<Backend> MakeBackend(
+    const Options& options, const BackendConfig& config,
+    bool sparse_mode) {
+  if (sparse_mode) {
+    return std::make_unique<CudaBackend>(config, true);
+  }
+  if (options.dense_backend == "dense_cuda") {
+    return std::make_unique<CudaBackend>(config, false);
+  }
+#ifdef SPARSEQ_HAS_CUQUANTUM
+  if (options.dense_backend == "dense_cuquantum") {
+    return std::make_unique<sparseq::CuStateVecBackend>(config);
+  }
+#endif
+  throw std::invalid_argument("requested dense backend is unavailable");
+}
 
 [[nodiscard]] std::uint64_t ParseUnsigned(std::string_view text,
                                           std::string_view option) {
@@ -131,12 +201,16 @@ struct Provenance {
              "[--affine-phase-compiler on|off] "
              "[--block-phase-frame on|off] "
              "[--active-id-orbit-planner on|off] "
+             "[--sorted-inverse-publication-fast-path on|off] "
              "[--zero-estimator-shadow on|off] "
+             "[--external-diagonal-support-fast-path on|off] "
+             "[--finiteness-mode known-finite|runtime-scan] "
              "[--gate-scratch-reuse on|off] "
              "[--final-export on|off] "
              "[--max-deferred-actions N] "
              "[--block-bits N] [--target N] [--target2 N] "
-             "[--control N] [--control-value 0|1]\n";
+             "[--control N] [--control-value 0|1] "
+             "[--dense-backend dense_cuda|dense_cuquantum]\n";
       std::exit(0);
     }
     if (index + 1 >= argc) {
@@ -178,6 +252,13 @@ struct Provenance {
       }
     } else if (option == "--gate") {
       options.gate = std::string(value);
+    } else if (option == "--dense-backend") {
+      options.dense_backend = std::string(value);
+      if (options.dense_backend != "dense_cuda" &&
+          options.dense_backend != "dense_cuquantum") {
+        throw std::invalid_argument(
+            "--dense-backend must be dense_cuda or dense_cuquantum");
+      }
     } else if (option == "--certified-support") {
       if (value == "on") {
         options.certified_support = true;
@@ -232,6 +313,16 @@ struct Provenance {
         throw std::invalid_argument(
             "--active-id-orbit-planner must be 'on' or 'off'");
       }
+    } else if (
+        option == "--sorted-inverse-publication-fast-path") {
+      if (value == "on") {
+        options.sorted_inverse_publication_fast_path = true;
+      } else if (value == "off") {
+        options.sorted_inverse_publication_fast_path = false;
+      } else {
+        throw std::invalid_argument(
+            "--sorted-inverse-publication-fast-path must be 'on' or 'off'");
+      }
     } else if (option == "--zero-estimator-shadow") {
       if (value == "on") {
         options.zero_estimator_shadow = true;
@@ -258,6 +349,24 @@ struct Provenance {
       } else {
         throw std::invalid_argument(
             "--external-all-active-direct-commit must be 'on' or 'off'");
+      }
+    } else if (option == "--external-diagonal-support-fast-path") {
+      if (value == "on") {
+        options.external_diagonal_support_fast_path = true;
+      } else if (value == "off") {
+        options.external_diagonal_support_fast_path = false;
+      } else {
+        throw std::invalid_argument(
+            "--external-diagonal-support-fast-path must be 'on' or 'off'");
+      }
+    } else if (option == "--finiteness-mode") {
+      if (value == "known-finite") {
+        options.runtime_finiteness_scan = false;
+      } else if (value == "runtime-scan") {
+        options.runtime_finiteness_scan = true;
+      } else {
+        throw std::invalid_argument(
+            "--finiteness-mode must be known-finite or runtime-scan");
       }
     } else if (option == "--gate-scratch-reuse") {
       if (value == "on") {
@@ -294,9 +403,15 @@ struct Provenance {
     }
   }
   if (options.block_bits.has_value() &&
-      (*options.block_bits == 0U || *options.block_bits > options.qubits)) {
-    throw std::invalid_argument("--block-bits must be in [1, qubits]");
+      *options.block_bits > options.qubits) {
+    throw std::invalid_argument("--block-bits must be in [0, qubits]");
   }
+#ifndef SPARSEQ_HAS_CUQUANTUM
+  if (options.dense_backend == "dense_cuquantum") {
+    throw std::invalid_argument(
+        "dense_cuquantum requires a cuQuantum-enabled build");
+  }
+#endif
   return options;
 }
 
@@ -455,8 +570,10 @@ struct Provenance {
   }
   const std::uint32_t qubits = options.qubits;
   std::vector<std::uint32_t> values = {
-      0U, std::min(block_bits - 1U, qubits - 1U),
-      std::min(block_bits, qubits - 1U), qubits - 1U};
+      0U, std::min(block_bits, qubits - 1U), qubits - 1U};
+  if (block_bits > 0U) {
+    values.push_back(std::min(block_bits - 1U, qubits - 1U));
+  }
   std::sort(values.begin(), values.end());
   values.erase(std::unique(values.begin(), values.end()), values.end());
   return values;
@@ -487,6 +604,55 @@ struct Provenance {
     controls.push_back(control.qubit);
   }
   return Locality(controls, block_bits);
+}
+
+[[nodiscard]] std::string_view FinitenessPrecondition(
+    const Options& options, const Gate& gate,
+    std::uint32_t block_bits) {
+  BackendConfig policy;
+  policy.enable_certified_support_fast_path =
+      options.certified_support;
+  policy.enable_external_diagonal_support_fast_path =
+      options.external_diagonal_support_fast_path;
+  if (!sparseq::GateRequiresFiniteCertificateForExternalDiagonal(
+          gate, policy, block_bits)) {
+    return "none";
+  }
+  return options.runtime_finiteness_scan
+             ? "runtime_scan_included"
+             : "known_finite_certificate";
+}
+
+[[nodiscard]] std::string_view PreStatePolicy(
+    const Options& options, const Gate& gate,
+    std::uint32_t block_bits) {
+  return FinitenessPrecondition(options, gate, block_bits) ==
+                 "runtime_scan_included"
+             ? "fresh_backend_import_then_clear_finiteness_certificate"
+             : "fresh_backend_import_per_iteration";
+}
+
+void PrepareFinitenessCalibration(
+    const Options& options, const Gate& gate, std::uint32_t block_bits,
+    bool sparse_mode, Backend& backend) {
+  if (!sparse_mode || !options.runtime_finiteness_scan) {
+    return;
+  }
+  BackendConfig policy;
+  policy.enable_certified_support_fast_path =
+      options.certified_support;
+  policy.enable_external_diagonal_support_fast_path =
+      options.external_diagonal_support_fast_path;
+  if (!sparseq::GateRequiresFiniteCertificateForExternalDiagonal(
+          gate, policy, block_bits)) {
+    return;
+  }
+  auto* const cuda = dynamic_cast<CudaBackend*>(&backend);
+  if (cuda == nullptr) {
+    throw std::logic_error(
+        "runtime finiteness scan requires sparse CUDA backend");
+  }
+  cuda->ClearFiniteStateCertificateForCalibration();
 }
 
 [[nodiscard]] std::string CaseId(const Options& options, const Gate& gate,
@@ -526,6 +692,73 @@ struct Provenance {
   return "fnv1a64:" + result;
 }
 
+[[nodiscard]] DifferentialMetrics CompareStates(
+    const std::vector<std::complex<double>>& dense,
+    const std::vector<std::complex<double>>& sparse) {
+  DifferentialMetrics metrics;
+  metrics.shape_match = dense.size() == sparse.size() && !dense.empty();
+  if (!metrics.shape_match) {
+    return metrics;
+  }
+  long double dense_norm_squared = 0.0L;
+  long double sparse_norm_squared = 0.0L;
+  long double difference_norm_squared = 0.0L;
+  long double overlap_real = 0.0L;
+  long double overlap_imag = 0.0L;
+  for (std::size_t index = 0U; index < dense.size(); ++index) {
+    const double dense_real = dense[index].real();
+    const double dense_imag = dense[index].imag();
+    const double sparse_real = sparse[index].real();
+    const double sparse_imag = sparse[index].imag();
+    if (!std::isfinite(dense_real) || !std::isfinite(dense_imag) ||
+        !std::isfinite(sparse_real) || !std::isfinite(sparse_imag)) {
+      return metrics;
+    }
+    const long double dr = static_cast<long double>(dense_real);
+    const long double di = static_cast<long double>(dense_imag);
+    const long double sr = static_cast<long double>(sparse_real);
+    const long double si = static_cast<long double>(sparse_imag);
+    const long double delta_real = sr - dr;
+    const long double delta_imag = si - di;
+    dense_norm_squared += dr * dr + di * di;
+    sparse_norm_squared += sr * sr + si * si;
+    difference_norm_squared +=
+        delta_real * delta_real + delta_imag * delta_imag;
+    overlap_real += dr * sr + di * si;
+    overlap_imag += dr * si - di * sr;
+  }
+  if (!(dense_norm_squared > 0.0L) ||
+      !(sparse_norm_squared > 0.0L)) {
+    return metrics;
+  }
+  const long double fidelity =
+      (overlap_real * overlap_real + overlap_imag * overlap_imag) /
+      (dense_norm_squared * sparse_norm_squared);
+  if (!std::isfinite(fidelity)) {
+    return metrics;
+  }
+  metrics.relative_l2 = static_cast<double>(
+      std::sqrt(difference_norm_squared / dense_norm_squared));
+  metrics.dense_norm =
+      static_cast<double>(std::sqrt(dense_norm_squared));
+  metrics.sparse_norm =
+      static_cast<double>(std::sqrt(sparse_norm_squared));
+  metrics.dense_norm_drift = std::abs(metrics.dense_norm - 1.0);
+  metrics.sparse_norm_drift = std::abs(metrics.sparse_norm - 1.0);
+  metrics.squared_fidelity =
+      std::clamp(static_cast<double>(fidelity), 0.0, 1.0);
+  metrics.infidelity = 1.0 - metrics.squared_fidelity;
+  metrics.finite =
+      std::isfinite(metrics.relative_l2) &&
+      std::isfinite(metrics.dense_norm) &&
+      std::isfinite(metrics.sparse_norm) &&
+      std::isfinite(metrics.dense_norm_drift) &&
+      std::isfinite(metrics.sparse_norm_drift) &&
+      std::isfinite(metrics.squared_fidelity) &&
+      std::isfinite(metrics.infidelity);
+  return metrics;
+}
+
 [[nodiscard]] std::string JsonEscape(std::string_view input) {
   std::string result;
   result.reserve(input.size());
@@ -547,6 +780,96 @@ struct Provenance {
   return result;
 }
 
+void EmitDifferentialRecord(
+    const Options& options, const Provenance& provenance,
+    std::uint32_t block_bits, const Gate& gate, double requested_density,
+    std::uint64_t state_seed, const CaseResult& dense,
+    const CaseResult& sparse) {
+  const DifferentialMetrics metrics =
+      CompareStates(dense.final_state, sparse.final_state);
+  const double relative_l2_tolerance =
+      options.precision == Precision::kFp32 ? 1.0e-5 : 1.0e-12;
+  const double norm_drift_tolerance = 4.0 * relative_l2_tolerance;
+  const double infidelity_tolerance = 4.0 * relative_l2_tolerance;
+  const bool semantic_identity =
+      dense.case_id == sparse.case_id &&
+      dense.pre_state_digest == sparse.pre_state_digest;
+  const bool accuracy_pass =
+      semantic_identity && metrics.shape_match && metrics.finite &&
+      metrics.relative_l2 <= relative_l2_tolerance &&
+      metrics.dense_norm_drift <= norm_drift_tolerance &&
+      metrics.sparse_norm_drift <= norm_drift_tolerance &&
+      metrics.infidelity <= infidelity_tolerance;
+  std::cout << std::setprecision(17)
+            << "{\"schema_version\":1"
+            << ",\"record_type\":\"cuda_gate_differential\""
+            << ",\"benchmark\":\"cuda_gate\""
+            << ",\"case_id\":\"" << JsonEscape(dense.case_id) << '"'
+            << ",\"device\":\"" << JsonEscape(provenance.device_name) << '"'
+            << ",\"hostname\":\"" << JsonEscape(provenance.hostname) << '"'
+            << ",\"git_sha\":\"" << JsonEscape(SPARSEQ_GIT_SHA) << '"'
+            << ",\"version\":\"" << JsonEscape(SPARSEQ_VERSION) << '"'
+            << ",\"build_type\":\"" << provenance.build_type << '"'
+            << ",\"build_flags\":\"" << provenance.build_flags << '"'
+            << ",\"compiler\":\"" << JsonEscape(provenance.compiler) << '"'
+            << ",\"cuda_runtime_version\":"
+            << provenance.cuda_runtime_version
+            << ",\"cuda_driver_version\":" << provenance.cuda_driver_version
+            << ",\"compute_capability\":\"" << provenance.compute_major << '.'
+            << provenance.compute_minor << '"'
+            << ",\"compiled_cuda_architectures\":\""
+            << JsonEscape(SPARSEQ_CUDA_ARCHITECTURES) << '"'
+            << ",\"power_profile\":\""
+            << JsonEscape(provenance.power_profile) << '"'
+            << ",\"dense_backend\":\""
+            << JsonEscape(options.dense_backend) << '"'
+            << ",\"sparse_backend\":\"block_sparse_cuda\""
+            << ",\"precision\":\"" << sparseq::ToString(options.precision)
+            << "\",\"qubits\":" << options.qubits
+            << ",\"block_bits\":" << block_bits
+            << ",\"gate\":\"" << JsonEscape(gate.name) << '"'
+            << ",\"gate_semantic_digest\":\""
+            << sparseq::GateSemanticDigest(gate) << '"'
+            << ",\"target_signature\":\""
+            << JsonEscape(sparseq::GateTargetSignature(gate)) << '"'
+            << ",\"control_signature\":\""
+            << JsonEscape(sparseq::GateControlSignature(gate)) << '"'
+            << ",\"requested_block_density\":" << requested_density
+            << ",\"seed\":" << state_seed
+            << ",\"pre_state_digest\":\""
+            << JsonEscape(dense.pre_state_digest) << '"'
+            << ",\"semantic_identity_match\":"
+            << (semantic_identity ? "true" : "false")
+            << ",\"final_state_amplitudes\":"
+            << dense.final_state.size()
+            << ",\"dense_final_state_digest\":\""
+            << JsonEscape(dense.final_state_digest) << '"'
+            << ",\"sparse_final_state_digest\":\""
+            << JsonEscape(sparse.final_state_digest) << '"'
+            << ",\"bitwise_match\":"
+            << (dense.final_state_digest == sparse.final_state_digest
+                    ? "true"
+                    : "false")
+            << ",\"finite\":" << (metrics.finite ? "true" : "false")
+            << ",\"shape_match\":"
+            << (metrics.shape_match ? "true" : "false")
+            << ",\"relative_l2\":" << metrics.relative_l2
+            << ",\"relative_l2_tolerance\":"
+            << relative_l2_tolerance
+            << ",\"dense_norm\":" << metrics.dense_norm
+            << ",\"sparse_norm\":" << metrics.sparse_norm
+            << ",\"dense_norm_drift\":" << metrics.dense_norm_drift
+            << ",\"sparse_norm_drift\":" << metrics.sparse_norm_drift
+            << ",\"norm_drift_tolerance\":" << norm_drift_tolerance
+            << ",\"squared_fidelity\":" << metrics.squared_fidelity
+            << ",\"infidelity\":" << metrics.infidelity
+            << ",\"infidelity_tolerance\":" << infidelity_tolerance
+            << ",\"accuracy_contract\":\"full_state_dense_differential_v1\""
+            << ",\"accuracy_pass\":"
+            << (accuracy_pass ? "true" : "false")
+            << "}\n";
+}
+
 void EmitRecord(const Options& options, const Provenance& provenance,
                 bool sparse_mode, std::uint32_t block_bits,
                 const Gate& gate, double requested_density,
@@ -555,6 +878,11 @@ void EmitRecord(const Options& options, const Provenance& provenance,
                 double wall_elapsed_ns,
                 const sparseq::GateTrace& trace,
                 const sparseq::BackendStats& stats) {
+  if (trace.structural_false_zero_events != 0U ||
+      stats.structural_false_zero_events != 0U) {
+    throw std::runtime_error(
+        "CUDA benchmark caught a structural false-zero decision");
+  }
   const std::uint64_t logical_blocks =
       std::uint64_t{1} << (options.qubits - block_bits);
   const double input_density =
@@ -591,15 +919,9 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << ",\"power_profile\":\""
             << JsonEscape(provenance.power_profile) << '"'
             << ",\"backend\":\""
-            << (sparse_mode ? "block_sparse_cuda" : "dense_cuda") << '"'
+            << BackendName(options, sparse_mode) << '"'
             << ",\"implementation_variant\":\""
-            << (sparse_mode
-                    ? (options.affine_phase_compiler
-                           ? "sparse_affine_phase"
-                           : (options.certified_support
-                                  ? "sparse_gate_algebra"
-                                  : "sparse_generic"))
-                    : "dense_cuda")
+            << ImplementationVariant(options, sparse_mode)
             << '"'
             << ",\"certified_support_fast_path\":"
             << (options.certified_support ? "true" : "false")
@@ -607,6 +929,12 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << (options.internal_all_active_direct_commit ? "true" : "false")
             << ",\"external_all_active_direct_commit\":"
             << (options.external_all_active_direct_commit ? "true" : "false")
+            << ",\"external_diagonal_support_fast_path\":"
+            << (options.external_diagonal_support_fast_path
+                    ? "true"
+                    : "false")
+            << ",\"finiteness_precondition\":\""
+            << FinitenessPrecondition(options, gate, block_bits) << '"'
             << ",\"gate_scratch_reuse\":"
             << (options.gate_scratch_reuse ? "true" : "false")
             << ",\"trace_orbit_activity\":"
@@ -619,6 +947,10 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << (options.block_phase_frame ? "true" : "false")
             << ",\"active_id_orbit_planner\":"
             << (options.active_id_orbit_planner ? "true" : "false")
+            << ",\"sorted_inverse_publication_fast_path\":"
+            << (options.sorted_inverse_publication_fast_path
+                    ? "true"
+                    : "false")
             << ",\"zero_estimator_shadow\":"
             << (options.zero_estimator_shadow ? "true" : "false")
             << ",\"max_deferred_monomial_actions\":"
@@ -664,7 +996,8 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << ",\"measured_iterations\":" << options.iterations
             << ",\"iteration\":" << iteration
             << ",\"seed\":" << state_seed
-            << ",\"pre_state_policy\":\"fresh_backend_import_per_iteration\""
+            << ",\"pre_state_policy\":\""
+            << PreStatePolicy(options, gate, block_bits) << '"'
             << ",\"pre_state_digest\":\""
             << JsonEscape(pre_state_digest) << '\"'
             << ",\"gate_trace_reserve\":1"
@@ -745,10 +1078,34 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << trace.zero_estimator_elapsed_ns
             << ",\"zero_estimator_observations\":"
             << trace.zero_estimator_observations
+            << ",\"structural_zero_authority\":\""
+            << sparseq::ToString(trace.structural_zero_authority) << '"'
+            << ",\"structural_zero_decisions\":"
+            << trace.structural_zero_decisions
+            << ",\"structural_false_zero_events\":"
+            << trace.structural_false_zero_events
+            << ",\"sparse_inverse_radix_sort_builds\":"
+            << trace.sparse_inverse_radix_sort_builds
+            << ",\"sparse_inverse_sorted_validation_builds\":"
+            << trace.sparse_inverse_sorted_validation_builds
+            << ",\"external_all_active_direct_commits\":"
+            << trace.external_all_active_direct_commits
+            << ",\"external_diagonal_support_fast_path_commits\":"
+            << trace.external_diagonal_support_fast_path_commits
             << ",\"trace_input_active_blocks\":"
             << trace.input_active_blocks
             << ",\"active_blocks\":" << trace.active_blocks
             << ",\"current_allocated_bytes\":" << trace.allocated_bytes
+            // cudaMemPoolAttr{Used,Reserved}Mem{Current,High} describe the
+            // process-wide default pool. Paired dense/sparse cases and prior
+            // iterations share that pool, so reporting those counters as
+            // backend memory would create false attribution.
+            << ",\"current_allocated_bytes_scope\":"
+               "\"backend_owned_requested_capacity_excluding_cuda_"
+               "allocator_pool_reservation\""
+            << ",\"cuda_default_mempool_metrics_emitted\":false"
+            << ",\"cuda_default_mempool_metrics_scope\":"
+               "\"process_global_not_backend_attributable\""
             << ",\"peak_allocated_bytes\":" << stats.peak_allocated_bytes
             << "}\n";
 }
@@ -761,6 +1118,10 @@ void EmitFinalizeRecord(
     double state_export_elapsed_ns,
     const std::vector<std::complex<double>>* state,
     const sparseq::BackendStats& stats) {
+  if (stats.structural_false_zero_events != 0U) {
+    throw std::runtime_error(
+        "CUDA finalize record caught a structural false-zero decision");
+  }
   const std::string case_id =
       CaseId(options, gate, block_bits, requested_density, state_seed);
   std::cout << std::setprecision(17)
@@ -785,21 +1146,23 @@ void EmitFinalizeRecord(
             << ",\"power_profile\":\""
             << JsonEscape(provenance.power_profile) << '"'
             << ",\"backend\":\""
-            << (sparse_mode ? "block_sparse_cuda" : "dense_cuda") << '"'
+            << BackendName(options, sparse_mode) << '"'
             << ",\"implementation_variant\":\""
-            << (sparse_mode
-                    ? (options.affine_phase_compiler
-                           ? "sparse_affine_phase"
-                           : (options.certified_support
-                                  ? "sparse_gate_algebra"
-                                  : "sparse_generic"))
-                    : "dense_cuda")
+            << ImplementationVariant(options, sparse_mode)
             << "\",\"certified_support_fast_path\":"
             << (options.certified_support ? "true" : "false")
             << ",\"internal_all_active_direct_commit\":"
             << (options.internal_all_active_direct_commit ? "true" : "false")
             << ",\"external_all_active_direct_commit\":"
             << (options.external_all_active_direct_commit ? "true" : "false")
+            << ",\"external_diagonal_support_fast_path\":"
+            << (options.external_diagonal_support_fast_path
+                    ? "true"
+                    : "false")
+            << ",\"finiteness_precondition\":\""
+            << FinitenessPrecondition(options, gate, block_bits) << '"'
+            << ",\"gate_scratch_reuse\":"
+            << (options.gate_scratch_reuse ? "true" : "false")
             << ",\"trace_orbit_activity\":"
             << (options.trace_orbit_activity ? "true" : "false")
             << ",\"deferred_monomial_epoch\":"
@@ -810,6 +1173,10 @@ void EmitFinalizeRecord(
             << (options.block_phase_frame ? "true" : "false")
             << ",\"active_id_orbit_planner\":"
             << (options.active_id_orbit_planner ? "true" : "false")
+            << ",\"sorted_inverse_publication_fast_path\":"
+            << (options.sorted_inverse_publication_fast_path
+                    ? "true"
+                    : "false")
             << ",\"zero_estimator_shadow\":"
             << (options.zero_estimator_shadow ? "true" : "false")
             << ",\"max_deferred_monomial_actions\":"
@@ -830,7 +1197,8 @@ void EmitFinalizeRecord(
             << JsonEscape(sparseq::GateControlSignature(gate)) << '"'
             << ",\"requested_block_density\":" << requested_density
             << ",\"seed\":" << state_seed
-            << ",\"pre_state_policy\":\"fresh_backend_import_per_iteration\""
+            << ",\"pre_state_policy\":\""
+            << PreStatePolicy(options, gate, block_bits) << '"'
             << ",\"pre_state_digest\":\""
             << JsonEscape(pre_state_digest) << '\"'
             << ",\"warmup_iterations\":" << options.warmup
@@ -850,6 +1218,20 @@ void EmitFinalizeRecord(
             << stats.finalization_metadata_bytes_read
             << ",\"finalization_metadata_bytes_written\":"
             << stats.finalization_metadata_bytes_written
+            << ",\"structural_zero_authority\":\""
+            << sparseq::ToString(stats.structural_zero_authority) << '"'
+            << ",\"structural_zero_decisions\":"
+            << stats.structural_zero_decisions
+            << ",\"structural_false_zero_events\":"
+            << stats.structural_false_zero_events
+            << ",\"sparse_inverse_radix_sort_builds\":"
+            << stats.sparse_inverse_radix_sort_builds
+            << ",\"sparse_inverse_sorted_validation_builds\":"
+            << stats.sparse_inverse_sorted_validation_builds
+            << ",\"external_all_active_direct_commits\":"
+            << stats.external_all_active_direct_commits
+            << ",\"external_diagonal_support_fast_path_commits\":"
+            << stats.external_diagonal_support_fast_path_commits
             << ",\"final_state_amplitudes\":"
             << (state == nullptr ? 0U : state->size())
             << ",\"final_state_digest\":";
@@ -860,12 +1242,19 @@ void EmitFinalizeRecord(
   }
   std::cout
             << ",\"peak_allocated_bytes\":" << stats.peak_allocated_bytes
+            << ",\"peak_allocated_bytes_scope\":"
+               "\"backend_owned_requested_capacity_excluding_cuda_"
+               "allocator_pool_reservation\""
+            << ",\"cuda_default_mempool_metrics_emitted\":false"
+            << ",\"cuda_default_mempool_metrics_scope\":"
+               "\"process_global_not_backend_attributable\""
             << "}\n";
 }
 
-void RunCase(const Options& options, const Provenance& provenance,
-             bool sparse_mode, std::uint32_t block_bits, std::uint32_t target,
-             double density, std::uint64_t case_seed) {
+[[nodiscard]] CaseResult RunCase(
+    const Options& options, const Provenance& provenance, bool sparse_mode,
+    std::uint32_t block_bits, std::uint32_t target, double density,
+    std::uint64_t case_seed) {
   BackendConfig config;
   config.precision = options.precision;
   config.block_bits = block_bits;
@@ -879,12 +1268,16 @@ void RunCase(const Options& options, const Provenance& provenance,
   config.enable_block_phase_frame = options.block_phase_frame;
   config.enable_active_id_orbit_planner =
       options.active_id_orbit_planner;
+  config.enable_sorted_inverse_publication_fast_path =
+      options.sorted_inverse_publication_fast_path;
   config.enable_zero_estimator_shadow =
       options.zero_estimator_shadow;
   config.enable_internal_all_active_direct_commit =
       options.internal_all_active_direct_commit;
   config.enable_external_all_active_direct_commit =
       options.external_all_active_direct_commit;
+  config.enable_external_diagonal_support_fast_path =
+      options.external_diagonal_support_fast_path;
   config.enable_gate_scratch_reuse = options.gate_scratch_reuse;
   config.max_deferred_monomial_actions =
       options.max_deferred_actions;
@@ -903,37 +1296,46 @@ void RunCase(const Options& options, const Provenance& provenance,
   for (std::size_t iteration = 0U; iteration < options.warmup; ++iteration) {
     BackendConfig warmup_config = config;
     warmup_config.gate_trace_reserve = 1U;
-    CudaBackend warmup_backend(warmup_config, sparse_mode);
-    warmup_backend.Initialize(options.qubits);
-    warmup_backend.ImportState(state);
-    warmup_backend.ApplyGate(gate);
-    warmup_backend.Finalize();
+    std::unique_ptr<Backend> warmup_backend =
+        MakeBackend(options, warmup_config, sparse_mode);
+    warmup_backend->Initialize(options.qubits);
+    warmup_backend->ImportState(state);
+    PrepareFinitenessCalibration(
+        options, gate, block_bits, sparse_mode, *warmup_backend);
+    warmup_backend->ApplyGate(gate);
+    warmup_backend->Finalize();
   }
   for (std::size_t iteration = 0U; iteration < options.iterations;
        ++iteration) {
     BackendConfig measurement_config = config;
     measurement_config.gate_trace_reserve = 1U;
-    CudaBackend backend(measurement_config, sparse_mode);
-    backend.Initialize(options.qubits);
-    backend.ImportState(state);
+    std::unique_ptr<Backend> backend =
+        MakeBackend(options, measurement_config, sparse_mode);
+    backend->Initialize(options.qubits);
+    backend->ImportState(state);
+    PrepareFinitenessCalibration(
+        options, gate, block_bits, sparse_mode, *backend);
     const auto start = std::chrono::steady_clock::now();
-    backend.ApplyGate(gate);
+    backend->ApplyGate(gate);
     const auto stop = std::chrono::steady_clock::now();
     const double wall_elapsed_ns =
         std::chrono::duration<double, std::nano>(stop - start).count();
     EmitRecord(options, provenance, sparse_mode, block_bits, gate, density,
                case_seed, iteration, pre_state_digest, wall_elapsed_ns,
-               backend.stats().gate_traces.back(),
-               backend.stats());
+               backend->stats().gate_traces.back(),
+               backend->stats());
   }
   BackendConfig finalize_config = config;
   finalize_config.gate_trace_reserve = 1U;
-  CudaBackend backend(finalize_config, sparse_mode);
-  backend.Initialize(options.qubits);
-  backend.ImportState(state);
-  backend.ApplyGate(gate);
+  std::unique_ptr<Backend> backend =
+      MakeBackend(options, finalize_config, sparse_mode);
+  backend->Initialize(options.qubits);
+  backend->ImportState(state);
+  PrepareFinitenessCalibration(
+      options, gate, block_bits, sparse_mode, *backend);
+  backend->ApplyGate(gate);
   const auto finalize_start = std::chrono::steady_clock::now();
-  backend.Finalize();
+  backend->Finalize();
   const auto finalize_stop = std::chrono::steady_clock::now();
   const double metadata_finalize_elapsed_ns =
       std::chrono::duration<double, std::nano>(finalize_stop - finalize_start)
@@ -942,7 +1344,7 @@ void RunCase(const Options& options, const Provenance& provenance,
   double state_export_elapsed_ns = 0.0;
   if (options.final_export) {
     const auto export_start = std::chrono::steady_clock::now();
-    final_state = backend.ExportState();
+    final_state = backend->ExportState();
     const auto export_stop = std::chrono::steady_clock::now();
     state_export_elapsed_ns =
         std::chrono::duration<double, std::nano>(export_stop - export_start)
@@ -951,10 +1353,17 @@ void RunCase(const Options& options, const Provenance& provenance,
   EmitFinalizeRecord(
       options, provenance, sparse_mode, block_bits, gate, density, case_seed,
       pre_state_digest, metadata_finalize_elapsed_ns, state_export_elapsed_ns,
-      options.final_export ? &final_state : nullptr, backend.stats());
+      options.final_export ? &final_state : nullptr, backend->stats());
+  return {
+      CaseId(options, gate, block_bits, density, case_seed),
+      pre_state_digest,
+      options.final_export ? StateDigest(final_state) : std::string{},
+      std::move(final_state),
+  };
 }
 
-[[nodiscard]] Provenance ReadProvenance(const cudaDeviceProp& properties) {
+[[nodiscard]] Provenance ReadProvenance(const cudaDeviceProp& properties,
+                                        const Options& options) {
   Provenance provenance;
   provenance.device_name = properties.name;
   provenance.compute_major = properties.major;
@@ -977,6 +1386,10 @@ void RunCase(const Options& options, const Provenance& provenance,
       "assertions;CXX20;CUDA20;-Wall;-Wextra;-Wconversion;-Wshadow;-Werror;"
       "fingerprint=" SPARSEQ_CUDA_BUILD_FINGERPRINT;
 #endif
+  if (options.dense_backend == "dense_cuquantum") {
+    provenance.build_flags +=
+        ";cuquantum_fingerprint=" SPARSEQ_CUQUANTUM_BUILD_FINGERPRINT;
+  }
   provenance.compiler = __VERSION__;
   const char* const configured_power_profile =
       std::getenv("SPARSEQ_POWER_PROFILE");
@@ -1015,7 +1428,7 @@ int main(int argc, char** argv) {
       throw std::runtime_error(std::string("cudaGetDeviceProperties failed: ") +
                                cudaGetErrorString(property_status));
     }
-    const Provenance provenance = ReadProvenance(properties);
+    const Provenance provenance = ReadProvenance(properties, options);
     const std::vector<double> densities = {1.0 / 64.0, 1.0 / 16.0, 0.25,
                                            1.0};
     std::uint64_t case_index = 0U;
@@ -1023,9 +1436,18 @@ int main(int argc, char** argv) {
       for (const std::uint32_t target :
            TargetSweep(options, block_bits)) {
         for (const double density : densities) {
-          for (const bool sparse_mode : {false, true}) {
-            RunCase(options, provenance, sparse_mode, block_bits, target,
-                    density, options.seed + case_index);
+          const std::uint64_t case_seed = options.seed + case_index;
+          CaseResult dense =
+              RunCase(options, provenance, false, block_bits, target,
+                      density, case_seed);
+          CaseResult sparse =
+              RunCase(options, provenance, true, block_bits, target,
+                      density, case_seed);
+          if (options.final_export) {
+            const Gate gate = MakeGate(options, target);
+            EmitDifferentialRecord(
+                options, provenance, block_bits, gate, density, case_seed,
+                dense, sparse);
           }
           ++case_index;
         }

@@ -23,12 +23,10 @@ Figure~\ref{fig:orbit-safety} illustrates the unsafe one-sided case.
 
 \subsection{Block representation}
 
-\system partitions the state into logical blocks of $B=2^b$ adjacent
-amplitudes and $L=2^{n-b}$ logical block identifiers.  The default
-representation stores only the $A$ active logical identifiers, their compact
-physical slots, exact phase tags, and a radix-sorted sparse inverse.  Absence
-from that index is the zero-block sentinel and owns no payload.  If each
-amplitude occupies $s$ bytes, the persistent state cost is
+\system partitions the state into $L=2^{n-b}$ logical blocks of $B=2^b$
+amplitudes.  Planner-on stores only the $A$ active IDs, compact slots, exact
+phase tags, and a radix-sorted sparse inverse; an absent ID is an unallocated
+zero block.  With $s$ bytes per amplitude, persistent cost is
 
 \begin{equation}
   \begin{aligned}
@@ -39,39 +37,37 @@ amplitude occupies $s$ bytes, the persistent state cost is
   \label{eq:memory}
 \end{equation}
 
-where the ID, inverse, and phase terms are linear in $A$ and the bounded
-affine--phase frame is independent of $L$.  Candidate payload, candidate-ID
-sort storage, exact flags, scan workspace, and the next sparse inverse are
-transient and must be included in peak memory; zero-block suppression alone
-does not make those buffers disappear.  Generic compaction sorts candidate
-IDs, exact-marks them, performs an exclusive scan, and scatters survivors
-before publishing a validated inverse.  Initialization, sparse import,
-tracing, point lookup, and this planner-on publication path allocate no dense
-$O(L)$ logical directory.  The planner-off ablation adds an eight-byte entry
-for each of the $L$ logical blocks and may allocate a second such directory
-during publication.  Dense import/export and sparse-to-dense conversion still
-have $O(N)$ work.  Runtime index rebuild accounting includes the requested
-bytes of its radix inputs, CUB workspace, and validation word;
-allocator-rounded physical peak and setup/import scope remain open audits.
+The first three metadata terms are linear in $A$; the bounded affine--phase
+frame is independent of $L$.  Peak memory additionally includes candidate
+payload/IDs, exact flags, radix-sort and scan workspace, and the next inverse:
+compaction sorts IDs, exact-marks, scans, scatters, validates, then publishes.
+Planner-on initialization, sparse import, trace, lookup, and publication avoid
+a dense $O(L)$ directory.  The planner-off ablation instead keeps an
+eight-byte entry per logical block and can need two directories during
+publication.  Dense import/export and conversion remain $O(2^n)$.  Requested
+radix inputs, CUB workspace, and validation storage are accounted; physical
+allocator rounding and setup/import peaks remain audit items.  Because the
+CLI defaults to planner-off, every campaign records the exercised policy.
 
 \subsection{Exactness boundary}
 
-The current system never drops a nonzero amplitude intentionally.  Both
-$+0$ and $-0$ are zero; subnormal finite values, NaN, and infinity are active.
-Gate matrices must be finite and unitary.  ``Exact'' therefore describes the
-pruning semantics, while normal FP32/FP64 rounding remains.  Noise,
-mid-circuit measurement, and approximate thresholding are outside the current
-interface.
+Exact mode never intentionally drops a nonzero amplitude: $+0$ and $-0$ are
+zero, whereas finite subnormals, NaN, and infinity are active; gate matrices
+must be finite and unitary.  ``Exact'' concerns pruning semantics, not removal
+of FP32/FP64 rounding.  Approximate mode deletes measured low-mass blocks only
+through the ledger below.  A CPU amplitude-top-$k$ oracle checks the same
+ledger at scalar granularity, but its GPU payload is not implemented; noise,
+mid-circuit measurement, truncating basis adaptation, and lossy coding also
+remain outside the execution path.
 
 \subsection{Neural zeros and accuracy-budgeted quantum zeros}
 
-A ReLU dataflow can consume a known zero activation without examining the
-downstream dot product.  Quantum execution has no analogous elementwise
-absorbing activation.  A one-target unitary combines two complex inputs and a
-two-target unitary combines four; a zero input may receive mass from another
-member, and nonzero inputs may cancel.  Thus an AI-style predictor can propose
-layout, prefetch, workspace, or backend actions, but exact omission still
-requires Eq.~\ref{eq:orbit-zero} or a stronger gate-semantic certificate.
+A ReLU dataflow can consume a known zero without its downstream dot product;
+quantum execution has no such elementwise absorber.  A one-/two-target
+unitary combines two/four complex inputs, so an empty member may receive mass
+and nonzero members may cancel.  An AI-style predictor may guide layout,
+prefetch, workspace, or backend choice, but exact omission still requires
+Eq.~\ref{eq:orbit-zero} or a stronger semantic certificate.
 
 Approximate execution uses a separate contract.  For normalized reference and
 approximate states, we define
@@ -80,18 +76,18 @@ approximate states, we define
   \left|\langle\psi\mid\widehat{\psi}\rangle\right|^2 .
   \label{eq:fidelity}
 \end{equation}
-If one projection removes squared norm mass $\delta_i$ and renormalizes, its
-adjacent-state fidelity is $1-\delta_i$.  Unitary invariance and the trace
-distance triangle inequality give the conservative online ledger
+Removing squared norm mass $\delta_i$ and renormalizing gives adjacent-state
+fidelity $1-\delta_i$.  Unitary invariance and the trace-distance triangle
+inequality give the conservative ledger
 \begin{equation}
   \sqrt{1-F_{\mathrm{final}}}
     \leq \sum_i \sqrt{\delta_i}.
   \label{eq:error-ledger}
 \end{equation}
-An approximate policy may therefore spend at most
-$\sqrt{1-F_{\min}}$ for a registered target.  The corresponding budgets for
-$F_{\min}=0.9999,0.99,0.95,0.90$ are
-$0.01,0.10,0.2236,0.3162$.  This bound is deliberately conservative and does
-not turn a requested target into a measured result.  Small Jetson runs still
-compute Eq.~\ref{eq:fidelity} against the dense oracle after every checkpoint;
-sampling distance and observable error remain separate acceptance axes.
+Thus a policy may spend at most $\sqrt{1-F_{\min}}$: the budgets for
+$F_{\min}=0.9999,0.99,0.95,0.90$ are $0.01,0.10,0.2236,0.3162$.
+This conservative bound is not achieved fidelity.  A fully tracked basis
+change is exact when all later gates and outputs are conjugated; coefficient
+deletion spends budget.  The smoke performs one timer-external final-state
+dense replay per workload/seed/variant, while differential tests exercise
+intermediate gates.  Sampling distance and observable error remain separate.

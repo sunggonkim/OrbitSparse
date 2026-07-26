@@ -5,6 +5,7 @@
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -35,6 +36,23 @@ void Check(bool condition, const std::string& message) {
     std::cerr << "FAIL: " << message << '\n';
     ++failures;
   }
+}
+
+bool BitwiseEqual(
+    const std::vector<std::complex<double>>& left,
+    const std::vector<std::complex<double>>& right) {
+  if (left.size() != right.size()) {
+    return false;
+  }
+  for (std::size_t index = 0U; index < left.size(); ++index) {
+    if (std::bit_cast<std::uint64_t>(left[index].real()) !=
+            std::bit_cast<std::uint64_t>(right[index].real()) ||
+        std::bit_cast<std::uint64_t>(left[index].imag()) !=
+            std::bit_cast<std::uint64_t>(right[index].imag())) {
+      return false;
+    }
+  }
+  return true;
 }
 
 template <typename Exception, typename Callable>
@@ -157,6 +175,20 @@ Gate HadamardPair(std::uint32_t target0, std::uint32_t target1) {
       {scale, 0.0}, {scale, 0.0},  {-scale, 0.0}, {-scale, 0.0},
       {scale, 0.0}, {-scale, 0.0}, {-scale, 0.0}, {scale, 0.0},
   };
+  return gate;
+}
+
+Gate TwoTargetDiagonal(std::uint32_t target0, std::uint32_t target1,
+                       std::vector<Control> controls = {}) {
+  Gate gate;
+  gate.name = "two_target_diagonal";
+  gate.targets = {target0, target1};
+  gate.controls = std::move(controls);
+  gate.matrix.assign(16U, {0.0, 0.0});
+  gate.matrix[0U] = std::polar(1.0, 0.17);
+  gate.matrix[5U] = std::polar(1.0, -0.29);
+  gate.matrix[10U] = std::polar(1.0, 0.43);
+  gate.matrix[15U] = std::polar(1.0, -0.71);
   return gate;
 }
 
@@ -461,8 +493,8 @@ void TestCertifiedSupportFastPaths() {
   generic_phase.Initialize(5U);
   generic_phase.ApplyGate(Rz(4U, 0.37));
   Check(generic_phase.stats().gate_traces.back().support_proof ==
-            sparseq::SupportProofKind::kPostGateExactReduction,
-        "a non-signed phase retains generic exact reduction");
+            sparseq::SupportProofKind::kDiagonalSupportNonexpanding,
+        "a non-signed external phase uses nonexpanding exact support");
   generic_phase.ApplyGate(S(4U));
   Check(generic_phase.stats().gate_traces.back().support_proof ==
             sparseq::SupportProofKind::kExternalBlockMonomial,
@@ -1136,6 +1168,10 @@ void TestActiveIdOrbitPlannerDifferential(Precision precision) {
       precision == Precision::kFp32 ? 1.0e-5 : 1.0e-12;
   Check(!BackendConfig{}.enable_active_id_orbit_planner,
         "active-ID orbit planner remains an explicit default-off ablation");
+  Check(BackendConfig{}.enable_sorted_inverse_publication_fast_path,
+        "validated sorted-inverse publication is default-on");
+  Check(BackendConfig{}.enable_external_diagonal_support_fast_path,
+        "external diagonal support fast path is default-on");
 
   BackendConfig baseline_config;
   baseline_config.precision = precision;
@@ -1259,6 +1295,342 @@ void TestActiveIdOrbitPlannerDifferential(Precision precision) {
   }
 }
 
+void TestSortedInversePublicationAblation() {
+  BackendConfig fast_config;
+  fast_config.precision = Precision::kFp64;
+  fast_config.block_bits = 2U;
+  fast_config.trace_orbit_activity = false;
+  fast_config.trace_nonzero_amplitudes = false;
+  fast_config.enable_deferred_monomial_epoch = false;
+  fast_config.enable_active_id_orbit_planner = true;
+  fast_config.enable_external_all_active_direct_commit = false;
+  fast_config.enable_sorted_inverse_publication_fast_path = true;
+  fast_config.gate_trace_reserve = 1U;
+  BackendConfig radix_config = fast_config;
+  radix_config.enable_sorted_inverse_publication_fast_path = false;
+
+  std::vector<std::complex<double>> initial(64U, {0.0, 0.0});
+  for (const std::uint64_t logical : {0U, 2U, 5U, 7U, 10U, 15U}) {
+    const std::uint64_t local = (logical * 3U + 1U) & 3U;
+    initial[logical * 4U + local] = {
+        static_cast<double>(logical + 1U) / 32.0,
+        static_cast<double>(static_cast<std::int32_t>(logical % 5U) - 2) /
+            64.0};
+  }
+
+  CudaBackend fast(fast_config, true);
+  CudaBackend radix(radix_config, true);
+  DenseBackend oracle(fast_config);
+  fast.Initialize(6U);
+  radix.Initialize(6U);
+  oracle.Initialize(6U);
+  fast.ImportState(initial);
+  radix.ImportState(initial);
+  oracle.ImportState(initial);
+  fast.ApplyGate(H(5U));
+  radix.ApplyGate(H(5U));
+  oracle.ApplyGate(H(5U));
+
+  const sparseq::GateTrace& fast_trace =
+      fast.stats().gate_traces.back();
+  const sparseq::GateTrace& radix_trace =
+      radix.stats().gate_traces.back();
+  Check(fast_trace.sparse_inverse_radix_sort_builds == 0U &&
+            fast_trace.sparse_inverse_sorted_validation_builds == 1U &&
+            fast.stats().sparse_inverse_radix_sort_builds == 0U &&
+            fast.stats().sparse_inverse_sorted_validation_builds == 1U,
+        "proven canonical compaction publishes one validated inverse "
+        "without a redundant radix sort");
+  Check(radix_trace.sparse_inverse_radix_sort_builds == 1U &&
+            radix_trace.sparse_inverse_sorted_validation_builds == 0U &&
+            radix.stats().sparse_inverse_radix_sort_builds == 1U &&
+            radix.stats().sparse_inverse_sorted_validation_builds == 0U,
+        "same-binary fast-path-off ablation retains one generic radix sort");
+  Check(fast.ExportPhysicalLogicalIdsForTesting() ==
+            radix.ExportPhysicalLogicalIdsForTesting(),
+        "sorted-publication A/B preserves deterministic physical layout");
+  Check(RelativeL2(fast.ExportState(), radix.ExportState()) <= 1.0e-12 &&
+            RelativeL2(fast.ExportState(), oracle.ExportState()) <= 1.0e-12,
+        "sorted-publication A/B preserves exact state semantics");
+}
+
+void TestPlannerExternalAllActiveDirectCommit() {
+  BackendConfig direct_config;
+  direct_config.precision = Precision::kFp64;
+  direct_config.block_bits = 2U;
+  direct_config.trace_orbit_activity = false;
+  direct_config.trace_nonzero_amplitudes = false;
+  direct_config.enable_deferred_monomial_epoch = false;
+  direct_config.enable_active_id_orbit_planner = true;
+  direct_config.enable_external_all_active_direct_commit = true;
+  direct_config.enable_sorted_inverse_publication_fast_path = true;
+  direct_config.gate_trace_reserve = 2U;
+  BackendConfig compact_config = direct_config;
+  compact_config.enable_external_all_active_direct_commit = false;
+
+  std::vector<std::complex<double>> initial(64U, {0.0, 0.0});
+  initial[0U] = {0.75, 0.125};
+  initial[4U] = {-0.25, 0.5};
+  struct Scenario {
+    std::string label;
+    Gate gate;
+    std::vector<std::uint64_t> expected_logical;
+  };
+  const std::vector<Scenario> scenarios = {
+      {"one-external-target", H(4U), {0U, 1U, 4U, 5U}},
+      {"two-external-targets",
+       HadamardPair(4U, 5U),
+       {0U, 1U, 4U, 5U, 8U, 9U, 12U, 13U}},
+  };
+  for (const Scenario& scenario : scenarios) {
+    CudaBackend direct(direct_config, true);
+    CudaBackend compact(compact_config, true);
+    DenseBackend oracle(direct_config);
+    direct.Initialize(6U);
+    compact.Initialize(6U);
+    oracle.Initialize(6U);
+    direct.ImportState(initial);
+    compact.ImportState(initial);
+    oracle.ImportState(initial);
+    direct.ApplyGate(scenario.gate);
+    compact.ApplyGate(scenario.gate);
+    oracle.ApplyGate(scenario.gate);
+
+    const sparseq::GateTrace& direct_trace =
+        direct.stats().gate_traces.back();
+    const sparseq::GateTrace& compact_trace =
+        compact.stats().gate_traces.back();
+    Check(direct_trace.candidate_blocks ==
+                  scenario.expected_logical.size() &&
+              direct_trace.active_blocks ==
+                  scenario.expected_logical.size() &&
+              direct_trace.structural_zero_decisions == 0U &&
+              direct_trace.structural_false_zero_events == 0U &&
+              direct_trace.structural_zero_authority ==
+                  sparseq::StructuralZeroAuthority::
+                      kExactCandidatePayloadWitness,
+          scenario.label +
+              " direct publication retains exact all-active authority");
+    Check(direct_trace.sparse_inverse_radix_sort_builds == 1U &&
+              direct_trace.sparse_inverse_sorted_validation_builds == 0U &&
+              direct_trace.external_all_active_direct_commits == 1U &&
+              direct.stats().sparse_inverse_radix_sort_builds == 1U &&
+              direct.stats()
+                      .sparse_inverse_sorted_validation_builds == 0U &&
+              direct.stats().external_all_active_direct_commits == 1U,
+          scenario.label +
+              " direct publication builds one generic sparse inverse");
+    Check(compact_trace.sparse_inverse_radix_sort_builds == 0U &&
+              compact_trace.sparse_inverse_sorted_validation_builds == 1U &&
+              compact_trace.external_all_active_direct_commits == 0U &&
+              compact.stats().external_all_active_direct_commits == 0U,
+          scenario.label +
+              " toggle-off ablation retains sorted full compaction");
+    Check(direct_trace.data_motion ==
+                  sparseq::DataMotionKind::kSparsePayloadKernel &&
+              !direct_trace.directory_materialized &&
+              direct.DenseDirectoryBytesForTesting() == 0U,
+          scenario.label +
+              " direct publication retains sparse payload and no O(L) "
+              "directory");
+
+    std::vector<std::uint64_t> direct_layout =
+        direct.ExportPhysicalLogicalIdsForTesting();
+    const std::vector<std::uint64_t> compact_layout =
+        compact.ExportPhysicalLogicalIdsForTesting();
+    Check(!std::is_sorted(direct_layout.begin(), direct_layout.end()),
+          scenario.label +
+              " direct publication retains unsorted candidate slot order");
+    std::sort(direct_layout.begin(), direct_layout.end());
+    Check(direct_layout == scenario.expected_logical &&
+              compact_layout == scenario.expected_logical,
+          scenario.label +
+              " direct and compact paths publish the same logical support");
+    Check(RelativeL2(direct.ExportState(), oracle.ExportState()) <=
+                  1.0e-12 &&
+              RelativeL2(compact.ExportState(), oracle.ExportState()) <=
+                  1.0e-12,
+          scenario.label +
+              " direct and compact paths match the dense oracle");
+    Check(direct.stats().peak_allocated_bytes <
+              compact.stats().peak_allocated_bytes,
+          scenario.label +
+              " direct publication lowers exact gate peak allocation");
+  }
+
+  // H followed by H creates one exact-zero candidate. Even with the direct
+  // shortcut enabled, the second gate must fall through to deterministic
+  // compaction. Inject one additional false proposal and require the
+  // independent exact witness to veto it.
+  std::vector<std::complex<double>> basis_state(64U, {0.0, 0.0});
+  basis_state[0U] = {1.0, 0.0};
+  CudaBackend partial(direct_config, true);
+  DenseBackend partial_oracle(direct_config);
+  partial.Initialize(6U);
+  partial_oracle.Initialize(6U);
+  partial.ImportState(basis_state);
+  partial_oracle.ImportState(basis_state);
+  partial.ApplyGate(H(4U));
+  partial_oracle.ApplyGate(H(4U));
+  Check(partial.stats().gate_traces.back()
+                .sparse_inverse_radix_sort_builds == 1U &&
+            partial.stats().gate_traces.back()
+                    .sparse_inverse_sorted_validation_builds == 0U &&
+            partial.stats().gate_traces.back()
+                    .external_all_active_direct_commits == 1U,
+        "planner first H uses external all-active direct publication");
+  CudaBackend::SetStructuralZeroMisclassificationForTesting(true);
+  try {
+    partial.ApplyGate(H(4U));
+  } catch (...) {
+    CudaBackend::SetStructuralZeroMisclassificationForTesting(false);
+    throw;
+  }
+  CudaBackend::SetStructuralZeroMisclassificationForTesting(false);
+  partial_oracle.ApplyGate(H(4U));
+  const sparseq::GateTrace& partial_trace =
+      partial.stats().gate_traces.back();
+  Check(partial_trace.candidate_blocks == 2U &&
+            partial_trace.active_blocks == 1U &&
+            partial_trace.structural_zero_decisions == 2U &&
+            partial_trace.structural_false_zero_events == 1U &&
+            partial_trace.sparse_inverse_radix_sort_builds == 0U &&
+            partial_trace.sparse_inverse_sorted_validation_builds == 1U &&
+            partial_trace.external_all_active_direct_commits == 0U &&
+            partial.stats().external_all_active_direct_commits == 1U,
+        "partial-zero output falls back to audited deterministic compaction");
+  Check(RelativeL2(partial.ExportState(),
+                   partial_oracle.ExportState()) <= 1.0e-12 &&
+            partial.ExportPhysicalLogicalIdsForTesting() ==
+                std::vector<std::uint64_t>{0U},
+        "partial-zero fallback preserves exact state and support");
+
+  // Preserve a nontrivial signed-unit block phase across direct publication,
+  // then consume it through the partial-zero fallback.
+  BackendConfig phase_config = direct_config;
+  phase_config.enable_deferred_monomial_epoch = true;
+  phase_config.enable_block_phase_frame = true;
+  phase_config.gate_trace_reserve = 3U;
+  std::vector<std::complex<double>> phased_state(64U, {0.0, 0.0});
+  phased_state[32U] = {1.0, 0.0};
+  CudaBackend phased(phase_config, true);
+  DenseBackend phased_oracle(phase_config);
+  phased.Initialize(6U);
+  phased_oracle.Initialize(6U);
+  phased.ImportState(phased_state);
+  phased_oracle.ImportState(phased_state);
+  phased.ApplyGate(S(5U));
+  phased_oracle.ApplyGate(S(5U));
+  phased.ApplyGate(H(5U));
+  phased_oracle.ApplyGate(H(5U));
+  const sparseq::GateTrace& phase_direct_trace =
+      phased.stats().gate_traces.back();
+  Check(phase_direct_trace.metadata_program_actions_flushed == 1U &&
+            phase_direct_trace.data_motion ==
+                sparseq::DataMotionKind::kSparsePayloadPhaseFrame &&
+            !phase_direct_trace.phase_frame_materialized &&
+            phase_direct_trace.sparse_inverse_radix_sort_builds == 2U &&
+            phase_direct_trace
+                    .sparse_inverse_sorted_validation_builds == 0U &&
+            phase_direct_trace.external_all_active_direct_commits == 1U,
+        "planner direct publication preserves the signed-unit phase frame");
+  phased.ApplyGate(H(5U));
+  phased_oracle.ApplyGate(H(5U));
+  Check(RelativeL2(phased.ExportState(),
+                   phased_oracle.ExportState()) <= 1.0e-12 &&
+            !phased.stats().gate_traces.back().phase_frame_materialized &&
+            phased.stats().gate_traces.back()
+                    .external_all_active_direct_commits == 0U &&
+            phased.stats().external_all_active_direct_commits == 1U,
+        "phase-aware direct and fallback paths compose exactly");
+
+  // Fail the direct path while its generic inverse is being built. The old
+  // payload, layout, counters, and peak must remain committed and retryable.
+  CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(-1);
+  CudaBackend rollback(direct_config, true);
+  DenseBackend rollback_oracle(direct_config);
+  rollback.Initialize(6U);
+  rollback_oracle.Initialize(6U);
+  rollback.ImportState(initial);
+  rollback_oracle.ImportState(initial);
+  const std::vector<std::complex<double>> state_before =
+      rollback.ExportState();
+  const std::vector<std::uint64_t> layout_before =
+      rollback.ExportPhysicalLogicalIdsForTesting();
+  const std::uint64_t peak_before = rollback.stats().peak_allocated_bytes;
+  CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(0);
+  bool inverse_failure_observed = false;
+  try {
+    rollback.ApplyGate(H(4U));
+  } catch (const std::bad_alloc&) {
+    inverse_failure_observed = true;
+  } catch (...) {
+    CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(-1);
+    throw;
+  }
+  CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(-1);
+  Check(inverse_failure_observed,
+        "planner direct publication exposes inverse allocation failure");
+  Check(rollback.ExportState() == state_before &&
+            rollback.ExportPhysicalLogicalIdsForTesting() == layout_before &&
+            rollback.stats().gates_applied == 0U &&
+            rollback.stats().sparse_inverse_radix_sort_builds == 0U &&
+            rollback.stats().sparse_inverse_sorted_validation_builds == 0U &&
+            rollback.stats().external_all_active_direct_commits == 0U &&
+            rollback.stats().peak_allocated_bytes == peak_before &&
+            rollback.DenseDirectoryBytesForTesting() == 0U,
+        "planner direct publication failure rolls back the full generation");
+  rollback.ApplyGate(H(4U));
+  rollback_oracle.ApplyGate(H(4U));
+  Check(RelativeL2(rollback.ExportState(),
+                   rollback_oracle.ExportState()) <= 1.0e-12 &&
+            rollback.stats().gate_traces.back()
+                    .sparse_inverse_radix_sort_builds == 1U &&
+            rollback.stats().gate_traces.back()
+                    .external_all_active_direct_commits == 1U &&
+            rollback.stats().external_all_active_direct_commits == 1U,
+        "planner direct publication retry commits exactly once");
+
+  // The direct path must remain active-cardinality bounded at the q=62
+  // logical-universe boundary, while H^2 still takes the partial-zero path.
+  BackendConfig q62_config = direct_config;
+  q62_config.block_bits = 12U;
+  q62_config.gate_trace_reserve = 2U;
+  CudaBackend q62(q62_config, true);
+  q62.Initialize(62U);
+  constexpr std::uint64_t high_index = std::uint64_t{1} << 61U;
+  constexpr std::uint64_t q62_capacity_bound = std::uint64_t{1} << 22U;
+  const double scale = 1.0 / std::sqrt(2.0);
+  q62.ApplyGate(H(61U));
+  Check(q62.stats().gate_traces.back().active_blocks == 2U &&
+            q62.stats().gate_traces.back()
+                    .sparse_inverse_radix_sort_builds == 1U &&
+            q62.stats().gate_traces.back()
+                    .sparse_inverse_sorted_validation_builds == 0U &&
+            q62.stats().gate_traces.back()
+                    .external_all_active_direct_commits == 1U &&
+            q62.DenseDirectoryBytesForTesting() == 0U &&
+            q62.stats().peak_allocated_bytes < q62_capacity_bound &&
+            std::abs(q62.Amplitude(high_index) -
+                     std::complex<double>{scale, 0.0}) <= 1.0e-12,
+        "q62 all-active direct publication remains O(A)");
+  q62.ApplyGate(H(61U));
+  Check(q62.stats().gate_traces.back().active_blocks == 1U &&
+            q62.stats().gate_traces.back()
+                    .sparse_inverse_radix_sort_builds == 0U &&
+            q62.stats().gate_traces.back()
+                    .sparse_inverse_sorted_validation_builds == 1U &&
+            q62.stats().gate_traces.back()
+                    .external_all_active_direct_commits == 0U &&
+            q62.stats().external_all_active_direct_commits == 1U &&
+            q62.ExportPhysicalLogicalIdsForTesting() ==
+                std::vector<std::uint64_t>{0U} &&
+            q62.stats().peak_allocated_bytes < q62_capacity_bound &&
+            std::abs(q62.Amplitude(0U) -
+                     std::complex<double>{1.0, 0.0}) <= 1.0e-12,
+        "q62 partial-zero fallback reclaims exactly without O(L) state");
+}
+
 void TestActiveIdDeterministicCompactionLayout(Precision precision) {
   const double tolerance =
       precision == Precision::kFp32 ? 1.0e-5 : 1.0e-12;
@@ -1268,6 +1640,7 @@ void TestActiveIdDeterministicCompactionLayout(Precision precision) {
   config.trace_orbit_activity = false;
   config.trace_nonzero_amplitudes = false;
   config.enable_active_id_orbit_planner = true;
+  config.enable_external_all_active_direct_commit = false;
   config.gate_trace_reserve = 4U;
 
   std::vector<std::complex<double>> initial(64U, {0.0, 0.0});
@@ -1346,12 +1719,17 @@ void TestActiveIdDeterministicCompactionLayout(Precision precision) {
   // entries and releases the stale directory at generic commit.
   BackendConfig baseline_config = config;
   baseline_config.enable_active_id_orbit_planner = false;
+  // This assertion isolates committed directory/index storage. Persistent
+  // gate workspaces are covered by TestGateWorkspaceReuseAblation.
+  baseline_config.enable_gate_scratch_reuse = false;
   CudaBackend baseline(baseline_config, true);
   baseline.Initialize(6U);
   baseline.ImportState(cancellation);
   baseline.ApplyGate(S(5U));
   baseline.ApplyGate(H(5U));
-  CudaBackend planner(config, true);
+  BackendConfig planner_memory_config = config;
+  planner_memory_config.enable_gate_scratch_reuse = false;
+  CudaBackend planner(planner_memory_config, true);
   planner.Initialize(6U);
   planner.ImportState(cancellation);
   planner.ApplyGate(S(5U));
@@ -1640,6 +2018,7 @@ void TestActiveIdQ62CapacityAndTrace() {
   config.trace_orbit_activity = true;
   config.trace_nonzero_amplitudes = false;
   config.enable_active_id_orbit_planner = true;
+  config.enable_external_all_active_direct_commit = false;
   config.gate_trace_reserve = 5U;
 
   CudaBackend sparse(config, true);
@@ -1657,7 +2036,11 @@ void TestActiveIdQ62CapacityAndTrace() {
 
   const double scale = 1.0 / std::sqrt(2.0);
   sparse.ApplyGate(H(61U));
-  Check(sparse.stats().gate_traces.back().active_blocks == 2U,
+  Check(sparse.stats().gate_traces.back().active_blocks == 2U &&
+            sparse.stats().gate_traces.back()
+                    .sparse_inverse_radix_sort_builds == 0U &&
+            sparse.stats().gate_traces.back()
+                    .sparse_inverse_sorted_validation_builds == 1U,
         "q62 high-target H expands one block to a small active set");
   Check(std::abs(sparse.Amplitude(0U) -
                  std::complex<double>{scale, 0.0}) <= 1.0e-12 &&
@@ -1666,9 +2049,13 @@ void TestActiveIdQ62CapacityAndTrace() {
         "q62 point lookups resolve both expanded blocks");
   sparse.ApplyGate(H(61U));
   Check(sparse.stats().gate_traces.back().active_blocks == 1U &&
+            sparse.stats().gate_traces.back()
+                    .sparse_inverse_radix_sort_builds == 0U &&
+            sparse.stats().gate_traces.back()
+                    .sparse_inverse_sorted_validation_builds == 1U &&
             sparse.ExportPhysicalLogicalIdsForTesting() ==
                 std::vector<std::uint64_t>{0U},
-        "q62 second H exactly reclaims the high block");
+        "q62 second H reclaims the high block without redundant sorting");
   Check(std::abs(sparse.Amplitude(0U) -
                  std::complex<double>{1.0, 0.0}) <= 1.0e-12,
         "q62 reclamation preserves the original amplitude");
@@ -1781,6 +2168,7 @@ void TestActiveIdSortedInverseFailureRollback(Precision precision) {
   config.enable_deferred_monomial_epoch = true;
   config.enable_block_phase_frame = true;
   config.enable_active_id_orbit_planner = true;
+  config.enable_external_all_active_direct_commit = false;
   config.gate_trace_reserve = 5U;
 
   std::vector<std::complex<double>> initial(64U, {0.0, 0.0});
@@ -1808,6 +2196,10 @@ void TestActiveIdSortedInverseFailureRollback(Precision precision) {
       sparse.ExportState();
   const std::uint64_t gates_before_boundary =
       sparse.stats().gates_applied;
+  const std::uint64_t radix_before_boundary =
+      sparse.stats().sparse_inverse_radix_sort_builds;
+  const std::uint64_t sorted_before_boundary =
+      sparse.stats().sparse_inverse_sorted_validation_builds;
   CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(0);
   try {
     sparse.ApplyGate(H(5U));
@@ -1818,6 +2210,11 @@ void TestActiveIdSortedInverseFailureRollback(Precision precision) {
           "sorted inverse stale-generation failure preserves logical state");
     Check(sparse.stats().gates_applied == gates_before_boundary,
           "sorted inverse stale-generation failure emits no gate trace");
+    Check(sparse.stats().sparse_inverse_radix_sort_builds ==
+                  radix_before_boundary &&
+              sparse.stats().sparse_inverse_sorted_validation_builds ==
+                  sorted_before_boundary,
+          "stale-generation failure rolls back inverse-path counters");
   }
   CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(-1);
 
@@ -1826,6 +2223,13 @@ void TestActiveIdSortedInverseFailureRollback(Precision precision) {
   Check(RelativeL2(sparse.ExportState(), oracle.ExportState()) <= tolerance,
         std::string(sparseq::ToString(precision)) +
             " sorted inverse retry publishes the transformed generation");
+  Check(sparse.stats().gate_traces.back()
+                .sparse_inverse_radix_sort_builds == 1U &&
+            sparse.stats().gate_traces.back()
+                .sparse_inverse_sorted_validation_builds == 1U,
+        std::string(sparseq::ToString(precision)) +
+            " stale coordinate frame retains generic fallback before "
+            "canonical publication");
 
   // A subsequent generic gate rebuilds the index from compacted IDs. An
   // injected candidate-build failure must leave the previously committed
@@ -1834,6 +2238,10 @@ void TestActiveIdSortedInverseFailureRollback(Precision precision) {
       sparse.ExportState();
   const std::uint64_t gates_before_compaction =
       sparse.stats().gates_applied;
+  const std::uint64_t radix_before_compaction =
+      sparse.stats().sparse_inverse_radix_sort_builds;
+  const std::uint64_t sorted_before_compaction =
+      sparse.stats().sparse_inverse_sorted_validation_builds;
   CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(0);
   try {
     sparse.ApplyGate(HadamardPair(4U, 5U));
@@ -1843,6 +2251,11 @@ void TestActiveIdSortedInverseFailureRollback(Precision precision) {
           "sorted inverse compaction failure preserves committed state");
     Check(sparse.stats().gates_applied == gates_before_compaction,
           "sorted inverse compaction failure emits no gate trace");
+    Check(sparse.stats().sparse_inverse_radix_sort_builds ==
+                  radix_before_compaction &&
+              sparse.stats().sparse_inverse_sorted_validation_builds ==
+                  sorted_before_compaction,
+          "compaction failure rolls back inverse-path counters");
   }
   CudaSortedSparseInverseIndex::SetAllocationFailureCountdownForTesting(-1);
 
@@ -1851,6 +2264,12 @@ void TestActiveIdSortedInverseFailureRollback(Precision precision) {
   Check(RelativeL2(sparse.ExportState(), oracle.ExportState()) <= tolerance,
         std::string(sparseq::ToString(precision)) +
             " sorted inverse compaction retry matches dense oracle");
+  Check(sparse.stats().gate_traces.back()
+                .sparse_inverse_radix_sort_builds == 0U &&
+            sparse.stats().gate_traces.back()
+                .sparse_inverse_sorted_validation_builds == 1U,
+        std::string(sparseq::ToString(precision)) +
+            " canonical compaction retry bypasses redundant radix sort");
 }
 
 void TestAffinePhaseCompilerEligibleEpoch(Precision precision) {
@@ -2562,9 +2981,9 @@ void TestShrinkPeakAccounting() {
   internal.ApplyGate(H(0U));
   const std::uint64_t internal_full_compaction_bytes =
       8U * complex_bytes * 2U + 2U * index_bytes +
-      4U * index_bytes + counter_bytes * 2U;
+      4U * index_bytes;
   const std::uint64_t internal_all_active_bytes =
-      8U * complex_bytes + counter_bytes;
+      8U * complex_bytes;
   Check(internal.stats().peak_allocated_bytes >=
             internal_current + internal_all_active_bytes,
         "internal one-target peak includes transformed payload and exact scan");
@@ -2664,6 +3083,577 @@ void TestShrinkPeakAccounting() {
                 four_block_indices * 2U + one_block_exact +
                 external_counters + two_target_next_directory,
         "two-target peak includes next directory and exact shrink buffers");
+}
+
+void TestExternalDiagonalSupportNonexpanding(Precision precision) {
+  constexpr std::uint32_t kQubits = 8U;
+  constexpr std::uint32_t kBlockBits = 2U;
+  constexpr std::uint64_t kBlockSize = std::uint64_t{1} << kBlockBits;
+  std::vector<std::complex<double>> initial(
+      std::size_t{1} << kQubits, {0.0, -0.0});
+  for (const std::uint64_t logical : {8U, 16U, 32U}) {
+    for (std::uint64_t local = 0U; local < kBlockSize; ++local) {
+      const double real =
+          0.125 * static_cast<double>(1U + logical + local);
+      const double imag =
+          -0.0625 * static_cast<double>(1U + 2U * logical + local);
+      initial[static_cast<std::size_t>(
+          logical * kBlockSize + local)] = {real, imag};
+    }
+  }
+  const std::vector<Gate> gates = {
+      Rz(6U, 0.37, {{0U, true}}),
+      Z(5U, {{7U, false}}),
+      TwoTargetDiagonal(1U, 6U, {{7U, false}}),
+      TwoTargetDiagonal(5U, 7U, {{0U, true}}),
+  };
+
+  for (const bool planner : {false, true}) {
+    BackendConfig fast_config;
+    fast_config.precision = precision;
+    fast_config.block_bits = kBlockBits;
+    fast_config.trace_nonzero_amplitudes = false;
+    // Force signed-unit Z through the new diagonal path so the A/B covers
+    // both general phases and an exactly signed diagonal matrix.
+    fast_config.enable_certified_support_fast_path = false;
+    fast_config.enable_deferred_monomial_epoch = false;
+    fast_config.enable_active_id_orbit_planner = planner;
+    fast_config.enable_external_diagonal_support_fast_path = true;
+    fast_config.gate_trace_reserve = gates.size();
+    BackendConfig slow_config = fast_config;
+    slow_config.enable_external_diagonal_support_fast_path = false;
+
+    CudaBackend fast(fast_config, true);
+    CudaBackend slow(slow_config, true);
+    DenseBackend reference(fast_config);
+    fast.Initialize(kQubits);
+    slow.Initialize(kQubits);
+    reference.Initialize(kQubits);
+    fast.ImportState(initial);
+    slow.ImportState(initial);
+    reference.ImportState(initial);
+    for (const Gate& gate : gates) {
+      fast.ApplyGate(gate);
+      slow.ApplyGate(gate);
+      reference.ApplyGate(gate);
+      const std::string label =
+          std::string(sparseq::ToString(precision)) +
+          (planner ? " active-ID " : " directory ") + gate.name;
+      const std::vector<std::complex<double>> fast_state =
+          fast.ExportState();
+      const std::vector<std::complex<double>> slow_state =
+          slow.ExportState();
+      Check(BitwiseEqual(fast_state, slow_state),
+            label + " diagonal fast path is bitwise equal to generic CUDA");
+      const double tolerance =
+          precision == Precision::kFp32 ? 1.0e-6 : 1.0e-12;
+      Check(RelativeL2(fast_state, reference.ExportState()) <= tolerance,
+            label + " diagonal fast path matches the CPU oracle");
+
+      const sparseq::GateTrace& trace =
+          fast.stats().gate_traces.back();
+      Check(trace.support_proof ==
+                sparseq::SupportProofKind::
+                    kDiagonalSupportNonexpanding &&
+                trace.data_motion ==
+                    sparseq::DataMotionKind::
+                        kSparsePayloadSupportNonexpanding,
+            label + " reports the exact nonexpanding support proof");
+      Check(trace.candidate_blocks == trace.input_active_blocks &&
+                trace.active_blocks == trace.input_active_blocks,
+            label + " transforms only the pre-gate active block set");
+      Check(trace.external_diagonal_support_fast_path_commits == 1U &&
+                trace.external_all_active_direct_commits == 0U,
+            label + " records exactly one diagonal fast-path publication");
+      Check(!trace.orbit_activity_traced &&
+                !trace.directory_materialized &&
+                trace.structural_false_zero_events == 0U,
+            label + " avoids candidate-orbit metadata without false zero");
+      Check(
+          slow.stats()
+                  .gate_traces.back()
+                  .external_diagonal_support_fast_path_commits == 0U &&
+              slow.stats().gate_traces.back().support_proof ==
+                  sparseq::SupportProofKind::kPostGateExactReduction,
+          label + " same-binary ablation takes generic exact reduction");
+    }
+    Check(fast.stats().external_diagonal_support_fast_path_commits ==
+              gates.size(),
+          "diagonal fast-path aggregate counter matches gate count");
+  }
+
+  BackendConfig phased_config;
+  phased_config.precision = precision;
+  phased_config.block_bits = kBlockBits;
+  phased_config.trace_nonzero_amplitudes = false;
+  phased_config.trace_orbit_activity = false;
+  phased_config.enable_certified_support_fast_path = true;
+  phased_config.enable_deferred_monomial_epoch = true;
+  phased_config.enable_block_phase_frame = true;
+  phased_config.enable_external_diagonal_support_fast_path = true;
+  phased_config.gate_trace_reserve = 3U;
+  CudaBackend phased(phased_config, true);
+  DenseBackend phased_reference(phased_config);
+  phased.Initialize(kQubits);
+  phased_reference.Initialize(kQubits);
+  phased.ImportState(initial);
+  phased_reference.ImportState(initial);
+  phased.ApplyGate(S(7U));
+  phased_reference.ApplyGate(S(7U));
+  phased.ApplyGate(Rz(6U, -0.41));
+  phased_reference.ApplyGate(Rz(6U, -0.41));
+  Check(phased.stats().gate_traces.back().support_proof ==
+            sparseq::SupportProofKind::kDiagonalSupportNonexpanding &&
+            phased.stats().gate_traces.back().metadata_program_flushed &&
+            !phased.stats().gate_traces.back().phase_frame_materialized,
+        "diagonal path flushes pending coordinates and preserves block phase");
+  phased.ApplyGate(TwoTargetDiagonal(1U, 6U));
+  phased_reference.ApplyGate(TwoTargetDiagonal(1U, 6U));
+  const double phased_tolerance =
+      precision == Precision::kFp32 ? 1.0e-6 : 1.0e-12;
+  Check(RelativeL2(phased.ExportState(),
+                   phased_reference.ExportState()) <= phased_tolerance,
+        "diagonal path is exact with a retained block-phase frame");
+}
+
+void TestExternalDiagonalMemoryAndFaultEnvelope() {
+  constexpr std::uint32_t kQubits = 14U;
+  constexpr std::uint32_t kBlockBits = 8U;
+  constexpr std::uint64_t kBlockSize = std::uint64_t{1} << kBlockBits;
+  std::vector<std::complex<double>> state(
+      std::size_t{1} << kQubits, {0.0, 0.0});
+  // Populate one side of every target-connected orbit. The generic path must
+  // materialize twice as many candidates; a diagonal gate cannot populate
+  // the absent side.
+  for (std::uint64_t logical = 0U; logical < 32U; ++logical) {
+    for (std::uint64_t local = 0U; local < kBlockSize; ++local) {
+      state[static_cast<std::size_t>(
+          logical * kBlockSize + local)] = {
+          0.5 + static_cast<double>(local) / 1024.0,
+          -0.25 - static_cast<double>(logical) / 256.0};
+    }
+  }
+
+  BackendConfig fast_config;
+  fast_config.precision = Precision::kFp64;
+  fast_config.block_bits = kBlockBits;
+  fast_config.trace_nonzero_amplitudes = false;
+  fast_config.trace_orbit_activity = false;
+  fast_config.enable_certified_support_fast_path = false;
+  fast_config.enable_deferred_monomial_epoch = false;
+  fast_config.enable_external_diagonal_support_fast_path = true;
+  BackendConfig slow_config = fast_config;
+  slow_config.enable_external_diagonal_support_fast_path = false;
+  CudaBackend fast(fast_config, true);
+  CudaBackend slow(slow_config, true);
+  fast.Initialize(kQubits);
+  slow.Initialize(kQubits);
+  fast.ImportState(state);
+  slow.ImportState(state);
+  const Gate gate = Rz(13U, 0.44879895051282759);
+  fast.ApplyGate(gate);
+  slow.ApplyGate(gate);
+  Check(BitwiseEqual(fast.ExportState(), slow.ExportState()),
+        "diagonal memory A/B preserves bitwise state");
+  Check(fast.stats().gate_traces.back().candidate_blocks == 32U &&
+            slow.stats().gate_traces.back().candidate_blocks == 64U,
+        "diagonal path prevents target-connected candidate doubling");
+  Check(fast.stats().peak_allocated_bytes <
+            slow.stats().peak_allocated_bytes,
+        "diagonal support proof lowers exact temporary high-water memory");
+
+  BackendConfig fault_config = fast_config;
+  fault_config.block_bits = 2U;
+  CudaBackend allocation_fault(fault_config, true);
+  allocation_fault.Initialize(6U);
+  const std::vector<std::complex<double>> before =
+      allocation_fault.ExportState();
+  CudaBackend::SetAllocationFailureCountdownForTesting(0);
+  CheckThrows<std::bad_alloc>(
+      [&allocation_fault] {
+        allocation_fault.ApplyGate(Rz(5U, 0.37));
+      },
+      "diagonal transactional clone exposes allocation fault");
+  CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+  Check(allocation_fault.ExportState() == before &&
+            allocation_fault.stats().gates_applied == 0U &&
+            allocation_fault.stats()
+                    .external_diagonal_support_fast_path_commits == 0U,
+        "diagonal allocation failure preserves state and telemetry");
+  allocation_fault.ApplyGate(Rz(5U, 0.37));
+  Check(allocation_fault.stats()
+            .external_diagonal_support_fast_path_commits == 1U,
+        "diagonal allocation-fault retry commits once");
+
+  CudaBackend publication_fault(fault_config, true);
+  publication_fault.Initialize(6U);
+  CudaBackend::SetPostPublicationFailureForTesting(true);
+  CheckThrows<std::runtime_error>(
+      [&publication_fault] {
+        publication_fault.ApplyGate(Rz(5U, -0.51));
+      },
+      "diagonal post-publication fault is injected");
+  CheckThrows<std::logic_error>(
+      [&publication_fault] {
+        static_cast<void>(publication_fault.ExportState());
+      },
+      "diagonal post-publication failure poisons observation");
+  publication_fault.Initialize(6U);
+  publication_fault.ApplyGate(Rz(5U, -0.51));
+  Check(publication_fault.stats()
+            .external_diagonal_support_fast_path_commits == 1U,
+        "initialize recovers diagonal post-publication failure");
+  CudaBackend::SetPostPublicationFailureForTesting(false);
+}
+
+void TestExternalDiagonalZeroAndNonfiniteEdges() {
+  BackendConfig config;
+  config.precision = Precision::kFp64;
+  config.block_bits = 2U;
+  config.enable_certified_support_fast_path = false;
+  config.enable_deferred_monomial_epoch = false;
+  config.enable_external_diagonal_support_fast_path = true;
+
+  CudaBackend zero(config, true);
+  zero.Initialize(5U);
+  std::vector<std::complex<double>> signed_zero(
+      32U, {-0.0, 0.0});
+  zero.ImportState(signed_zero);
+  zero.ApplyGate(Rz(4U, 0.37, {{0U, false}}));
+  const sparseq::GateTrace& zero_trace =
+      zero.stats().gate_traces.back();
+  Check(zero_trace.support_proof ==
+            sparseq::SupportProofKind::kDiagonalSupportNonexpanding &&
+            zero_trace.candidate_blocks == 0U &&
+            zero_trace.active_blocks == 0U,
+        "diagonal fast path allocates no payload for signed-zero state");
+
+  std::vector<std::complex<double>> mixed_signed_zero(
+      32U, {0.0, 0.0});
+  mixed_signed_zero[0U] = {1.0, 0.25};
+  mixed_signed_zero[1U] = {-0.0, 0.0};
+  mixed_signed_zero[2U] = {0.0, -0.0};
+  BackendConfig generic_config = config;
+  generic_config.enable_external_diagonal_support_fast_path = false;
+  CudaBackend signed_zero_fast(config, true);
+  CudaBackend signed_zero_generic(generic_config, true);
+  signed_zero_fast.Initialize(5U);
+  signed_zero_generic.Initialize(5U);
+  signed_zero_fast.ImportState(mixed_signed_zero);
+  signed_zero_generic.ImportState(mixed_signed_zero);
+  const Gate two_target_diagonal =
+      TwoTargetDiagonal(1U, 4U);
+  signed_zero_fast.ApplyGate(two_target_diagonal);
+  signed_zero_generic.ApplyGate(two_target_diagonal);
+  Check(BitwiseEqual(signed_zero_fast.ExportState(),
+                     signed_zero_generic.ExportState()),
+        "two-target diagonal fast path preserves generic signed-zero bits");
+
+  CudaBackend nonfinite(config, true);
+  nonfinite.Initialize(5U);
+  std::vector<std::complex<double>> exceptional(
+      32U, {0.0, 0.0});
+  exceptional[0U] = {
+      std::numeric_limits<double>::quiet_NaN(), 0.0};
+  exceptional[20U] = {
+      std::numeric_limits<double>::infinity(), -0.0};
+  nonfinite.ImportState(exceptional);
+  nonfinite.ApplyGate(Rz(4U, -0.29));
+  const sparseq::GateTrace& exceptional_trace =
+      nonfinite.stats().gate_traces.back();
+  Check(exceptional_trace.support_proof ==
+            sparseq::SupportProofKind::kPostGateExactReduction &&
+            exceptional_trace
+                    .external_diagonal_support_fast_path_commits == 0U,
+        "nonfinite diagonal state falls back to generic IEEE execution");
+  Check(exceptional_trace.active_blocks != 0U &&
+            exceptional_trace.structural_false_zero_events == 0U,
+        "NaN and Inf remain conservatively active after diagonal fallback");
+}
+
+void TestGateWorkspaceReuseAblation() {
+  BackendConfig base_config;
+  base_config.precision = Precision::kFp64;
+  base_config.block_bits = 2U;
+  base_config.trace_nonzero_amplitudes = false;
+  base_config.trace_orbit_activity = false;
+  base_config.enable_certified_support_fast_path = false;
+  base_config.enable_deferred_monomial_epoch = false;
+  base_config.enable_block_phase_frame = false;
+  base_config.enable_active_id_orbit_planner = true;
+  base_config.enable_external_all_active_direct_commit = true;
+  base_config.gate_trace_reserve = 1U;
+
+  std::vector<std::complex<double>> full_state(64U);
+  for (std::size_t index = 0U; index < full_state.size(); ++index) {
+    full_state[index] = {
+        static_cast<double>(index + 1U),
+        0.25 + static_cast<double>(index % 7U)};
+  }
+  const Gate gate = H(5U);
+
+  const auto allocation_boundaries =
+      [&base_config, &full_state, &gate](bool reuse) {
+        std::size_t allocation_failures = 0U;
+        bool reached_success = false;
+        for (std::int64_t countdown = 0; countdown < 12; ++countdown) {
+          CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+          BackendConfig config = base_config;
+          config.enable_gate_scratch_reuse = reuse;
+          CudaBackend backend(config, true);
+          backend.Initialize(6U);
+          backend.ImportState(full_state);
+          const std::vector<std::complex<double>> before =
+              backend.ExportState();
+          CudaBackend::SetAllocationFailureCountdownForTesting(countdown);
+          try {
+            backend.ApplyGate(gate);
+            CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+            reached_success = true;
+            break;
+          } catch (const std::bad_alloc&) {
+            CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+            ++allocation_failures;
+            Check(backend.ExportState() == before,
+                  "gate-workspace allocation failure preserves exact state");
+            Check(backend.stats().gates_applied == 0U,
+                  "gate-workspace allocation failure publishes no trace");
+          } catch (...) {
+            CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+            throw;
+          }
+        }
+        Check(reached_success,
+              "gate-workspace allocation sweep reaches direct publication");
+        return allocation_failures;
+      };
+
+  const std::size_t reuse_on_allocations = allocation_boundaries(true);
+  const std::size_t reuse_off_allocations = allocation_boundaries(false);
+  Check(reuse_on_allocations == 3U,
+        "workspace reuse leaves only candidate payload, IDs, and phases");
+  Check(reuse_off_allocations == reuse_on_allocations + 3U,
+        "same-binary workspace ablation restores counter and orbit churn");
+
+  BackendConfig reuse_on_config = base_config;
+  reuse_on_config.enable_gate_scratch_reuse = true;
+  BackendConfig reuse_off_config = base_config;
+  reuse_off_config.enable_gate_scratch_reuse = false;
+  CudaBackend reuse_on(reuse_on_config, true);
+  CudaBackend reuse_off(reuse_off_config, true);
+  reuse_on.Initialize(6U);
+  reuse_off.Initialize(6U);
+  reuse_on.ImportState(full_state);
+  reuse_off.ImportState(full_state);
+  reuse_on.ApplyGate(gate);
+  reuse_off.ApplyGate(gate);
+  Check(reuse_on.ExportState() == reuse_off.ExportState(),
+        "workspace toggle is bitwise exact on direct publication");
+  const std::uint64_t large_workspace_bytes =
+      reuse_on.stats().gate_traces.back().allocated_bytes;
+  Check(large_workspace_bytes >
+            reuse_off.stats().gate_traces.back().allocated_bytes,
+        "persistent workspace remains visible in allocated-byte telemetry");
+
+  reuse_on.Initialize(3U);
+  Check(reuse_on.stats().peak_allocated_bytes < large_workspace_bytes,
+        "reinitialize releases capacity inherited from a larger state");
+  reuse_on.ApplyGate(H(2U));
+  Check(reuse_on.stats().gates_applied == 1U,
+        "reinitialized workspace remains usable");
+
+  // Equal target-partner blocks make H cancel exactly in one output of every
+  // external orbit.  This forces the deterministic planner compaction path,
+  // whose five uint64 metadata arrays share one retained allocation.
+  std::vector<std::complex<double>> cancelling_state(64U);
+  constexpr std::uint64_t kTargetLogicalMask = std::uint64_t{1} << 3U;
+  for (std::uint64_t logical = 0U; logical < 16U; ++logical) {
+    const std::uint64_t canonical = logical & ~kTargetLogicalMask;
+    for (std::uint64_t local = 0U; local < 4U; ++local) {
+      cancelling_state[static_cast<std::size_t>(logical * 4U + local)] = {
+          static_cast<double>(canonical * 4U + local + 1U),
+          0.125 * static_cast<double>(local + 1U)};
+    }
+  }
+  const auto fallback_allocation_boundaries =
+      [&base_config, &cancelling_state, &gate](bool warm_workspace) {
+        std::size_t allocation_failures = 0U;
+        bool reached_success = false;
+        for (std::int64_t countdown = 0; countdown < 24; ++countdown) {
+          CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+          BackendConfig config = base_config;
+          config.enable_gate_scratch_reuse = true;
+          CudaBackend backend(config, true);
+          backend.Initialize(6U);
+          backend.ImportState(cancelling_state);
+          if (warm_workspace) {
+            backend.ApplyGate(gate);
+            backend.ImportState(cancelling_state);
+          }
+          const std::vector<std::complex<double>> before =
+              backend.ExportState();
+          CudaBackend::SetAllocationFailureCountdownForTesting(countdown);
+          try {
+            backend.ApplyGate(gate);
+            CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+            reached_success = true;
+            break;
+          } catch (const std::bad_alloc&) {
+            CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+            ++allocation_failures;
+            Check(backend.ExportState() == before,
+                  "compaction-scratch failure preserves exact state");
+            Check(backend.stats().gates_applied == 0U,
+                  "compaction-scratch failure publishes no gate");
+          } catch (...) {
+            CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+            throw;
+          }
+        }
+        Check(reached_success,
+              "compaction-scratch allocation sweep reaches success");
+        return allocation_failures;
+      };
+  const std::size_t cold_fallback_allocations =
+      fallback_allocation_boundaries(false);
+  const std::size_t warm_fallback_allocations =
+      fallback_allocation_boundaries(true);
+  Check(cold_fallback_allocations == warm_fallback_allocations + 2U,
+        "warm deterministic compaction reuses metadata and CUB buffers");
+
+  BackendConfig pooled_config = base_config;
+  pooled_config.enable_gate_scratch_reuse = true;
+  CudaBackend pooled(pooled_config, true);
+  pooled.Initialize(6U);
+  pooled.ImportState(cancelling_state);
+  const std::uint64_t pre_growth_allocated =
+      pooled.stats().peak_allocated_bytes;
+  pooled.ApplyGate(gate);
+  const std::uint64_t cold_peak = pooled.stats().peak_allocated_bytes;
+  const std::uint64_t cold_committed_allocated =
+      pooled.stats().gate_traces.back().allocated_bytes;
+  pooled.ImportState(cancelling_state);
+  const std::uint64_t retained_allocated =
+      pooled.stats().peak_allocated_bytes;
+  constexpr std::uint64_t kCandidateBlocks = 16U;
+  constexpr std::uint64_t kCompactionMetadataArrays = 5U;
+  const std::uint64_t exact_metadata_bytes =
+      kCandidateBlocks * kCompactionMetadataArrays * sizeof(std::uint64_t);
+  Check(retained_allocated >
+            pre_growth_allocated + exact_metadata_bytes,
+        "retained-byte telemetry includes exact metadata and nonempty CUB "
+        "high-water capacity");
+  pooled.ApplyGate(gate);
+  Check(pooled.stats().gate_traces.back().allocated_bytes ==
+            cold_committed_allocated,
+        "cold and warm compaction publish identical retained allocation");
+  Check(pooled.stats().peak_allocated_bytes == cold_peak,
+        "cold growth and warm reuse have identical exact peak accounting");
+
+  // Warm a deliberately smaller metadata/CUB high-water mark, then force a
+  // larger compaction and fail at a downstream backend-owned allocation.  By
+  // that point the larger replacement metadata workspace has been allocated
+  // locally, but a shrink allocation has not published the gate.  Re-importing
+  // the same state exposes CurrentAllocatedBytes(): a premature workspace
+  // commit would make this value larger than the pre-failure baseline.
+  std::vector<std::complex<double>> small_cancelling_state(64U);
+  for (const std::uint64_t logical :
+       {std::uint64_t{0U}, kTargetLogicalMask}) {
+    for (std::uint64_t local = 0U; local < 4U; ++local) {
+      small_cancelling_state[
+          static_cast<std::size_t>(logical * 4U + local)] = {
+          static_cast<double>(local + 1U),
+          0.125 * static_cast<double>(local + 1U)};
+    }
+  }
+  CudaBackend transactional_growth(pooled_config, true);
+  transactional_growth.Initialize(6U);
+  transactional_growth.ImportState(small_cancelling_state);
+  transactional_growth.ApplyGate(gate);
+  transactional_growth.ImportState(cancelling_state);
+  const std::uint64_t small_pool_allocated =
+      transactional_growth.stats().peak_allocated_bytes;
+  const std::vector<std::complex<double>> before_growth_failure =
+      transactional_growth.ExportState();
+  Check(cold_fallback_allocations > 1U,
+        "cold compaction exposes downstream allocation boundaries");
+  CudaBackend::SetAllocationFailureCountdownForTesting(
+      static_cast<std::int64_t>(cold_fallback_allocations - 2U));
+  CheckThrows<std::bad_alloc>(
+      [&transactional_growth, &gate] {
+        transactional_growth.ApplyGate(gate);
+      },
+      "downstream failure rejects a larger transactional workspace");
+  CudaBackend::SetAllocationFailureCountdownForTesting(-1);
+  Check(BitwiseEqual(transactional_growth.ExportState(),
+                     before_growth_failure),
+        "larger workspace failure preserves the exact old generation");
+  Check(transactional_growth.stats().gates_applied == 0U,
+        "larger workspace failure publishes no trace");
+  transactional_growth.ImportState(cancelling_state);
+  Check(transactional_growth.stats().peak_allocated_bytes ==
+            small_pool_allocated,
+        "larger workspace failure preserves the smaller retained pool");
+
+  pooled.Initialize(3U);
+  Check(pooled.stats().peak_allocated_bytes < retained_allocated,
+        "reinitialize releases retained compaction metadata and CUB capacity");
+  pooled.ApplyGate(H(2U));
+  Check(pooled.stats().gates_applied == 1U,
+        "backend remains usable after releasing compaction workspaces");
+
+  for (const Precision precision : {Precision::kFp32, Precision::kFp64}) {
+    for (const std::uint32_t geometry : {1U, 3U}) {
+      constexpr std::uint32_t kGeometryQubits = 7U;
+      const std::uint64_t geometry_block_size =
+          std::uint64_t{1} << geometry;
+      const std::uint64_t geometry_logical_blocks =
+          std::uint64_t{1} << (kGeometryQubits - geometry);
+      const std::uint64_t geometry_target_mask =
+          std::uint64_t{1} << (6U - geometry);
+      std::vector<std::complex<double>> geometry_state(128U);
+      for (std::uint64_t logical = 0U;
+           logical < geometry_logical_blocks; ++logical) {
+        const std::uint64_t canonical =
+            logical & ~geometry_target_mask;
+        for (std::uint64_t local = 0U;
+             local < geometry_block_size; ++local) {
+          geometry_state[static_cast<std::size_t>(
+              logical * geometry_block_size + local)] = {
+              static_cast<double>(
+                  canonical * geometry_block_size + local + 1U),
+              0.0625 * static_cast<double>(local + 1U)};
+        }
+      }
+      BackendConfig geometry_on_config = base_config;
+      geometry_on_config.precision = precision;
+      geometry_on_config.block_bits = geometry;
+      geometry_on_config.enable_gate_scratch_reuse = true;
+      BackendConfig geometry_off_config = geometry_on_config;
+      geometry_off_config.enable_gate_scratch_reuse = false;
+      CudaBackend geometry_on(geometry_on_config, true);
+      CudaBackend geometry_off(geometry_off_config, true);
+      geometry_on.Initialize(kGeometryQubits);
+      geometry_off.Initialize(kGeometryQubits);
+      geometry_on.ImportState(geometry_state);
+      geometry_off.ImportState(geometry_state);
+      geometry_on.ApplyGate(H(6U));
+      geometry_off.ApplyGate(H(6U));
+      const std::string label =
+          std::string(sparseq::ToString(precision)) + " b" +
+          std::to_string(geometry);
+      Check(BitwiseEqual(geometry_on.ExportState(),
+                         geometry_off.ExportState()),
+            label + " compaction pooling is bitwise exact");
+      const sparseq::GateTrace& trace =
+          geometry_on.stats().gate_traces.back();
+      Check(trace.candidate_blocks == geometry_logical_blocks &&
+                trace.active_blocks == geometry_logical_blocks / 2U &&
+                trace.structural_zero_decisions ==
+                    geometry_logical_blocks / 2U,
+            label + " compaction pooling preserves exact reclamation");
+    }
+  }
 }
 
 void TestInternalSubnormalReclamation() {
@@ -2782,8 +3772,9 @@ void TestAllocationFailureStrongGuarantee() {
   }
   Check(planner_success,
         "active-ID compaction fault sweep eventually commits");
-  Check(planner_failures >= 12U,
-        "active-ID compaction fault sweep covers scan/sort/gather buffers");
+  Check(planner_failures >= 10U,
+        "active-ID compaction fault sweep covers transactional outputs and "
+        "the combined scan/sort/gather workspace");
 
   const auto exercise_certified =
       [&config](const Gate& gate, const std::string& label,
@@ -3102,6 +4093,76 @@ void TestFp32ClassificationAfterConversion() {
         "trace-off nonfinite scan rejects external monomial safely");
 }
 
+void TestZeroBitBlockGeometry(Precision precision) {
+  constexpr std::uint32_t kQubits = 20U;
+  std::vector<std::complex<double>> initial(
+      std::size_t{1} << kQubits, {0.0, 0.0});
+  initial[0U] = {1.0, 0.0};
+  const std::vector<Gate> gates = {
+      X(19U),
+      H(0U),
+      X(17U, {{0U, true}}),
+      S(18U),
+      Swap(1U, 19U),
+      H(15U, {{18U, false}}),
+      HadamardPair(3U, 16U),
+      PhasedCycle(2U, 14U, {{0U, true}}),
+      H(0U),
+  };
+  CompareWithCpu(
+      precision, true, 0U, initial, gates,
+      "zero-bit blocks q20 " + std::string(sparseq::ToString(precision)));
+}
+
+void TestBackendInternalStructuralZeroAuthority() {
+  for (const bool planner : {false, true}) {
+    BackendConfig config;
+    config.precision = Precision::kFp64;
+    config.block_bits = 1U;
+    config.enable_active_id_orbit_planner = planner;
+    config.gate_trace_reserve = 2U;
+
+    CudaBackend sparse(config, true);
+    sparse.Initialize(3U);
+    sparse.ApplyGate(H(2U));
+    CudaBackend::SetStructuralZeroMisclassificationForTesting(true);
+    sparse.ApplyGate(H(2U));
+    CudaBackend::SetStructuralZeroMisclassificationForTesting(false);
+
+    const sparseq::GateTrace& trace = sparse.stats().gate_traces.back();
+    const std::string label =
+        planner ? "active-ID CUDA audit" : "directory CUDA audit";
+    Check(trace.structural_zero_authority ==
+              sparseq::StructuralZeroAuthority::
+                  kExactCandidatePayloadWitness,
+          label + " identifies exact candidate-payload authority");
+    Check(trace.structural_zero_decisions == 2U &&
+              trace.structural_false_zero_events == 1U,
+          label + " records the true zero and injected false decision");
+    Check(sparse.stats().structural_zero_decisions == 2U &&
+              sparse.stats().structural_false_zero_events == 1U,
+          label + " aggregates backend-internal audit counters");
+    Check(sparse.stats().gate_traces.front().structural_zero_decisions == 0U,
+          label + " does not invent decisions on all-active publication");
+    Check(std::abs(sparse.Amplitude(0U) -
+                   std::complex<double>{1.0, 0.0}) <= 1.0e-12 &&
+              sparse.stats().gate_traces.back().active_blocks == 1U,
+          label + " vetoes the false zero and preserves H squared");
+  }
+
+  BackendConfig dense_config;
+  dense_config.precision = Precision::kFp64;
+  dense_config.block_bits = 1U;
+  CudaBackend dense(dense_config, false);
+  dense.Initialize(3U);
+  dense.ApplyGate(H(2U));
+  Check(dense.stats().structural_zero_authority ==
+            sparseq::StructuralZeroAuthority::kNotApplicable &&
+            dense.stats().structural_zero_decisions == 0U &&
+            dense.stats().structural_false_zero_events == 0U,
+        "dense CUDA reports no structural deletion authority");
+}
+
 }  // namespace
 
 int main() {
@@ -3124,6 +4185,8 @@ int main() {
     TestFusedPhaseAwareMixing();
     TestActiveIdOrbitPlannerDifferential(Precision::kFp64);
     TestActiveIdOrbitPlannerDifferential(Precision::kFp32);
+    TestSortedInversePublicationAblation();
+    TestPlannerExternalAllActiveDirectCommit();
     TestActiveIdDeterministicCompactionLayout(Precision::kFp64);
     TestActiveIdDeterministicCompactionLayout(Precision::kFp32);
     TestActiveIdDirectoryFreeInitializeAndImport();
@@ -3149,6 +4212,11 @@ int main() {
     TestExternalMonomialFiniteEdges();
     TestEligibleOrbitAccounting();
     TestShrinkPeakAccounting();
+    TestExternalDiagonalSupportNonexpanding(Precision::kFp64);
+    TestExternalDiagonalSupportNonexpanding(Precision::kFp32);
+    TestExternalDiagonalMemoryAndFaultEnvelope();
+    TestExternalDiagonalZeroAndNonfiniteEdges();
+    TestGateWorkspaceReuseAblation();
     TestInternalSubnormalReclamation();
     TestAllocationFailureStrongGuarantee();
     TestPostPublicationFailurePoisonsBackend();
@@ -3156,6 +4224,9 @@ int main() {
     TestSparseImportedSupportAndExactZero();
     TestValidationAndSampling();
     TestFp32ClassificationAfterConversion();
+    TestZeroBitBlockGeometry(Precision::kFp64);
+    TestZeroBitBlockGeometry(Precision::kFp32);
+    TestBackendInternalStructuralZeroAuthority();
   } catch (const std::exception& error) {
     std::cerr << "FAIL: unexpected exception: " << error.what() << '\n';
     ++failures;

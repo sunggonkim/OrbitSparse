@@ -1,0 +1,106 @@
+% Archived detailed audit matrix.  This file is intentionally not input by
+% paper/main.tex; the Introduction uses tables/intro-comparison.tex.
+\begin{table*}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{2.4pt}
+  \renewcommand{\arraystretch}{1.12}
+  \newcommand{\matrixyes}{\ensuremath{\checkmark}}
+  \newcommand{\matrixpartial}{\ensuremath{\triangle}}
+  \newcommand{\matrixno}{--}
+  \newcommand{\matrixna}{n/a}
+  \caption{Capability matrix for sparse-AI and sparse quantum execution.
+  A checkmark denotes a family-defining capability, a triangle denotes
+  subset-specific or incomplete support, and a dash denotes absent or
+  unclaimed support.}
+  \label{tab:archived-prior-capability-matrix}
+  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.285\textwidth}
+      cccccc@{}}
+    \toprule
+    \textbf{Mechanism family} &
+    \shortstack{\textbf{Runtime}\\\textbf{state zero}} &
+    \shortstack{\textbf{Exact skip}\\\textbf{authority}} &
+    \shortstack{\textbf{Bounded}\\\textbf{approx.}} &
+    \shortstack{\textbf{Layout/}\\\textbf{reorder}} &
+    \shortstack{\textbf{Packed GPU}\\\textbf{payload}} &
+    \shortstack{\textbf{Charged dense}\\\textbf{fallback}} \\
+    \midrule
+    \multicolumn{7}{@{}l}{\textit{Sparse AI execution}}\\[-0.5mm]
+    Observed-zero dataflows
+      ~\cite{cnvlutin2016,scnn2017,nullhop2019}
+      & \matrixyes & \matrixyes & \matrixpartial & \matrixpartial
+      & \matrixpartial & \matrixno \\
+    Prediction/threshold/rotation
+      ~\cite{snapea2018,sparseinfer2025,grasp2025,cats2024,
+                    teal2025,wina2025,larosa2026};
+      active-neuron placement
+      ~\cite{powerinfer2023,dejavu2023,shadowllm2024}
+      & \matrixpartial & \matrixpartial & \matrixpartial & \matrixyes
+      & \matrixpartial & \matrixpartial \\
+    GMR/oFFN and multi-layer reorder
+      ~\cite{gmr2020,offn2026,multilayerreorder2025};
+      irregular/Moderate SpMM
+      ~\cite{sigma2020,sparch2020,gamma2021,moderatespmm2026,spartan2021}
+      & \matrixpartial & \matrixpartial & \matrixpartial & \matrixyes
+      & \matrixpartial & \matrixyes \\
+    Activation/weight N:M
+      ~\cite{sparse24_2021,activation24_2025,flexactivationnm2026,
+             realizablenm2026}
+      & \matrixpartial & \matrixpartial & \matrixyes & \matrixyes
+      & \matrixyes & \matrixpartial \\
+    \midrule
+    \multicolumn{7}{@{}l}{\textit{Sparse, structured, and compressed quantum simulation}}\\[-0.5mm]
+    Static structural-zero intervals
+      ~\cite{qgpu2022}
+      & \matrixno & \matrixyes & \matrixna & \matrixyes
+      & \matrixyes & \matrixno \\
+    Exact runtime sparse states
+      ~\cite{qplayer2023,qblaze2025,grafeyn2024,sparqsim2025}
+      & \matrixyes & \matrixyes & \matrixna & \matrixpartial
+      & \matrixpartial & \matrixno \\
+    Canonical decision-diagram sharing
+      ~\cite{quidd2003,qmdd2016,mqtdd2022,flatdd2024,limdd2023}
+      & \matrixyes & \matrixyes & \matrixpartial & \matrixyes
+      & \matrixpartial & \matrixno \\
+    Mera~\cite{mera2024}; BlkQSim/HyQSim and codecs
+      ~\cite{blkqsim2025,bmqsim2025,aalc2018,fullstatecompression2019}
+      & \matrixpartial & \matrixpartial & \matrixpartial & \matrixpartial
+      & \matrixyes & \matrixpartial \\
+    Mass, basis, and format transforms
+      ~\cite{swcs2025,qstvec2026,bass2026,trusts2026,qrack2023}
+      & \matrixyes & \matrixpartial & \matrixpartial & \matrixyes
+      & \matrixpartial & \matrixpartial \\
+    \midrule
+    \textbf{\system exact (implemented)}
+      & \matrixyes & \matrixyes & \matrixna & \matrixyes
+      & \matrixyes & \matrixyes \\
+    \textbf{\system budgeted (implemented core)}
+      & \matrixyes & \matrixyes & \matrixyes & \matrixpartial
+      & \matrixyes & \matrixpartial \\
+    \bottomrule
+  \end{tabular*}
+  \vspace{1mm}
+
+  \parbox{\textwidth}{\footnotesize
+  Rows summarize mechanism families, not every implementation in a family.
+  Runtime-state zero excludes sparse operators and static never-involved
+  regions.  Exact skip authority must follow represented gate/state semantics,
+  not a predicted mask: exact mode has zero algorithmic deletion debit in the
+  represented floating-point state; it does not assert bitwise real-arithmetic
+  \(F=1\).  ``n/a'' means an exact family needs no
+  approximation budget; it is not a missing correctness mechanism.  Bounded
+  approximation requires an explicit error/quality contract rather than a
+  predictor accuracy alone; prior budgets may be task- or codec-specific.
+  Packed GPU payload excludes dense
+  storage with a branch around zero, and charged fallback includes conversion.
+  \system exact implements complete-orbit certification, tracked maps, packed
+  blocks, and conversion-charged cuStateVec fallback, but not yet
+  collision-verified payload sharing.  The budgeted row implements GPU block
+  retained mass, immutable receipts, analytic mass-epoch ROI control, and a
+  CPU amplitude-top-\(k\) oracle.  GPU amplitude/subtile top-\(k\), basis
+  selection, coding, and calibrated/learned joint control remain open.
+  Ledger-authorized approximate deletion is never
+  reported as an exact skip.  \system reports squared normalized fidelity
+  $F=|\langle\psi|\phi\rangle|^2/
+  (\lVert\psi\rVert_2^2\lVert\phi\rVert_2^2)$.}
+\end{table*}

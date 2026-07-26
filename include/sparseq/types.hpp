@@ -20,6 +20,7 @@ enum class SupportProofKind : std::uint8_t {
   kSignedPermutation,
   kExternalXorPermutation,
   kExternalBlockMonomial,
+  kDiagonalSupportNonexpanding,
 };
 
 enum class DataMotionKind : std::uint8_t {
@@ -28,6 +29,7 @@ enum class DataMotionKind : std::uint8_t {
   kSparsePayloadKernel,
   kSparsePayloadPhaseFrame,
   kSparsePayloadDeferredFrame,
+  kSparsePayloadSupportNonexpanding,
   kMetadataOnly,
   kMetadataProgramAppend,
   kMetadataAffineCompose,
@@ -40,6 +42,15 @@ enum class DataMotionKind : std::uint8_t {
 enum class EstimatorAuthority : std::uint8_t {
   kDisabled,
   kCostOnly,
+};
+
+// Structural-zero telemetry is authoritative only when it is produced at the
+// backend publication boundary from the actual candidate payload. A dense
+// backend never makes a structural deletion and therefore reports
+// kNotApplicable instead of manufacturing a zero-valued measurement.
+enum class StructuralZeroAuthority : std::uint8_t {
+  kNotApplicable,
+  kExactCandidatePayloadWitness,
 };
 
 struct Control {
@@ -63,6 +74,7 @@ struct Gate {
 [[nodiscard]] std::string GateTargetSignature(const Gate& gate);
 [[nodiscard]] std::string GateControlSignature(const Gate& gate);
 [[nodiscard]] std::string_view GateAlgebraClass(const Gate& gate) noexcept;
+[[nodiscard]] bool GateIsExactlyDiagonal(const Gate& gate) noexcept;
 [[nodiscard]] std::string GateSemanticDigest(const Gate& gate);
 
 struct Circuit {
@@ -113,6 +125,28 @@ struct GateTrace {
   double estimator_model_maturity{};
   double zero_estimator_elapsed_ns{};
   std::uint64_t zero_estimator_observations{};
+  StructuralZeroAuthority structural_zero_authority{
+      StructuralZeroAuthority::kNotApplicable};
+  // Number of candidate blocks classified as exact zero immediately before a
+  // destructive publication decision. A caught false-zero decision is
+  // included here and in structural_false_zero_events, but is published as
+  // active so the audit cannot corrupt the state it protects.
+  std::uint64_t structural_zero_decisions{};
+  std::uint64_t structural_false_zero_events{};
+  // Successful non-empty sparse-inverse publications performed by this gate.
+  // The two counters are mutually exclusive per inverse build and make the
+  // same-binary sorted-publication A/B path machine-auditable.
+  std::uint64_t sparse_inverse_radix_sort_builds{};
+  std::uint64_t sparse_inverse_sorted_validation_builds{};
+  // Successful external/mixed all-active direct publications performed by
+  // this gate. A value is recorded only after the candidate payload,
+  // logical-ID metadata, phase frame, and inverse/directory generation have
+  // all committed.
+  std::uint64_t external_all_active_direct_commits{};
+  // Successful exact diagonal publications that transformed only the
+  // pre-gate active payload. Such a gate can delete blocks through
+  // finite-precision zero formation, but cannot create a new active block.
+  std::uint64_t external_diagonal_support_fast_path_commits{};
 };
 
 struct BackendStats {
@@ -125,6 +159,14 @@ struct BackendStats {
   std::uint64_t finalization_metadata_bytes_written{};
   double total_elapsed_ns{};
   double finalization_elapsed_ns{};
+  StructuralZeroAuthority structural_zero_authority{
+      StructuralZeroAuthority::kNotApplicable};
+  std::uint64_t structural_zero_decisions{};
+  std::uint64_t structural_false_zero_events{};
+  std::uint64_t sparse_inverse_radix_sort_builds{};
+  std::uint64_t sparse_inverse_sorted_validation_builds{};
+  std::uint64_t external_all_active_direct_commits{};
+  std::uint64_t external_diagonal_support_fast_path_commits{};
   std::vector<GateTrace> gate_traces;
 };
 
@@ -145,8 +187,15 @@ struct BackendConfig {
   // orbits. It still rebuilds changed logical-ID metadata but avoids a second
   // packed-payload copy when every candidate output block is active.
   bool enable_external_all_active_direct_commit{true};
-  // Keep common gate control/counter buffers resident across ApplyGate calls.
-  // Disabling is a microbenchmark-only allocation-churn ablation.
+  // A diagonal gate with at least one target outside the payload block cannot
+  // expand block support. Transform a transactional clone of the currently
+  // active payload and retain the exact post-gate zero scan instead of
+  // materializing target-connected candidate blocks. Disabling this switch is
+  // a same-binary performance ablation only.
+  bool enable_external_diagonal_support_fast_path{true};
+  // Keep common gate control/counter buffers and O(active-block) orbit
+  // workspace resident across ApplyGate calls. Disabling is a same-binary
+  // microbenchmark-only allocation-churn ablation.
   bool enable_gate_scratch_reuse{true};
   // Consecutive block-deterministic monomial gates can be recorded as a
   // metadata program and interpreted without touching amplitude payload.
@@ -166,6 +215,12 @@ struct BackendConfig {
   // Planner-on initialization, dense-input import, and signed-monomial orbit
   // telemetry also retain only sparse metadata.
   bool enable_active_id_orbit_planner{false};
+  // When planner-on code has a construction proof that physical payload slots
+  // already follow strictly increasing logical block IDs, validate and
+  // publish that order directly instead of sorting it a second time.  The
+  // validation remains mandatory; disabling this switch is a same-binary
+  // performance ablation that uses the generic radix-sort builder.
+  bool enable_sorted_inverse_publication_fast_path{true};
   // Experimental online estimator.  It runs in shadow mode and may influence
   // only future cost/scheduling choices.  It cannot skip an orbit, suppress an
   // allocation, reclaim a block, or alter publication.
@@ -180,10 +235,20 @@ struct BackendConfig {
   std::size_t gate_trace_reserve{0U};
 };
 
+// Returns whether this gate's exact support-nonexpanding CUDA path is the
+// first applicable sparse fast path and therefore requires a known-finite
+// resident-state certificate. This predicate is policy-only; a missing
+// certificate makes the gate fall back rather than changing semantics.
+[[nodiscard]] bool GateRequiresFiniteCertificateForExternalDiagonal(
+    const Gate& gate, const BackendConfig& config,
+    std::uint32_t effective_block_bits) noexcept;
+
 [[nodiscard]] const char* ToString(Precision precision) noexcept;
 [[nodiscard]] const char* ToString(SupportProofKind proof) noexcept;
 [[nodiscard]] const char* ToString(DataMotionKind data_motion) noexcept;
 [[nodiscard]] const char* ToString(EstimatorAuthority authority) noexcept;
+[[nodiscard]] const char* ToString(
+    StructuralZeroAuthority authority) noexcept;
 [[nodiscard]] Precision ParsePrecision(const std::string& value);
 
 // Reserve amortized growth before a backend mutates its state. This preserves
