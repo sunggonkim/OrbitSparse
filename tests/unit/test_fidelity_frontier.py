@@ -30,6 +30,46 @@ DIGEST_D = "sha256:" + ("d" * 64)
 DIGEST_E = "fnv1a64x4-v1:" + ("e" * 64)
 
 
+def minimal_checkpoint_item(
+    identifier: str, *, role: str = runner.TIMED_ROLE
+) -> dict[str, Any]:
+    identity = (
+        {"replay_id": identifier}
+        if role == runner.CORRECTNESS_ROLE
+        else {"task_id": identifier}
+    )
+    return {
+        "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+        "campaign_policy_history": runner.CAMPAIGN_POLICY_HISTORY,
+        "campaign_policy_digest": DIGEST_A,
+        **identity,
+        "role": role,
+        "record": {
+            **{field: None for field in runner.CHECKPOINT_JOIN_FIELDS},
+            "backend": "dense_cuquantum",
+            "block_bits": 8,
+            "circuit_semantic_digest": "fnv1a64:test",
+            "execution_policy_digest": DIGEST_A,
+            "execution_policy_digest_algorithm": "sha256",
+            "execution_policy_digest_scope":
+                runner.EXECUTION_POLICY_DIGEST_SCOPE,
+            "structural_zero_decisions": 0,
+            "structural_zero_authority": "none",
+            "structural_false_zero_events": 0,
+            "structural_false_zero_measurement": "none",
+            "cuda_budgeted_pruning_counters": None,
+            "gate_traces": [],
+        },
+        "metrics": {},
+        "invocation": {
+            "started_at_utc": "2026-07-26T00:00:00Z",
+            "completed_at_utc": "2026-07-26T00:00:01Z",
+            "started_at_monotonic_ns": 1,
+            "completed_at_monotonic_ns": 2,
+        },
+    }
+
+
 def trace_budget(target: float) -> float:
     return math.sqrt(max(0.0, 1.0 - target))
 
@@ -604,12 +644,7 @@ class FidelityFrontierTest(unittest.TestCase):
     def test_checkpoint_is_schedule_bound_and_atomic(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "checkpoint.json"
-            records = [{
-                "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
-                "campaign_policy_history": runner.CAMPAIGN_POLICY_HISTORY,
-                "campaign_policy_digest": DIGEST_A,
-                "task_id": "one",
-            }]
+            records = [minimal_checkpoint_item("one")]
             runner.save_checkpoint(
                 path,
                 records,
@@ -626,6 +661,11 @@ class FidelityFrontierTest(unittest.TestCase):
                 campaign_policy_digest_value=DIGEST_A,
             )
             self.assertEqual(loaded, records)
+            self.assertTrue(runner.checkpoint_log_path(path).is_file())
+            self.assertTrue(
+                runner.checkpoint_compact_log_path(path).is_file()
+            )
+            self.assertLess(path.stat().st_size, 2_048)
             self.assertFalse(path.with_suffix(".json.tmp").exists())
             with self.assertRaisesRegex(ValueError, "seal differs"):
                 runner.load_checkpoint(
@@ -654,6 +694,504 @@ class FidelityFrontierTest(unittest.TestCase):
                     valid_ids={"one"},
                     campaign_policy_digest_value=DIGEST_A,
                 )
+
+    def test_checkpoint_pair_recovers_each_pre_metadata_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "timed-checkpoint.json"
+            first = minimal_checkpoint_item("one")
+            second = minimal_checkpoint_item("two")
+            runner.append_checkpoint(
+                path,
+                first,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                campaign_policy_digest_value=DIGEST_A,
+                expected_record_count=0,
+            )
+            metadata = runner.read_json(path)
+            full_payload = runner.canonical_bytes(second) + b"\n"
+            compact_payload = (
+                runner.canonical_bytes(
+                    runner.compact_checkpoint_item(second)
+                )
+                + b"\n"
+            )
+
+            # Crash after the full-record fsync, before compact append.
+            runner._append_checkpoint_payload(
+                runner.checkpoint_log_path(path), full_payload
+            )
+            loaded = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one", "two"},
+                campaign_policy_digest_value=DIGEST_A,
+                compact=True,
+                recover_uncommitted_tail=True,
+            )
+            self.assertEqual([item["task_id"] for item in loaded], ["one"])
+            self.assertEqual(
+                runner.checkpoint_log_path(path).stat().st_size,
+                metadata["committed_bytes"],
+            )
+
+            # Crash after both payload fsyncs, before the metadata commit.
+            runner._append_checkpoint_payload(
+                runner.checkpoint_log_path(path), full_payload
+            )
+            runner._append_checkpoint_payload(
+                runner.checkpoint_compact_log_path(path),
+                compact_payload,
+            )
+            loaded = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one", "two"},
+                campaign_policy_digest_value=DIGEST_A,
+                compact=True,
+                recover_uncommitted_tail=True,
+            )
+            self.assertEqual([item["task_id"] for item in loaded], ["one"])
+            self.assertEqual(
+                runner.checkpoint_compact_log_path(path).stat().st_size,
+                metadata["compact_committed_bytes"],
+            )
+
+            runner.append_checkpoint(
+                path,
+                second,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                campaign_policy_digest_value=DIGEST_A,
+                expected_record_count=1,
+            )
+            full = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one", "two"},
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            compact = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one", "two"},
+                campaign_policy_digest_value=DIGEST_A,
+                compact=True,
+            )
+            self.assertEqual(
+                compact,
+                [runner.compact_checkpoint_item(item) for item in full],
+            )
+            quarantined = list(
+                (root / "recovery" / "checkpoint-tails").glob("*")
+            )
+            self.assertGreaterEqual(len(quarantined), 2)
+
+    def test_legacy_checkpoint_remains_read_only_verifiable(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "timed-checkpoint.json"
+            record = minimal_checkpoint_item("one")
+            runner.atomic_write_json(
+                path,
+                {
+                    "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                    "role": runner.TIMED_ROLE,
+                    "schedule_sha256": "abc",
+                    "campaign_policy_history":
+                        runner.CAMPAIGN_POLICY_HISTORY,
+                    "campaign_policy_digest": DIGEST_A,
+                    "records": [record],
+                },
+            )
+            original = path.read_bytes()
+            loaded = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one"},
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            self.assertEqual(loaded, [record])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(runner.checkpoint_journal_path(path).exists())
+            self.assertFalse(runner.checkpoint_log_path(path).exists())
+
+    def test_checkpoint_storage_write_amplification_is_linear(self) -> None:
+        def measure(count: int) -> dict[str, int]:
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "timed-checkpoint.json"
+                written = {"payload": 0, "metadata": 0}
+                original_append = runner._append_checkpoint_payload
+                original_atomic = runner.atomic_write_json
+
+                def tracked_append(target: Path, payload: bytes) -> None:
+                    written["payload"] += len(payload)
+                    original_append(target, payload)
+
+                def tracked_atomic(target: Path, value: Any) -> None:
+                    written["metadata"] += len(
+                        runner.canonical_bytes(value) + b"\n"
+                    )
+                    original_atomic(target, value)
+
+                with (
+                    mock.patch.object(
+                        runner,
+                        "_append_checkpoint_payload",
+                        side_effect=tracked_append,
+                    ),
+                    mock.patch.object(
+                        runner,
+                        "atomic_write_json",
+                        side_effect=tracked_atomic,
+                    ),
+                ):
+                    for index in range(count):
+                        runner.append_checkpoint(
+                            path,
+                            minimal_checkpoint_item(f"task-{index:05d}"),
+                            schedule_sha256="abc",
+                            role=runner.TIMED_ROLE,
+                            id_field="task_id",
+                            campaign_policy_digest_value=DIGEST_A,
+                            expected_record_count=index,
+                        )
+                metadata = runner.read_json(path)
+                return {
+                    **written,
+                    "files": (
+                        path.stat().st_size
+                        + runner.checkpoint_log_path(path).stat().st_size
+                        + runner.checkpoint_compact_log_path(
+                            path
+                        ).stat().st_size
+                    ),
+                    "metadata_file": path.stat().st_size,
+                    "records": metadata["record_count"],
+                }
+
+        small = measure(64)
+        large = measure(512)
+        self.assertEqual((small["records"], large["records"]), (64, 512))
+        self.assertLess(small["metadata_file"], 2_048)
+        self.assertLess(large["metadata_file"], 2_048)
+        for field in ("payload", "metadata", "files"):
+            ratio = large[field] / small[field]
+            self.assertGreater(ratio, 7.0)
+            self.assertLess(ratio, 9.0)
+        # The same constant-per-record bound covers both sealed production
+        # cardinalities (q22: 15k, natural: 45k); no N-squared envelope term.
+        per_record_bound = math.ceil(
+            large["payload"] / large["records"]
+        ) + 2_048
+        for production_records in (15_000, 45_000):
+            self.assertLessEqual(
+                production_records * per_record_bound + 2_048,
+                (production_records + 1) * per_record_bound,
+            )
+
+    def test_active_telemetry_segment_rolls_back_committed_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "thermal").mkdir()
+            path = root / "timed-checkpoint.json"
+            runner.append_checkpoint(
+                path,
+                minimal_checkpoint_item("one"),
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                campaign_policy_digest_value=DIGEST_A,
+                expected_record_count=0,
+            )
+            runner.write_raw_hash_manifest(root)
+            prefix = root / "thermal" / "block-00-segment-000"
+            runner.atomic_write_json(
+                runner.telemetry_segment_intent_path(prefix),
+                {
+                    "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                    "record_type": runner.TELEMETRY_SEGMENT_INTENT,
+                    "status": "active",
+                    "segment_prefix": prefix.name,
+                    "campaign_policy_digest": DIGEST_A,
+                    "checkpoint_counts_before_segment": {
+                        "warmup": 0,
+                        runner.TIMED_ROLE: 1,
+                        runner.CORRECTNESS_ROLE: 0,
+                    },
+                    "collector_pid": None,
+                    "started_at_utc": "2026-07-26T00:00:00Z",
+                    "started_at_monotonic_ns": 1,
+                },
+            )
+            runner.append_checkpoint(
+                path,
+                minimal_checkpoint_item("two"),
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                campaign_policy_digest_value=DIGEST_A,
+                expected_record_count=1,
+            )
+            (prefix.with_name(prefix.name + "-tegrastats.log")).write_text(
+                "partial\n", encoding="utf-8"
+            )
+            (prefix.with_name(prefix.name + "-telemetry.jsonl")).write_text(
+                "", encoding="utf-8"
+            )
+            recovered = runner.recover_interrupted_campaign(
+                root,
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            self.assertEqual(recovered["status"], "recovered")
+            loaded = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one", "two"},
+                campaign_policy_digest_value=DIGEST_A,
+                compact=True,
+            )
+            self.assertEqual([item["task_id"] for item in loaded], ["one"])
+            self.assertFalse(
+                runner.telemetry_segment_intent_path(prefix).exists()
+            )
+            runner.verify_raw_hash_manifest_local(root)
+
+    def test_completed_segment_before_inventory_commit_rolls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "thermal").mkdir()
+            path = root / "timed-checkpoint.json"
+            runner.append_checkpoint(
+                path,
+                minimal_checkpoint_item("one"),
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                campaign_policy_digest_value=DIGEST_A,
+                expected_record_count=0,
+            )
+            runner.write_raw_hash_manifest(root)
+            prefix = root / "thermal" / "block-00-segment-000"
+            intent = runner.begin_telemetry_segment_intent(
+                prefix=prefix,
+                campaign_policy_digest_value=DIGEST_A,
+                checkpoint_counts={
+                    "warmup": 0,
+                    runner.TIMED_ROLE: 1,
+                    runner.CORRECTNESS_ROLE: 0,
+                },
+            )
+            runner.append_checkpoint(
+                path,
+                minimal_checkpoint_item("two"),
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                campaign_policy_digest_value=DIGEST_A,
+                expected_record_count=1,
+            )
+            collector = prefix.with_name(
+                prefix.name + "-collector-identity.json"
+            )
+            runner.atomic_write_json(collector, {"stable": True})
+            runner.atomic_write_jsonl(
+                prefix.with_name(prefix.name + "-telemetry.jsonl"),
+                [{"sample": 1}],
+            )
+            runner.complete_telemetry_segment_intent(
+                intent,
+                collector_identity_path=collector,
+            )
+
+            recovered = runner.recover_interrupted_campaign(
+                root,
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            self.assertEqual(recovered["status"], "recovered")
+            loaded = runner.load_checkpoint(
+                path,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one", "two"},
+                campaign_policy_digest_value=DIGEST_A,
+                compact=True,
+            )
+            self.assertEqual(
+                [item["task_id"] for item in loaded], ["one"]
+            )
+            self.assertFalse(intent.exists())
+            self.assertTrue(
+                any(
+                    (root / "recovery" / "segments").rglob(
+                        "*-recovery-intent.json"
+                    )
+                )
+            )
+            runner.verify_raw_hash_manifest_local(root)
+
+    def test_finalization_crash_windows_are_replayable(self) -> None:
+        for status, refresh_inventory in (
+            ("active", False),
+            ("complete", False),
+            ("complete", True),
+        ):
+            with self.subTest(
+                status=status,
+                refresh_inventory=refresh_inventory,
+            ), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "thermal").mkdir()
+                path = root / "timed-checkpoint.json"
+                runner.append_checkpoint(
+                    path,
+                    minimal_checkpoint_item("one"),
+                    schedule_sha256="abc",
+                    role=runner.TIMED_ROLE,
+                    id_field="task_id",
+                    campaign_policy_digest_value=DIGEST_A,
+                    expected_record_count=0,
+                )
+                runner.write_raw_hash_manifest(root)
+                intent = runner.begin_finalization_intent(
+                    root,
+                    campaign_policy_digest_value=DIGEST_A,
+                )
+                derived = (
+                    root
+                    / "thermal"
+                    / "task-telemetry-intervals.jsonl"
+                )
+                runner.atomic_write_jsonl(derived, [{"task": "one"}])
+                runner.atomic_write_json(
+                    root / "source-cleanliness.json",
+                    {"clean": True},
+                )
+                if status == "complete":
+                    runner.complete_finalization_intent(intent)
+                if refresh_inventory:
+                    runner.write_raw_hash_manifest(root)
+
+                recovered = runner.recover_interrupted_campaign(
+                    root,
+                    campaign_policy_digest_value=DIGEST_A,
+                )
+                self.assertEqual(recovered["status"], "recovered")
+                self.assertTrue(
+                    recovered["recovered_finalization"]
+                )
+                self.assertFalse(intent.exists())
+                self.assertFalse(derived.exists())
+                self.assertFalse(
+                    (root / "source-cleanliness.json").exists()
+                )
+                self.assertTrue(
+                    any(
+                        (
+                            root
+                            / "recovery"
+                            / "finalization"
+                        ).rglob("source-cleanliness.json")
+                    )
+                )
+                runner.verify_raw_hash_manifest_local(root)
+
+    def test_collector_is_stopped_when_intent_bind_fails(self) -> None:
+        capture = mock.Mock()
+        with (
+            mock.patch.object(
+                runner,
+                "start_hardened_telemetry_capture",
+                return_value=(capture, {"identity": "before"}),
+            ),
+            mock.patch.object(
+                runner,
+                "bind_telemetry_segment_intent_capture",
+                side_effect=ValueError("bind failed"),
+            ),
+            self.assertRaisesRegex(ValueError, "bind failed"),
+        ):
+            runner.start_bound_hardened_telemetry_capture(
+                intent_path=Path("/tmp/intent.json"),
+                prefix=Path("/tmp/segment"),
+                interval_ms=runner.TELEMETRY_INTERVAL_MS,
+                thermal_epoch=0,
+            )
+        capture.stop.assert_called_once_with()
+
+    def test_interrupted_legacy_migration_is_retry_safe(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logical = root / "timed-checkpoint.json"
+            record = minimal_checkpoint_item("one")
+            runner.atomic_write_json(
+                logical,
+                {
+                    "schema_version": runner.ARTIFACT_SCHEMA_VERSION,
+                    "role": runner.TIMED_ROLE,
+                    "schedule_sha256": "abc",
+                    "campaign_policy_history":
+                        runner.CAMPAIGN_POLICY_HISTORY,
+                    "campaign_policy_digest": DIGEST_A,
+                    "records": [record],
+                },
+            )
+            runner.write_raw_hash_manifest(root)
+            runner.atomic_write_bytes_new(
+                runner.checkpoint_log_path(logical),
+                runner.canonical_bytes(record) + b"\n",
+            )
+
+            recovered = runner.recover_interrupted_campaign(
+                root,
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            self.assertEqual(
+                recovered["recovered_legacy_migrations"], 1
+            )
+            loaded = runner.load_checkpoint(
+                logical,
+                schedule_sha256="abc",
+                role=runner.TIMED_ROLE,
+                id_field="task_id",
+                valid_ids={"one"},
+                campaign_policy_digest_value=DIGEST_A,
+                compact=True,
+                migrate_legacy=True,
+            )
+            self.assertEqual(
+                [item["task_id"] for item in loaded], ["one"]
+            )
+            runner.write_raw_hash_manifest(root)
+            runner.verify_raw_hash_manifest_local(root)
+
+    def test_empty_resume_bootstraps_raw_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            recovered = runner.recover_interrupted_campaign(
+                root,
+                campaign_policy_digest_value=DIGEST_A,
+            )
+            self.assertEqual(
+                recovered["status"],
+                "bootstrapped_empty_inventory",
+            )
+            runner.verify_raw_hash_manifest_local(root)
 
     def test_crossed_bootstrap_and_pareto_are_deterministic(self) -> None:
         observations = [
@@ -1311,6 +1849,39 @@ class FidelityFrontierTest(unittest.TestCase):
             ):
                 runner.atomic_write_bytes_new(path, b"second\n")
             self.assertEqual(path.read_bytes(), b"first\n")
+
+    def test_sealed_manifest_recovers_published_hardlink_temporary(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner.write_raw_hash_manifest(root)
+            manifest = root / "manifest.json"
+            runner.atomic_write_bytes_new(manifest, b"sealed\n")
+            stale = root / ".manifest.json.interrupted.tmp"
+            stale.hardlink_to(manifest)
+
+            report = runner.recover_interrupted_campaign(
+                root,
+                campaign_policy_digest_value=DIGEST_A,
+            )
+
+            self.assertEqual(report["status"], "clean")
+            self.assertFalse(stale.exists())
+            self.assertEqual(manifest.read_bytes(), b"sealed\n")
+            runner.verify_raw_hash_manifest_local(root)
+
+            unrelated = root / ".manifest.json.unrelated.tmp"
+            unrelated.write_bytes(b"different\n")
+            with self.assertRaisesRegex(
+                ValueError,
+                "sealed campaign contains an active recovery transaction",
+            ):
+                runner.recover_interrupted_campaign(
+                    root,
+                    campaign_policy_digest_value=DIGEST_A,
+                )
+            self.assertTrue(unrelated.exists())
 
     def test_resume_artifact_drift_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

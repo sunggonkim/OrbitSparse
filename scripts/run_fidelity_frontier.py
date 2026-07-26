@@ -18,6 +18,7 @@ import os
 import platform as host_platform
 import random
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -26,7 +27,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -150,6 +151,34 @@ CUDA_PROJECTION_MODES = frozenset(
 )
 SPARSE_BACKENDS = frozenset(
     {EXACT_SPARSE_BACKEND, BUDGETED_SPARSE_BACKEND}
+)
+CHECKPOINT_FORMAT = "append-only-canonical-jsonl-v1"
+CHECKPOINT_CHAIN_ALGORITHM = "sha256-length-prefixed-chain-v1"
+CHECKPOINT_CHAIN_GENESIS = hashlib.sha256(
+    b"sparseq-fidelity-checkpoint-chain-v1"
+).hexdigest()
+CHECKPOINT_PROJECTION_VERSION = 1
+CHECKPOINT_JOIN_FIELDS = (
+    "circuit_semantic_digest",
+    "seed",
+    "qubits",
+    "block_bits",
+    "precision",
+    "backend",
+    "accuracy_contract_id",
+    "approximation_policy_digest",
+    "approximation_policy_digest_algorithm",
+    "approximation_policy_config",
+    "approximation_experiment_policy_digest",
+    "approximation_experiment_policy_digest_algorithm",
+    "approximation_policy_digest_scope",
+    "external_diagonal_support_fast_path",
+)
+RAW_INVENTORY_SCOPE_LEGACY = (
+    "all_regular_files_except_this_manifest_and_temporary_files"
+)
+RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST = (
+    "all_regular_files_except_raw_and_final_manifest_and_temporary_files"
 )
 
 
@@ -2304,39 +2333,794 @@ def invoke(
         return records[0], metrics, invocation
 
 
-def checkpoint_envelope(
-    records: list[dict[str, Any]],
+def checkpoint_log_path(path: Path) -> Path:
+    require(path.name.endswith(".json"), "checkpoint metadata must be JSON")
+    return path.with_name(path.name[:-5] + ".records.jsonl")
+
+
+def checkpoint_compact_log_path(path: Path) -> Path:
+    require(path.name.endswith(".json"), "checkpoint metadata must be JSON")
+    return path.with_name(path.name[:-5] + ".compact.jsonl")
+
+
+def checkpoint_journal_path(path: Path) -> Path:
+    require(path.name.endswith(".json"), "checkpoint metadata must be JSON")
+    return path.with_name(path.name[:-5] + ".journal.json")
+
+
+def _checkpoint_chain_extend(previous: str, payload: bytes) -> str:
+    require(
+        re.fullmatch(r"[0-9a-f]{64}", previous) is not None,
+        "checkpoint chain state is invalid",
+    )
+    digest = hashlib.sha256()
+    digest.update(bytes.fromhex(previous))
+    digest.update(len(payload).to_bytes(8, "big"))
+    digest.update(payload)
+    return digest.hexdigest()
+
+
+def _checkpoint_metadata(
     *,
+    path: Path,
     schedule_sha256: str,
     role: str,
+    id_field: str,
     campaign_policy_digest_value: str,
+    record_count: int,
+    committed_bytes: int,
+    records_chain_sha256: str,
+    compact_committed_bytes: int,
+    compact_chain_sha256: str,
 ) -> dict[str, Any]:
     return {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "checkpoint_format": CHECKPOINT_FORMAT,
         "role": role,
+        "id_field": id_field,
         "schedule_sha256": schedule_sha256,
         "campaign_policy_history": CAMPAIGN_POLICY_HISTORY,
         "campaign_policy_digest": campaign_policy_digest_value,
-        "records": records,
+        "records_log": checkpoint_log_path(path).name,
+        "compact_log": checkpoint_compact_log_path(path).name,
+        "record_count": record_count,
+        "committed_bytes": committed_bytes,
+        "compact_committed_bytes": compact_committed_bytes,
+        "records_chain_algorithm": CHECKPOINT_CHAIN_ALGORITHM,
+        "records_chain_sha256": records_chain_sha256,
+        "compact_chain_sha256": compact_chain_sha256,
     }
 
 
-def save_checkpoint(
+def _validate_checkpoint_metadata(
+    value: Any,
+    *,
     path: Path,
-    records: list[dict[str, Any]],
+    schedule_sha256: str,
+    role: str,
+    id_field: str,
+    campaign_policy_digest_value: str,
+) -> dict[str, Any]:
+    require(
+        isinstance(value, dict)
+        and set(value)
+        == {
+            "schema_version",
+            "checkpoint_format",
+            "role",
+            "id_field",
+            "schedule_sha256",
+            "campaign_policy_history",
+            "campaign_policy_digest",
+            "records_log",
+            "compact_log",
+            "record_count",
+            "committed_bytes",
+            "compact_committed_bytes",
+            "records_chain_algorithm",
+            "records_chain_sha256",
+            "compact_chain_sha256",
+        }
+        and value.get("schema_version") == ARTIFACT_SCHEMA_VERSION
+        and value.get("checkpoint_format") == CHECKPOINT_FORMAT
+        and value.get("role") == role
+        and value.get("id_field") == id_field
+        and value.get("schedule_sha256") == schedule_sha256
+        and value.get("campaign_policy_history")
+        == CAMPAIGN_POLICY_HISTORY
+        and value.get("campaign_policy_digest")
+        == campaign_policy_digest_value
+        and value.get("records_log") == checkpoint_log_path(path).name
+        and value.get("compact_log")
+        == checkpoint_compact_log_path(path).name
+        and value.get("records_chain_algorithm")
+        == CHECKPOINT_CHAIN_ALGORITHM
+        and type(value.get("record_count")) is int
+        and value["record_count"] >= 0
+        and type(value.get("committed_bytes")) is int
+        and value["committed_bytes"] >= 0
+        and type(value.get("compact_committed_bytes")) is int
+        and value["compact_committed_bytes"] >= 0
+        and re.fullmatch(
+            r"[0-9a-f]{64}", str(value.get("records_chain_sha256"))
+        )
+        is not None
+        and re.fullmatch(
+            r"[0-9a-f]{64}", str(value.get("compact_chain_sha256"))
+        )
+        is not None,
+        f"{role}: checkpoint seal differs",
+    )
+    return value
+
+
+def _validate_checkpoint_item(
+    item: Any,
+    *,
+    role: str,
+    id_field: str,
+    valid_ids: set[str],
+    campaign_policy_digest_value: str,
+    seen: set[str],
+) -> dict[str, Any]:
+    require(isinstance(item, dict), f"{role}: checkpoint item invalid")
+    identifier = item.get(id_field)
+    require(
+        isinstance(identifier, str)
+        and identifier in valid_ids
+        and identifier not in seen,
+        f"{role}: checkpoint identifier invalid or duplicated",
+    )
+    require(
+        item.get("schema_version") == ARTIFACT_SCHEMA_VERSION
+        and item.get("campaign_policy_history")
+        == CAMPAIGN_POLICY_HISTORY
+        and item.get("campaign_policy_digest")
+        == campaign_policy_digest_value,
+        f"{role}: checkpoint item policy differs",
+    )
+    seen.add(identifier)
+    return item
+
+
+def _checkpoint_join_digest(record: dict[str, Any]) -> str:
+    return value_digest(
+        {field: record.get(field) for field in CHECKPOINT_JOIN_FIELDS}
+    )
+
+
+def compact_checkpoint_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Return the bounded projection retained in memory and records.json."""
+
+    record = item.get("record")
+    metrics = item.get("metrics")
+    invocation = item.get("invocation")
+    require(
+        isinstance(record, dict)
+        and isinstance(metrics, dict)
+        and isinstance(invocation, dict),
+        "checkpoint item cannot be compacted",
+    )
+    traces = record.get("gate_traces")
+    require(isinstance(traces, list), "checkpoint gate trace is absent")
+    compact_record = {
+        "backend": record.get("backend"),
+        "block_bits": record.get("block_bits"),
+        "circuit_semantic_digest": record.get(
+            "circuit_semantic_digest"
+        ),
+        "execution_policy_digest": record.get(
+            "execution_policy_digest"
+        ),
+        "execution_policy_digest_algorithm": record.get(
+            "execution_policy_digest_algorithm"
+        ),
+        "execution_policy_digest_scope": record.get(
+            "execution_policy_digest_scope"
+        ),
+        "structural_zero_decisions": record.get(
+            "structural_zero_decisions"
+        ),
+        "structural_zero_authority": record.get(
+            "structural_zero_authority"
+        ),
+        "structural_false_zero_events": record.get(
+            "structural_false_zero_events"
+        ),
+        "structural_false_zero_measurement": record.get(
+            "structural_false_zero_measurement"
+        ),
+        "cuda_budgeted_pruning_counters": record.get(
+            "cuda_budgeted_pruning_counters"
+        ),
+        "timed_correctness_join_sha256":
+            _checkpoint_join_digest(record),
+    }
+    compact_invocation = {
+        field: invocation.get(field)
+        for field in (
+            "started_at_utc",
+            "completed_at_utc",
+            "started_at_monotonic_ns",
+            "completed_at_monotonic_ns",
+        )
+    }
+    return {
+        **{
+            key: value
+            for key, value in item.items()
+            if key not in {"record", "metrics", "invocation"}
+        },
+        "record": compact_record,
+        "metrics": metrics,
+        "invocation": compact_invocation,
+        "checkpoint_projection": {
+            "version": CHECKPOINT_PROJECTION_VERSION,
+            "full_item_sha256": value_digest(item),
+            "execution_record_sha256": value_digest(record),
+            "gate_traces_sha256": value_digest(traces),
+            "gate_trace_count": len(traces),
+        },
+    }
+
+
+def validate_checkpoint_projection(item: dict[str, Any]) -> None:
+    projection = item.get("checkpoint_projection")
+    record = item.get("record")
+    require(
+        isinstance(projection, dict)
+        and set(projection)
+        == {
+            "version",
+            "full_item_sha256",
+            "execution_record_sha256",
+            "gate_traces_sha256",
+            "gate_trace_count",
+        }
+        and projection.get("version") == CHECKPOINT_PROJECTION_VERSION
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", str(projection.get(field)))
+            is not None
+            for field in (
+                "full_item_sha256",
+                "execution_record_sha256",
+                "gate_traces_sha256",
+            )
+        )
+        and type(projection.get("gate_trace_count")) is int
+        and projection["gate_trace_count"] >= 0
+        and isinstance(record, dict)
+        and set(record)
+        == {
+            "backend",
+            "block_bits",
+            "circuit_semantic_digest",
+            "execution_policy_digest",
+            "execution_policy_digest_algorithm",
+            "execution_policy_digest_scope",
+            "structural_zero_decisions",
+            "structural_zero_authority",
+            "structural_false_zero_events",
+            "structural_false_zero_measurement",
+            "cuda_budgeted_pruning_counters",
+            "timed_correctness_join_sha256",
+        }
+        and re.fullmatch(
+            r"[0-9a-f]{64}",
+            str(record.get("timed_correctness_join_sha256")),
+        )
+        is not None,
+        "checkpoint compact projection is invalid",
+    )
+
+
+def validate_compact_timed_correctness_join(
+    timed: dict[str, Any],
+    correctness: dict[str, Any],
+    *,
+    context: str,
+) -> None:
+    require(
+        timed.get("timed_correctness_join_sha256")
+        == correctness.get("timed_correctness_join_sha256"),
+        f"{context}: compact timed/correctness replay seal differs",
+    )
+    require(
+        isinstance(timed.get("execution_policy_digest"), str)
+        and isinstance(correctness.get("execution_policy_digest"), str)
+        and timed["execution_policy_digest"]
+        != correctness["execution_policy_digest"],
+        f"{context}: trace-on replay did not change execution policy digest",
+    )
+
+
+def _append_checkpoint_payload(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    require(not path.is_symlink(), f"refusing symlink output: {path}")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        metadata = os.fstat(descriptor)
+        require(
+            stat.S_ISREG(metadata.st_mode),
+            f"checkpoint log is not a regular file: {path}",
+        )
+        offset = 0
+        while offset != len(payload):
+            written = os.write(descriptor, payload[offset:])
+            require(written > 0, "checkpoint append made no progress")
+            offset += written
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _initialize_checkpoint(
+    path: Path,
     *,
     schedule_sha256: str,
     role: str,
+    id_field: str,
+    campaign_policy_digest_value: str,
+) -> dict[str, Any]:
+    metadata = _checkpoint_metadata(
+        path=path,
+        schedule_sha256=schedule_sha256,
+        role=role,
+        id_field=id_field,
+        campaign_policy_digest_value=campaign_policy_digest_value,
+        record_count=0,
+        committed_bytes=0,
+        records_chain_sha256=CHECKPOINT_CHAIN_GENESIS,
+        compact_committed_bytes=0,
+        compact_chain_sha256=CHECKPOINT_CHAIN_GENESIS,
+    )
+    for log_path in (
+        checkpoint_log_path(path),
+        checkpoint_compact_log_path(path),
+    ):
+        require(
+            not log_path.exists(),
+            f"checkpoint initialization found an orphan log: {log_path}",
+        )
+        descriptor = os.open(
+            log_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+            0o600,
+        )
+        os.fsync(descriptor)
+        os.close(descriptor)
+        _fsync_directory(log_path.parent)
+    atomic_write_json(path, metadata)
+    return metadata
+
+
+def _migrate_legacy_checkpoint(
+    path: Path,
+    envelope: dict[str, Any],
+    *,
+    schedule_sha256: str,
+    role: str,
+    id_field: str,
+    valid_ids: set[str],
     campaign_policy_digest_value: str,
 ) -> None:
+    require(
+        envelope.get("schema_version") == ARTIFACT_SCHEMA_VERSION
+        and envelope.get("role") == role
+        and envelope.get("schedule_sha256") == schedule_sha256
+        and envelope.get("campaign_policy_history")
+        == CAMPAIGN_POLICY_HISTORY
+        and envelope.get("campaign_policy_digest")
+        == campaign_policy_digest_value
+        and isinstance(envelope.get("records"), list),
+        f"{role}: checkpoint seal differs",
+    )
+    seen: set[str] = set()
+    chain = CHECKPOINT_CHAIN_GENESIS
+    compact_chain = CHECKPOINT_CHAIN_GENESIS
+    committed_bytes = 0
+    compact_committed_bytes = 0
+    log_path = checkpoint_log_path(path)
+    compact_path = checkpoint_compact_log_path(path)
+    records = list(envelope["records"])
+    for item in records:
+        _validate_checkpoint_item(
+            item,
+            role=role,
+            id_field=id_field,
+            valid_ids=valid_ids,
+            campaign_policy_digest_value=campaign_policy_digest_value,
+            seen=seen,
+        )
+    compact_records = [compact_checkpoint_item(item) for item in records]
+    full_payload = b"".join(
+        canonical_bytes(item) + b"\n" for item in records
+    )
+    compact_payload = b"".join(
+        canonical_bytes(item) + b"\n" for item in compact_records
+    )
+    for migration_path, payload in (
+        (log_path, full_payload),
+        (compact_path, compact_payload),
+    ):
+        if migration_path.exists():
+            require(
+                migration_path.is_file()
+                and not migration_path.is_symlink()
+                and migration_path.read_bytes() == payload,
+                f"{role}: legacy migration retry log differs",
+            )
+        else:
+            atomic_write_bytes_new(migration_path, payload)
+    for item, compact_item in zip(records, compact_records, strict=True):
+        payload = canonical_bytes(item) + b"\n"
+        compact_payload = canonical_bytes(compact_item) + b"\n"
+        chain = _checkpoint_chain_extend(chain, payload)
+        compact_chain = _checkpoint_chain_extend(
+            compact_chain, compact_payload
+        )
+        committed_bytes += len(payload)
+        compact_committed_bytes += len(compact_payload)
+    require(
+        log_path.stat().st_size == committed_bytes,
+        f"{role}: migrated checkpoint byte count differs",
+    )
+    require(
+        compact_path.stat().st_size == compact_committed_bytes,
+        f"{role}: migrated compact checkpoint byte count differs",
+    )
     atomic_write_json(
-        path,
-        checkpoint_envelope(
-            records,
+        checkpoint_journal_path(path),
+        _checkpoint_metadata(
+            path=path,
             schedule_sha256=schedule_sha256,
             role=role,
+            id_field=id_field,
             campaign_policy_digest_value=campaign_policy_digest_value,
+            record_count=len(records),
+            committed_bytes=committed_bytes,
+            records_chain_sha256=chain,
+            compact_committed_bytes=compact_committed_bytes,
+            compact_chain_sha256=compact_chain,
         ),
+    )
+
+
+def _retry_safe_legacy_migration_candidates(
+    output_dir: Path, *, campaign_policy_digest_value: str
+) -> list[Path]:
+    """Validate sidecars left by a killed legacy-to-journal migration."""
+
+    candidates: list[Path] = []
+    for role, relative in CHECKPOINT_ROLLBACK_PATHS.items():
+        logical = output_dir / relative
+        if not logical.is_file() or logical.is_symlink():
+            continue
+        envelope = read_json(logical)
+        if not (isinstance(envelope, dict) and "records" in envelope):
+            continue
+        log_path = checkpoint_log_path(logical)
+        compact_path = checkpoint_compact_log_path(logical)
+        journal_path = checkpoint_journal_path(logical)
+        if not any(
+            path.exists()
+            for path in (log_path, compact_path, journal_path)
+        ):
+            continue
+        records = envelope.get("records")
+        schedule_sha256 = envelope.get("schedule_sha256")
+        require(
+            envelope.get("schema_version") == ARTIFACT_SCHEMA_VERSION
+            and envelope.get("role") == role
+            and isinstance(schedule_sha256, str)
+            and envelope.get("campaign_policy_history")
+            == CAMPAIGN_POLICY_HISTORY
+            and envelope.get("campaign_policy_digest")
+            == campaign_policy_digest_value
+            and isinstance(records, list),
+            f"{role}: interrupted legacy migration envelope differs",
+        )
+        id_field = (
+            "replay_id" if role == CORRECTNESS_ROLE else "task_id"
+        )
+        seen: set[str] = set()
+        for item in records:
+            identifier = item.get(id_field) if isinstance(item, dict) else None
+            require(
+                isinstance(item, dict)
+                and isinstance(identifier, str)
+                and identifier not in seen
+                and item.get("schema_version")
+                == ARTIFACT_SCHEMA_VERSION
+                and item.get("campaign_policy_history")
+                == CAMPAIGN_POLICY_HISTORY
+                and item.get("campaign_policy_digest")
+                == campaign_policy_digest_value,
+                f"{role}: interrupted legacy migration record differs",
+            )
+            seen.add(identifier)
+        compact_records = [
+            compact_checkpoint_item(item) for item in records
+        ]
+        full_payloads = [
+            canonical_bytes(item) + b"\n" for item in records
+        ]
+        compact_payloads = [
+            canonical_bytes(item) + b"\n"
+            for item in compact_records
+        ]
+        full_bytes = b"".join(full_payloads)
+        compact_bytes = b"".join(compact_payloads)
+        for path, payload in (
+            (log_path, full_bytes),
+            (compact_path, compact_bytes),
+        ):
+            if path.exists():
+                require(
+                    path.is_file()
+                    and not path.is_symlink()
+                    and path.read_bytes() == payload,
+                    f"{role}: interrupted legacy migration log differs",
+                )
+        full_chain = CHECKPOINT_CHAIN_GENESIS
+        compact_chain = CHECKPOINT_CHAIN_GENESIS
+        for payload in full_payloads:
+            full_chain = _checkpoint_chain_extend(full_chain, payload)
+        for payload in compact_payloads:
+            compact_chain = _checkpoint_chain_extend(
+                compact_chain, payload
+            )
+        expected_metadata = _checkpoint_metadata(
+            path=logical,
+            schedule_sha256=schedule_sha256,
+            role=role,
+            id_field=id_field,
+            campaign_policy_digest_value=
+                campaign_policy_digest_value,
+            record_count=len(records),
+            committed_bytes=len(full_bytes),
+            records_chain_sha256=full_chain,
+            compact_committed_bytes=len(compact_bytes),
+            compact_chain_sha256=compact_chain,
+        )
+        if journal_path.exists():
+            require(
+                journal_path.is_file()
+                and not journal_path.is_symlink()
+                and read_json(journal_path) == expected_metadata
+                and log_path.is_file()
+                and compact_path.is_file(),
+                f"{role}: interrupted legacy migration journal differs",
+            )
+        candidates.append(logical)
+    return candidates
+
+
+def _quarantine_checkpoint_tail(
+    path: Path, *, committed_bytes: int, role: str
+) -> None:
+    size = path.stat().st_size
+    require(
+        size > committed_bytes,
+        f"{role}: checkpoint tail quarantine has no suffix",
+    )
+    with path.open("rb") as stream:
+        stream.seek(committed_bytes)
+        suffix = stream.read()
+    require(
+        len(suffix) == size - committed_bytes,
+        f"{role}: checkpoint tail changed while being quarantined",
+    )
+    digest = sha256_bytes(suffix)
+    destination = (
+        path.parent
+        / "recovery"
+        / "checkpoint-tails"
+        / f"{path.name}.{committed_bytes}.{digest}.uncommitted"
+    )
+    if destination.exists():
+        require(
+            destination.read_bytes() == suffix,
+            f"{role}: checkpoint tail quarantine collision",
+        )
+    else:
+        atomic_write_bytes_new(destination, suffix)
+    with path.open("r+b", buffering=0) as stream:
+        stream.truncate(committed_bytes)
+        os.fsync(stream.fileno())
+    _fsync_directory(path.parent)
+
+
+def _quarantine_orphan_checkpoint_log(path: Path, *, role: str) -> None:
+    payload = path.read_bytes()
+    digest = sha256_bytes(payload)
+    destination = (
+        path.parent
+        / "recovery"
+        / "checkpoint-orphans"
+        / f"{path.name}.{digest}.orphan"
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    require(
+        not destination.exists(),
+        f"{role}: checkpoint orphan quarantine collision",
+    )
+    os.replace(path, destination)
+    _fsync_directory(path.parent)
+    _fsync_directory(destination.parent)
+
+
+def iter_checkpoint(
+    path: Path,
+    *,
+    schedule_sha256: str,
+    role: str,
+    id_field: str,
+    valid_ids: set[str],
+    campaign_policy_digest_value: str,
+    recover_uncommitted_tail: bool = False,
+    migrate_legacy: bool = False,
+    compact_projection: bool = False,
+) -> Iterator[dict[str, Any]]:
+    if not path.is_file():
+        orphan_logs = [
+            candidate
+            for candidate in (
+                checkpoint_log_path(path),
+                checkpoint_compact_log_path(path),
+            )
+            if candidate.exists()
+        ]
+        if orphan_logs:
+            require(
+                recover_uncommitted_tail,
+                f"{role}: checkpoint metadata is absent but log exists",
+            )
+            for candidate in orphan_logs:
+                _quarantine_orphan_checkpoint_log(
+                    candidate, role=role
+                )
+        return
+    envelope = read_json(path)
+    if isinstance(envelope, dict) and "records" in envelope:
+        journal_path = checkpoint_journal_path(path)
+        if journal_path.is_file():
+            envelope = read_json(journal_path)
+        elif migrate_legacy:
+            _migrate_legacy_checkpoint(
+                path,
+                envelope,
+                schedule_sha256=schedule_sha256,
+                role=role,
+                id_field=id_field,
+                valid_ids=valid_ids,
+                campaign_policy_digest_value=
+                    campaign_policy_digest_value,
+            )
+            envelope = read_json(journal_path)
+        else:
+            require(
+                envelope.get("schema_version")
+                == ARTIFACT_SCHEMA_VERSION
+                and envelope.get("role") == role
+                and envelope.get("schedule_sha256") == schedule_sha256
+                and envelope.get("campaign_policy_history")
+                == CAMPAIGN_POLICY_HISTORY
+                and envelope.get("campaign_policy_digest")
+                == campaign_policy_digest_value
+                and isinstance(envelope.get("records"), list),
+                f"{role}: checkpoint seal differs",
+            )
+            seen: set[str] = set()
+            for item in envelope["records"]:
+                yield _validate_checkpoint_item(
+                    item,
+                    role=role,
+                    id_field=id_field,
+                    valid_ids=valid_ids,
+                    campaign_policy_digest_value=
+                        campaign_policy_digest_value,
+                    seen=seen,
+                )
+            return
+    metadata = _validate_checkpoint_metadata(
+        envelope,
+        path=path,
+        schedule_sha256=schedule_sha256,
+        role=role,
+        id_field=id_field,
+        campaign_policy_digest_value=campaign_policy_digest_value,
+    )
+    for candidate, committed_key in (
+        (checkpoint_log_path(path), "committed_bytes"),
+        (
+            checkpoint_compact_log_path(path),
+            "compact_committed_bytes",
+        ),
+    ):
+        require(
+            candidate.is_file() and not candidate.is_symlink(),
+            f"{role}: checkpoint log is missing or unsafe",
+        )
+        candidate_bytes = candidate.stat().st_size
+        committed_value = int(metadata[committed_key])
+        require(
+            candidate_bytes >= committed_value,
+            f"{role}: checkpoint log is shorter than committed metadata",
+        )
+        if candidate_bytes > committed_value:
+            require(
+                recover_uncommitted_tail,
+                f"{role}: checkpoint log has an uncommitted tail",
+            )
+            _quarantine_checkpoint_tail(
+                candidate,
+                committed_bytes=committed_value,
+                role=role,
+            )
+    log_path = (
+        checkpoint_compact_log_path(path)
+        if compact_projection
+        else checkpoint_log_path(path)
+    )
+    committed_key = (
+        "compact_committed_bytes"
+        if compact_projection
+        else "committed_bytes"
+    )
+    chain_key = (
+        "compact_chain_sha256"
+        if compact_projection
+        else "records_chain_sha256"
+    )
+    require(
+        log_path.is_file() and not log_path.is_symlink(),
+        f"{role}: checkpoint log is missing or unsafe",
+    )
+    committed_bytes = int(metadata[committed_key])
+    seen: set[str] = set()
+    chain = CHECKPOINT_CHAIN_GENESIS
+    consumed = 0
+    count = 0
+    with log_path.open("rb") as stream:
+        while consumed < committed_bytes:
+            line = stream.readline(committed_bytes - consumed)
+            require(
+                line.endswith(b"\n"),
+                f"{role}: committed checkpoint record is torn",
+            )
+            consumed += len(line)
+            value = decode_json_bytes(
+                line[:-1], f"{log_path}:{count + 1}"
+            )
+            require(
+                canonical_bytes(value) + b"\n" == line,
+                f"{role}: checkpoint record is not canonical JSONL",
+            )
+            item = _validate_checkpoint_item(
+                value,
+                role=role,
+                id_field=id_field,
+                valid_ids=valid_ids,
+                campaign_policy_digest_value=
+                    campaign_policy_digest_value,
+                seen=seen,
+            )
+            chain = _checkpoint_chain_extend(chain, line)
+            count += 1
+            yield item
+        require(
+            stream.read(1) == b"",
+            f"{role}: checkpoint log exceeds committed prefix",
+        )
+    require(
+        consumed == committed_bytes
+        and count == metadata["record_count"]
+        and chain == metadata[chain_key],
+        f"{role}: checkpoint log digest or cardinality differs",
     )
 
 
@@ -2348,45 +3132,192 @@ def load_checkpoint(
     id_field: str,
     valid_ids: set[str],
     campaign_policy_digest_value: str,
+    compact: bool = False,
+    recover_uncommitted_tail: bool = False,
+    migrate_legacy: bool = False,
 ) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    envelope = read_json(path)
-    require(
-        isinstance(envelope, dict)
-        and envelope.get("schema_version") == ARTIFACT_SCHEMA_VERSION
-        and envelope.get("role") == role
-        and envelope.get("schedule_sha256") == schedule_sha256,
-        f"{role}: checkpoint seal differs",
-    )
-    require(
-        envelope.get("campaign_policy_history") == CAMPAIGN_POLICY_HISTORY
-        and envelope.get("campaign_policy_digest")
-        == campaign_policy_digest_value,
-        f"{role}: checkpoint seal differs",
-    )
-    records = envelope.get("records")
-    require(isinstance(records, list), f"{role}: checkpoint records missing")
-    seen: set[str] = set()
-    for item in records:
-        require(isinstance(item, dict), f"{role}: checkpoint item invalid")
-        identifier = item.get(id_field)
-        require(
-            isinstance(identifier, str)
-            and identifier in valid_ids
-            and identifier not in seen,
-            f"{role}: checkpoint identifier invalid or duplicated",
-        )
-        require(
-            item.get("schema_version") == ARTIFACT_SCHEMA_VERSION
-            and item.get("campaign_policy_history")
-            == CAMPAIGN_POLICY_HISTORY
-            and item.get("campaign_policy_digest")
-            == campaign_policy_digest_value,
-            f"{role}: checkpoint item policy differs",
-        )
-        seen.add(identifier)
+    records: list[dict[str, Any]] = []
+    for item in iter_checkpoint(
+        path,
+        schedule_sha256=schedule_sha256,
+        role=role,
+        id_field=id_field,
+        valid_ids=valid_ids,
+        campaign_policy_digest_value=campaign_policy_digest_value,
+        recover_uncommitted_tail=recover_uncommitted_tail,
+        migrate_legacy=migrate_legacy,
+        compact_projection=compact,
+    ):
+        if compact:
+            if "checkpoint_projection" in item:
+                validate_checkpoint_projection(item)
+                records.append(item)
+            else:
+                records.append(compact_checkpoint_item(item))
+        else:
+            records.append(item)
     return records
+
+
+def append_checkpoint(
+    path: Path,
+    item: dict[str, Any],
+    *,
+    schedule_sha256: str,
+    role: str,
+    id_field: str,
+    campaign_policy_digest_value: str,
+    expected_record_count: int,
+) -> None:
+    metadata_path = path
+    if path.exists():
+        existing_value = read_json(path)
+        if isinstance(existing_value, dict) and "records" in existing_value:
+            metadata_path = checkpoint_journal_path(path)
+    if not path.exists():
+        metadata = _initialize_checkpoint(
+            path,
+            schedule_sha256=schedule_sha256,
+            role=role,
+            id_field=id_field,
+            campaign_policy_digest_value=campaign_policy_digest_value,
+        )
+    else:
+        require(
+            metadata_path.is_file(),
+            f"{role}: legacy checkpoint journal is absent",
+        )
+        metadata = _validate_checkpoint_metadata(
+            read_json(metadata_path),
+            path=path,
+            schedule_sha256=schedule_sha256,
+            role=role,
+            id_field=id_field,
+            campaign_policy_digest_value=campaign_policy_digest_value,
+        )
+    require(
+        metadata["record_count"] == expected_record_count,
+        f"{role}: checkpoint append count differs",
+    )
+    log_path = checkpoint_log_path(path)
+    compact_path = checkpoint_compact_log_path(path)
+    require(
+        log_path.is_file()
+        and not log_path.is_symlink()
+        and log_path.stat().st_size == metadata["committed_bytes"],
+        f"{role}: checkpoint append log seal differs",
+    )
+    require(
+        compact_path.is_file()
+        and not compact_path.is_symlink()
+        and compact_path.stat().st_size
+        == metadata["compact_committed_bytes"],
+        f"{role}: compact checkpoint append log seal differs",
+    )
+    payload = canonical_bytes(item) + b"\n"
+    compact_payload = canonical_bytes(compact_checkpoint_item(item)) + b"\n"
+    _append_checkpoint_payload(log_path, payload)
+    _append_checkpoint_payload(compact_path, compact_payload)
+    atomic_write_json(
+        metadata_path,
+        _checkpoint_metadata(
+            path=path,
+            schedule_sha256=schedule_sha256,
+            role=role,
+            id_field=id_field,
+            campaign_policy_digest_value=campaign_policy_digest_value,
+            record_count=expected_record_count + 1,
+            committed_bytes=metadata["committed_bytes"] + len(payload),
+            records_chain_sha256=_checkpoint_chain_extend(
+                str(metadata["records_chain_sha256"]), payload
+            ),
+            compact_committed_bytes=
+                metadata["compact_committed_bytes"]
+                + len(compact_payload),
+            compact_chain_sha256=_checkpoint_chain_extend(
+                str(metadata["compact_chain_sha256"]), compact_payload
+            ),
+        ),
+    )
+
+
+def save_checkpoint(
+    path: Path,
+    records: list[dict[str, Any]],
+    *,
+    schedule_sha256: str,
+    role: str,
+    campaign_policy_digest_value: str,
+) -> None:
+    """Compatibility helper; production paths append one record directly."""
+
+    id_field = "replay_id" if role == CORRECTNESS_ROLE else "task_id"
+    existing = 0
+    if path.exists():
+        metadata_path = path
+        value = read_json(path)
+        if isinstance(value, dict) and "records" in value:
+            metadata_path = checkpoint_journal_path(path)
+        metadata = _validate_checkpoint_metadata(
+            read_json(metadata_path),
+            path=path,
+            schedule_sha256=schedule_sha256,
+            role=role,
+            id_field=id_field,
+            campaign_policy_digest_value=campaign_policy_digest_value,
+        )
+        existing = int(metadata["record_count"])
+    require(
+        existing <= len(records),
+        f"{role}: checkpoint save would remove committed records",
+    )
+    for item in records[existing:]:
+        append_checkpoint(
+            path,
+            item,
+            schedule_sha256=schedule_sha256,
+            role=role,
+            id_field=id_field,
+            campaign_policy_digest_value=campaign_policy_digest_value,
+            expected_record_count=existing,
+        )
+        existing += 1
+
+
+def checkpoint_index(output_dir: Path) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for role, relative in CHECKPOINT_ROLLBACK_PATHS.items():
+        logical = output_dir / relative
+        metadata_path = _checkpoint_metadata_document(logical)
+        metadata = read_json(metadata_path)
+        require(
+            isinstance(metadata, dict)
+            and metadata.get("checkpoint_format") == CHECKPOINT_FORMAT
+            and metadata.get("role") == role,
+            f"{role}: checkpoint index metadata differs",
+        )
+        result[role] = {
+            "logical_path": logical.relative_to(output_dir).as_posix(),
+            "metadata_path":
+                metadata_path.relative_to(output_dir).as_posix(),
+            "metadata_sha256": sha256(metadata_path),
+            "record_count": metadata["record_count"],
+            "full_log": {
+                "path": checkpoint_log_path(logical).name,
+                "bytes": metadata["committed_bytes"],
+                "chain_sha256": metadata["records_chain_sha256"],
+                "file_sha256": sha256(checkpoint_log_path(logical)),
+            },
+            "compact_log": {
+                "path": checkpoint_compact_log_path(logical).name,
+                "bytes": metadata["compact_committed_bytes"],
+                "chain_sha256": metadata["compact_chain_sha256"],
+                "file_sha256": sha256(
+                    checkpoint_compact_log_path(logical)
+                ),
+            },
+        }
+    return result
 
 
 def raw_hash_manifest(output_dir: Path) -> dict[str, Any]:
@@ -2400,6 +3331,10 @@ def raw_hash_manifest(output_dir: Path) -> dict[str, Any]:
             not path.is_file()
             or path.name.endswith(".tmp")
             or path.name == "raw-hash-manifest.json"
+            or (
+                path.name == "manifest.json"
+                and path.parent == output_dir
+            )
         ):
             continue
         files.append(
@@ -2412,7 +3347,7 @@ def raw_hash_manifest(output_dir: Path) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "algorithm": "sha256",
-        "scope": "all_regular_files_except_this_manifest_and_temporary_files",
+        "scope": RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST,
         "files": files,
         "aggregate_sha256": hashlib.sha256(
             canonical_bytes(files)
@@ -2425,6 +3360,966 @@ def write_raw_hash_manifest(output_dir: Path) -> None:
         output_dir / "raw-hash-manifest.json",
         raw_hash_manifest(output_dir),
     )
+
+
+TELEMETRY_SEGMENT_INTENT = "fidelity-telemetry-segment-intent-v1"
+TELEMETRY_SEGMENT_PREFIX_RE = re.compile(
+    r"^(?:block-[0-9]{2}-segment-[0-9]{3}|replay-segment-[0-9]{3})$"
+)
+FINALIZATION_INTENT = "fidelity-finalization-intent-v1"
+FINALIZATION_INTENT_NAME = "finalization-recovery-intent.json"
+FINALIZATION_DERIVED_PATHS = frozenset(
+    {
+        "thermal/task-telemetry-intervals.jsonl",
+        "thermal/task-telemetry-join.jsonl",
+        "thermal/qualification.json",
+        "source-cleanliness.json",
+        "promotion-decision.json",
+        "records.json",
+        "run-state.json",
+    }
+)
+CHECKPOINT_ROLLBACK_PATHS = {
+    "warmup": "warmup-checkpoint.json",
+    TIMED_ROLE: "timed-checkpoint.json",
+    CORRECTNESS_ROLE: "correctness-checkpoint.json",
+}
+
+
+def telemetry_segment_intent_path(prefix: Path) -> Path:
+    return prefix.with_name(prefix.name + "-recovery-intent.json")
+
+
+def begin_telemetry_segment_intent(
+    *,
+    prefix: Path,
+    campaign_policy_digest_value: str,
+    checkpoint_counts: dict[str, int],
+    capture: TegrastatsCapture | None = None,
+) -> Path:
+    require(
+        TELEMETRY_SEGMENT_PREFIX_RE.fullmatch(prefix.name) is not None
+        and set(checkpoint_counts) == set(CHECKPOINT_ROLLBACK_PATHS)
+        and all(
+            type(value) is int and value >= 0
+            for value in checkpoint_counts.values()
+        ),
+        "telemetry recovery intent is invalid",
+    )
+    process = capture.process if capture is not None else None
+    intent = {
+        "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "record_type": TELEMETRY_SEGMENT_INTENT,
+        "status": "active",
+        "segment_prefix": prefix.name,
+        "campaign_policy_digest": campaign_policy_digest_value,
+        "checkpoint_counts_before_segment": checkpoint_counts,
+        "collector_pid": process.pid if process is not None else None,
+        "started_at_utc": utc_now(),
+        "started_at_monotonic_ns": time.monotonic_ns(),
+    }
+    path = telemetry_segment_intent_path(prefix)
+    require(not path.exists(), "telemetry recovery intent already exists")
+    atomic_write_bytes_new(path, canonical_bytes(intent) + b"\n")
+    return path
+
+
+def bind_telemetry_segment_intent_capture(
+    intent_path: Path, *, capture: TegrastatsCapture
+) -> None:
+    intent = read_json(intent_path)
+    require(
+        isinstance(intent, dict)
+        and intent.get("record_type") == TELEMETRY_SEGMENT_INTENT
+        and intent.get("status") == "active",
+        "telemetry recovery intent cannot bind a collector",
+    )
+    process = capture.process
+    bound = {
+        **intent,
+        "collector_pid": process.pid if process is not None else None,
+    }
+    atomic_write_json(intent_path, bound)
+
+
+def complete_telemetry_segment_intent(
+    intent_path: Path, *, collector_identity_path: Path
+) -> None:
+    intent = read_json(intent_path)
+    require(
+        isinstance(intent, dict)
+        and intent.get("record_type") == TELEMETRY_SEGMENT_INTENT
+        and intent.get("status") == "active"
+        and collector_identity_path.is_file(),
+        "telemetry recovery intent cannot be completed",
+    )
+    completed = {
+        **intent,
+        "status": "complete",
+        "completed_at_utc": utc_now(),
+        "collector_identity_sha256": sha256(collector_identity_path),
+    }
+    atomic_write_json(intent_path, completed)
+
+
+def _file_recovery_identity(path: Path, output_dir: Path) -> dict[str, Any]:
+    require(
+        path.is_file()
+        and not path.is_symlink()
+        and path.is_relative_to(output_dir),
+        f"recovery identity path is missing or unsafe: {path}",
+    )
+    return {
+        "path": path.relative_to(output_dir).as_posix(),
+        "bytes": path.stat().st_size,
+        "sha256": sha256(path),
+    }
+
+
+def _checkpoint_metadata_document(path: Path) -> Path:
+    value = read_json(path)
+    if isinstance(value, dict) and "records" in value:
+        return checkpoint_journal_path(path)
+    return path
+
+
+def checkpoint_recovery_snapshot(output_dir: Path) -> dict[str, Any]:
+    """Hash-bind every checkpoint byte used by a finalization transaction."""
+
+    snapshot: dict[str, Any] = {}
+    for role, relative in CHECKPOINT_ROLLBACK_PATHS.items():
+        logical = output_dir / relative
+        derived = (
+            checkpoint_journal_path(logical),
+            checkpoint_log_path(logical),
+            checkpoint_compact_log_path(logical),
+        )
+        if not logical.exists():
+            require(
+                not any(path.exists() for path in derived),
+                f"{role}: checkpoint sidecar exists without logical metadata",
+            )
+            snapshot[role] = {"present": False}
+            continue
+        require(
+            logical.is_file() and not logical.is_symlink(),
+            f"{role}: checkpoint logical metadata is unsafe",
+        )
+        metadata_path = _checkpoint_metadata_document(logical)
+        require(
+            metadata_path.is_file() and not metadata_path.is_symlink(),
+            f"{role}: checkpoint recovery metadata is absent or unsafe",
+        )
+        metadata = read_json(metadata_path)
+        require(
+            isinstance(metadata, dict)
+            and metadata.get("checkpoint_format") == CHECKPOINT_FORMAT
+            and metadata.get("role") == role
+            and type(metadata.get("record_count")) is int
+            and metadata["record_count"] >= 0,
+            f"{role}: checkpoint recovery metadata differs",
+        )
+        files = {logical, metadata_path}
+        for log_path in (
+            checkpoint_log_path(logical),
+            checkpoint_compact_log_path(logical),
+        ):
+            require(
+                log_path.is_file() and not log_path.is_symlink(),
+                f"{role}: checkpoint recovery log is absent or unsafe",
+            )
+            files.add(log_path)
+        snapshot[role] = {
+            "present": True,
+            "record_count": metadata["record_count"],
+            "files": [
+                _file_recovery_identity(path, output_dir)
+                for path in sorted(
+                    files,
+                    key=lambda value: value.relative_to(
+                        output_dir
+                    ).as_posix(),
+                )
+            ],
+        }
+    return snapshot
+
+
+def finalization_intent_path(output_dir: Path) -> Path:
+    return output_dir / FINALIZATION_INTENT_NAME
+
+
+def begin_finalization_intent(
+    output_dir: Path, *, campaign_policy_digest_value: str
+) -> Path:
+    """Publish the undo record before replacing any derived campaign file."""
+
+    require(
+        not (output_dir / "manifest.json").exists(),
+        "finalization cannot begin after the final manifest",
+    )
+    path = finalization_intent_path(output_dir)
+    require(not path.exists(), "finalization recovery intent already exists")
+    inventory = verify_raw_hash_manifest_local(output_dir)
+    intent = {
+        "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "record_type": FINALIZATION_INTENT,
+        "status": "active",
+        "campaign_policy_digest": campaign_policy_digest_value,
+        "base_raw_hash_manifest_sha256": sha256(
+            output_dir / "raw-hash-manifest.json"
+        ),
+        "base_raw_inventory_aggregate_sha256":
+            inventory["aggregate_sha256"],
+        "checkpoint_snapshot": checkpoint_recovery_snapshot(output_dir),
+        "derived_paths": sorted(FINALIZATION_DERIVED_PATHS),
+        "started_at_utc": utc_now(),
+        "started_at_monotonic_ns": time.monotonic_ns(),
+    }
+    atomic_write_bytes_new(path, canonical_bytes(intent) + b"\n")
+    return path
+
+
+def complete_finalization_intent(intent_path: Path) -> None:
+    intent = read_json(intent_path)
+    require(
+        isinstance(intent, dict)
+        and intent.get("record_type") == FINALIZATION_INTENT
+        and intent.get("status") == "active",
+        "finalization recovery intent cannot be completed",
+    )
+    atomic_write_json(
+        intent_path,
+        {
+            **intent,
+            "status": "complete",
+            "completed_at_utc": utc_now(),
+        },
+    )
+
+
+def _checkpoint_log_prefix_state(
+    path: Path,
+    *,
+    expected_count: int,
+    expected_bytes: int,
+    expected_chain: str,
+    target_count: int,
+    role: str,
+) -> tuple[int, str]:
+    require(
+        path.is_file()
+        and not path.is_symlink()
+        and path.stat().st_size >= expected_bytes
+        and 0 <= target_count <= expected_count,
+        f"{role}: checkpoint rollback log is invalid",
+    )
+    chain = CHECKPOINT_CHAIN_GENESIS
+    consumed = 0
+    target_bytes = 0
+    target_chain = CHECKPOINT_CHAIN_GENESIS
+    with path.open("rb") as stream:
+        for index in range(expected_count):
+            line = stream.readline(expected_bytes - consumed)
+            require(
+                line.endswith(b"\n"),
+                f"{role}: checkpoint rollback found a torn record",
+            )
+            value = decode_json_bytes(
+                line[:-1], f"{path}:rollback:{index + 1}"
+            )
+            require(
+                canonical_bytes(value) + b"\n" == line,
+                f"{role}: checkpoint rollback found noncanonical JSONL",
+            )
+            consumed += len(line)
+            chain = _checkpoint_chain_extend(chain, line)
+            if index + 1 == target_count:
+                target_bytes = consumed
+                target_chain = chain
+        require(
+            consumed == expected_bytes and chain == expected_chain,
+            f"{role}: checkpoint rollback source seal differs",
+        )
+    return target_bytes, target_chain
+
+
+def rollback_checkpoint_to_count(
+    path: Path, *, target_count: int, role: str
+) -> None:
+    require(
+        path.is_file() and not path.is_symlink(),
+        f"{role}: rollback checkpoint is absent",
+    )
+    metadata_path = _checkpoint_metadata_document(path)
+    require(
+        metadata_path.is_file(),
+        f"{role}: rollback checkpoint journal is absent",
+    )
+    metadata = read_json(metadata_path)
+    require(
+        isinstance(metadata, dict)
+        and metadata.get("checkpoint_format") == CHECKPOINT_FORMAT
+        and metadata.get("role") == role,
+        f"{role}: rollback checkpoint metadata differs",
+    )
+    current_count = integer(
+        metadata.get("record_count"), f"{role}: checkpoint count"
+    )
+    require(
+        target_count <= current_count,
+        f"{role}: rollback target exceeds checkpoint count",
+    )
+    if target_count == current_count:
+        for log_path, committed_key in (
+            (checkpoint_log_path(path), "committed_bytes"),
+            (
+                checkpoint_compact_log_path(path),
+                "compact_committed_bytes",
+            ),
+        ):
+            committed = int(metadata[committed_key])
+            if log_path.stat().st_size > committed:
+                _quarantine_checkpoint_tail(
+                    log_path,
+                    committed_bytes=committed,
+                    role=role,
+                )
+        return
+    full_bytes, full_chain = _checkpoint_log_prefix_state(
+        checkpoint_log_path(path),
+        expected_count=current_count,
+        expected_bytes=int(metadata["committed_bytes"]),
+        expected_chain=str(metadata["records_chain_sha256"]),
+        target_count=target_count,
+        role=role,
+    )
+    compact_bytes, compact_chain = _checkpoint_log_prefix_state(
+        checkpoint_compact_log_path(path),
+        expected_count=current_count,
+        expected_bytes=int(metadata["compact_committed_bytes"]),
+        expected_chain=str(metadata["compact_chain_sha256"]),
+        target_count=target_count,
+        role=role,
+    )
+    reduced = {
+        **metadata,
+        "record_count": target_count,
+        "committed_bytes": full_bytes,
+        "records_chain_sha256": full_chain,
+        "compact_committed_bytes": compact_bytes,
+        "compact_chain_sha256": compact_chain,
+    }
+    atomic_write_json(metadata_path, reduced)
+    for log_path, committed in (
+        (checkpoint_log_path(path), full_bytes),
+        (checkpoint_compact_log_path(path), compact_bytes),
+    ):
+        if log_path.stat().st_size > committed:
+            _quarantine_checkpoint_tail(
+                log_path, committed_bytes=committed, role=role
+            )
+
+
+def _validate_segment_intent(
+    path: Path, *, campaign_policy_digest_value: str
+) -> dict[str, Any]:
+    value = read_json(path)
+    counts = value.get("checkpoint_counts_before_segment")
+    prefix = value.get("segment_prefix")
+    require(
+        isinstance(value, dict)
+        and value.get("schema_version") == ARTIFACT_SCHEMA_VERSION
+        and value.get("record_type") == TELEMETRY_SEGMENT_INTENT
+        and value.get("status") in {"active", "complete"}
+        and isinstance(prefix, str)
+        and TELEMETRY_SEGMENT_PREFIX_RE.fullmatch(prefix) is not None
+        and path.name == f"{prefix}-recovery-intent.json"
+        and value.get("campaign_policy_digest")
+        == campaign_policy_digest_value
+        and isinstance(counts, dict)
+        and set(counts) == set(CHECKPOINT_ROLLBACK_PATHS)
+        and all(type(item) is int and item >= 0 for item in counts.values()),
+        "telemetry segment recovery intent differs",
+    )
+    return value
+
+
+def _raw_inventory_entry_map(output_dir: Path) -> dict[str, dict[str, Any]]:
+    manifest_path = output_dir / "raw-hash-manifest.json"
+    require(
+        manifest_path.is_file() and not manifest_path.is_symlink(),
+        "resume raw inventory is missing or unsafe",
+    )
+    manifest = read_json(manifest_path)
+    entries = manifest.get("files") if isinstance(manifest, dict) else None
+    require(
+        isinstance(manifest, dict)
+        and set(manifest)
+        == {
+            "schema_version",
+            "algorithm",
+            "scope",
+            "files",
+            "aggregate_sha256",
+        }
+        and manifest.get("schema_version") == 1
+        and manifest.get("algorithm") == "sha256"
+        and manifest.get("scope")
+        in {
+            RAW_INVENTORY_SCOPE_LEGACY,
+            RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST,
+        }
+        and isinstance(entries, list)
+        and manifest.get("aggregate_sha256")
+        == hashlib.sha256(canonical_bytes(entries)).hexdigest(),
+        "resume raw inventory is invalid",
+    )
+    expected: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        require(
+            isinstance(item, dict)
+            and set(item) == {"path", "bytes", "sha256"}
+            and isinstance(item.get("path"), str)
+            and item["path"]
+            and item["path"] not in expected
+            and type(item.get("bytes")) is int
+            and item["bytes"] >= 0
+            and re.fullmatch(
+                r"[0-9a-f]{64}", str(item.get("sha256"))
+            )
+            is not None,
+            "resume raw inventory entry differs",
+        )
+        relative = Path(item["path"])
+        require(
+            not relative.is_absolute() and ".." not in relative.parts,
+            "resume raw inventory path is unsafe",
+        )
+        expected[item["path"]] = item
+    return expected
+
+
+def _raw_inventory_binds_file(
+    output_dir: Path,
+    path: Path,
+    *,
+    expected: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    entries = (
+        _raw_inventory_entry_map(output_dir)
+        if expected is None
+        else expected
+    )
+    relative = path.relative_to(output_dir).as_posix()
+    entry = entries.get(relative)
+    return (
+        isinstance(entry, dict)
+        and path.is_file()
+        and not path.is_symlink()
+        and path.stat().st_size == entry.get("bytes")
+        and sha256(path) == entry.get("sha256")
+    )
+
+
+def _validate_finalization_intent(
+    path: Path, *, campaign_policy_digest_value: str
+) -> dict[str, Any]:
+    value = read_json(path)
+    require(
+        isinstance(value, dict)
+        and value.get("schema_version") == ARTIFACT_SCHEMA_VERSION
+        and value.get("record_type") == FINALIZATION_INTENT
+        and value.get("status") in {"active", "complete"}
+        and value.get("campaign_policy_digest")
+        == campaign_policy_digest_value
+        and re.fullmatch(
+            r"[0-9a-f]{64}",
+            str(value.get("base_raw_hash_manifest_sha256")),
+        )
+        is not None
+        and re.fullmatch(
+            r"[0-9a-f]{64}",
+            str(value.get("base_raw_inventory_aggregate_sha256")),
+        )
+        is not None
+        and value.get("derived_paths")
+        == sorted(FINALIZATION_DERIVED_PATHS)
+        and isinstance(value.get("checkpoint_snapshot"), dict)
+        and set(value["checkpoint_snapshot"])
+        == set(CHECKPOINT_ROLLBACK_PATHS),
+        "finalization recovery intent differs",
+    )
+    return value
+
+
+def _resume_mutable_path(
+    relative: str,
+    *,
+    active_prefixes: set[str],
+    finalization_paths: set[str] | None = None,
+    checkpoints_mutable: bool = True,
+) -> bool:
+    if finalization_paths is not None and relative in finalization_paths:
+        return True
+    name = Path(relative).name
+    if relative in {
+        "failure-checkpoint.json",
+        "warmup-checkpoint.json",
+        "timed-checkpoint.json",
+        "correctness-checkpoint.json",
+        "warmup-checkpoint.journal.json",
+        "timed-checkpoint.journal.json",
+        "correctness-checkpoint.journal.json",
+        "warmup-checkpoint.records.jsonl",
+        "timed-checkpoint.records.jsonl",
+        "correctness-checkpoint.records.jsonl",
+        "warmup-checkpoint.compact.jsonl",
+        "timed-checkpoint.compact.jsonl",
+        "correctness-checkpoint.compact.jsonl",
+    }:
+        return checkpoints_mutable
+    if name.startswith(".") and name.endswith(".tmp"):
+        return True
+    return any(
+        relative.startswith(f"thermal/{prefix}-")
+        for prefix in active_prefixes
+    )
+
+
+def _verify_resume_immutable_inventory(
+    output_dir: Path,
+    *,
+    active_prefixes: set[str],
+    finalization_paths: set[str] | None = None,
+    checkpoints_mutable: bool = True,
+) -> None:
+    expected = _raw_inventory_entry_map(output_dir)
+    actual = {
+        path.relative_to(output_dir).as_posix(): path
+        for path in output_dir.rglob("*")
+        if path.is_file() and path.name != "raw-hash-manifest.json"
+    }
+    for relative in set(expected) | set(actual):
+        if _resume_mutable_path(
+            relative,
+            active_prefixes=active_prefixes,
+            finalization_paths=finalization_paths,
+            checkpoints_mutable=checkpoints_mutable,
+        ):
+            continue
+        entry = expected.get(relative)
+        path = actual.get(relative)
+        require(
+            isinstance(entry, dict)
+            and path is not None
+            and path.stat().st_size == entry.get("bytes")
+            and sha256(path) == entry.get("sha256"),
+            f"resume immutable raw artifact differs: {relative}",
+        )
+
+
+def _quarantine_path(
+    source: Path, *, output_dir: Path, category: str
+) -> dict[str, Any]:
+    relative = source.relative_to(output_dir)
+    destination = (
+        output_dir
+        / "recovery"
+        / category
+        / relative
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    require(not destination.exists(), "recovery quarantine collision")
+    identity = {
+        "source_path": relative.as_posix(),
+        "bytes": source.stat().st_size,
+        "sha256": sha256(source),
+        "quarantine_path": destination.relative_to(output_dir).as_posix(),
+    }
+    os.replace(source, destination)
+    _fsync_directory(source.parent)
+    _fsync_directory(destination.parent)
+    return identity
+
+
+def _stop_orphaned_segment_collector(intent: dict[str, Any]) -> str:
+    pid = intent.get("collector_pid")
+    if type(pid) is not int or pid <= 0:
+        return "no_recorded_process"
+    proc = Path("/proc") / str(pid)
+    if not proc.exists():
+        return "already_exited"
+    try:
+        command = (proc / "cmdline").read_bytes().split(b"\0")
+        owner = (proc / "status").read_text(encoding="utf-8")
+        uid_match = re.search(r"^Uid:\s+([0-9]+)", owner, re.MULTILINE)
+        trusted = (
+            command[:3]
+            == [
+                str(TRUSTED_TEGRSTATS).encode("utf-8"),
+                b"--interval",
+                str(TELEMETRY_INTERVAL_MS).encode("ascii"),
+            ]
+            and uid_match is not None
+            and int(uid_match.group(1)) == os.geteuid()
+            and os.getpgid(pid) == pid
+        )
+    except (OSError, UnicodeError, ProcessLookupError):
+        return "already_exited"
+    if not trusted:
+        return "pid_reused_or_identity_mismatch"
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        for _ in range(40):
+            if not proc.exists():
+                return "terminated"
+            time.sleep(0.05)
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return "terminated"
+    return "killed"
+
+
+def _remove_published_manifest_hardlink_temporaries(
+    output_dir: Path, temporaries: list[Path]
+) -> list[Path]:
+    """Remove only stale temp names that are the published manifest inode.
+
+    ``atomic_write_bytes_new`` uses a no-clobber hard link before removing its
+    private temporary name.  A kill between those two operations leaves a
+    complete ``manifest.json`` and a second name for the same inode.  Such a
+    name contains no uncommitted bytes and is safe to unlink after an exact
+    inode check; every other temporary remains a recovery error.
+    """
+
+    manifest = output_dir / "manifest.json"
+    require(
+        manifest.is_file() and not manifest.is_symlink(),
+        "sealed campaign manifest is missing or unsafe",
+    )
+    manifest_stat = manifest.stat(follow_symlinks=False)
+    residual: list[Path] = []
+    removed_parent_directories: set[Path] = set()
+    for temporary in temporaries:
+        expected_name = (
+            temporary.parent == output_dir
+            and temporary.name.startswith(".manifest.json.")
+            and temporary.name.endswith(".tmp")
+        )
+        if (
+            expected_name
+            and temporary.is_file()
+            and not temporary.is_symlink()
+        ):
+            temporary_stat = temporary.stat(follow_symlinks=False)
+            if (
+                temporary_stat.st_dev == manifest_stat.st_dev
+                and temporary_stat.st_ino == manifest_stat.st_ino
+            ):
+                temporary.unlink()
+                removed_parent_directories.add(temporary.parent)
+                continue
+        residual.append(temporary)
+    for parent in sorted(removed_parent_directories):
+        _fsync_directory(parent)
+    return residual
+
+
+def recover_interrupted_campaign(
+    output_dir: Path, *, campaign_policy_digest_value: str
+) -> dict[str, Any]:
+    raw_manifest_path = output_dir / "raw-hash-manifest.json"
+    if not raw_manifest_path.exists():
+        regular_files = [
+            path
+            for path in output_dir.rglob("*")
+            if path.is_file()
+        ]
+        require(
+            not regular_files,
+            "resume raw inventory is absent from a nonempty campaign",
+        )
+        write_raw_hash_manifest(output_dir)
+        verify_raw_hash_manifest_local(output_dir)
+        return {
+            "status": "bootstrapped_empty_inventory",
+            "recovered_segments": 0,
+        }
+    inventory_entries = _raw_inventory_entry_map(output_dir)
+    intent_paths = sorted(
+        (output_dir / "thermal").glob("*-recovery-intent.json")
+    )
+    intents = [
+        (
+            path,
+            _validate_segment_intent(
+                path,
+                campaign_policy_digest_value=
+                    campaign_policy_digest_value,
+            ),
+        )
+        for path in intent_paths
+    ]
+    active = [
+        (path, value)
+        for path, value in intents
+        if value["status"] == "active"
+    ]
+    # A segment becomes durable only when the subsequent raw inventory binds
+    # its completed intent.  A kill after intent completion but before that
+    # inventory commit is conservatively replayed from the pre-segment counts.
+    completed_uncommitted = [
+        (path, value)
+        for path, value in intents
+        if value["status"] == "complete"
+        and not _raw_inventory_binds_file(
+            output_dir, path, expected=inventory_entries
+        )
+    ]
+    recoverable_segments = [*active, *completed_uncommitted]
+    finalization_path = finalization_intent_path(output_dir)
+    finalization = (
+        _validate_finalization_intent(
+            finalization_path,
+            campaign_policy_digest_value=
+                campaign_policy_digest_value,
+        )
+        if finalization_path.exists()
+        else None
+    )
+    temporaries = sorted(
+        path
+        for path in output_dir.rglob("*.tmp")
+        if path.is_file()
+    )
+    if (output_dir / "manifest.json").is_file():
+        temporaries = _remove_published_manifest_hardlink_temporaries(
+            output_dir, temporaries
+        )
+        require(
+            not recoverable_segments
+            and not temporaries
+            and (
+                finalization is None
+                or finalization.get("status") == "complete"
+            ),
+            "sealed campaign contains an active recovery transaction",
+        )
+        verify_raw_hash_manifest_local(output_dir)
+        return {"status": "clean", "recovered_segments": 0}
+
+    if finalization is not None:
+        require(
+            not recoverable_segments,
+            "finalization and telemetry recovery transactions overlap",
+        )
+        inventory_is_current = True
+        try:
+            verify_raw_hash_manifest_local(output_dir)
+        except ValueError:
+            inventory_is_current = False
+        if not inventory_is_current:
+            require(
+                sha256(raw_manifest_path)
+                == finalization["base_raw_hash_manifest_sha256"],
+                "finalization base raw inventory differs",
+            )
+        mutable_finalization = {
+            *FINALIZATION_DERIVED_PATHS,
+            FINALIZATION_INTENT_NAME,
+        }
+        _verify_resume_immutable_inventory(
+            output_dir,
+            active_prefixes=set(),
+            finalization_paths=mutable_finalization,
+            checkpoints_mutable=False,
+        )
+        require(
+            checkpoint_recovery_snapshot(output_dir)
+            == finalization["checkpoint_snapshot"],
+            "finalization checkpoint snapshot differs",
+        )
+        quarantined = []
+        finalization_category = (
+            f"finalization/{value_digest(finalization)}"
+        )
+        for relative in sorted(FINALIZATION_DERIVED_PATHS):
+            source = output_dir / relative
+            if source.is_file():
+                quarantined.append(
+                    _quarantine_path(
+                        source,
+                        output_dir=output_dir,
+                        category=finalization_category,
+                    )
+                )
+        quarantined.append(
+            _quarantine_path(
+                finalization_path,
+                output_dir=output_dir,
+                category=finalization_category,
+            )
+        )
+        for source in temporaries:
+            if source.exists():
+                quarantined.append(
+                    _quarantine_path(
+                        source,
+                        output_dir=output_dir,
+                        category="temporary-files",
+                    )
+                )
+        event = {
+            "schema_version": ARTIFACT_SCHEMA_VERSION,
+            "record_type": "fidelity-crash-recovery-v1",
+            "recovered_at_utc": utc_now(),
+            "campaign_policy_digest":
+                campaign_policy_digest_value,
+            "segments": [],
+            "finalization": {
+                "status_before_recovery": finalization["status"],
+                "quarantined_files": quarantined,
+            },
+        }
+        event_path = (
+            output_dir
+            / "recovery"
+            / "events"
+            / f"recovery-{value_digest(event)}.json"
+        )
+        atomic_write_bytes_new(
+            event_path, canonical_bytes(event) + b"\n"
+        )
+        write_raw_hash_manifest(output_dir)
+        verify_raw_hash_manifest_local(output_dir)
+        return {
+            "status": "recovered",
+            "recovered_segments": 0,
+            "recovered_finalization": True,
+        }
+
+    if not recoverable_segments and not temporaries:
+        try:
+            verify_raw_hash_manifest_local(output_dir)
+        except ValueError:
+            migrations = _retry_safe_legacy_migration_candidates(
+                output_dir,
+                campaign_policy_digest_value=
+                    campaign_policy_digest_value,
+            )
+            require(
+                migrations,
+                "raw inventory differs without a recoverable transaction",
+            )
+            mutable_sidecars = {
+                path.relative_to(output_dir).as_posix()
+                for logical in migrations
+                for path in (
+                    checkpoint_journal_path(logical),
+                    checkpoint_log_path(logical),
+                    checkpoint_compact_log_path(logical),
+                )
+                if path.exists()
+            }
+            _verify_resume_immutable_inventory(
+                output_dir,
+                active_prefixes=set(),
+                finalization_paths=mutable_sidecars,
+                checkpoints_mutable=False,
+            )
+            for logical in migrations:
+                require(
+                    _raw_inventory_binds_file(
+                        output_dir,
+                        logical,
+                        expected=inventory_entries,
+                    ),
+                    "legacy checkpoint envelope is not inventory-bound",
+                )
+            write_raw_hash_manifest(output_dir)
+            verify_raw_hash_manifest_local(output_dir)
+            return {
+                "status": "recovered",
+                "recovered_segments": 0,
+                "recovered_legacy_migrations": len(migrations),
+            }
+        return {"status": "clean", "recovered_segments": 0}
+
+    prefixes = {
+        str(value["segment_prefix"])
+        for _, value in recoverable_segments
+    }
+    _verify_resume_immutable_inventory(
+        output_dir, active_prefixes=prefixes
+    )
+    events: list[dict[str, Any]] = []
+    for intent_path, intent in recoverable_segments:
+        collector_recovery = (
+            _stop_orphaned_segment_collector(intent)
+            if intent["status"] == "active"
+            else "completed_before_inventory_commit"
+        )
+        counts = intent["checkpoint_counts_before_segment"]
+        for role, relative in CHECKPOINT_ROLLBACK_PATHS.items():
+            checkpoint = output_dir / relative
+            if checkpoint.exists():
+                rollback_checkpoint_to_count(
+                    checkpoint,
+                    target_count=int(counts[role]),
+                    role=role,
+                )
+            else:
+                require(
+                    counts[role] == 0,
+                    f"{role}: absent checkpoint has nonzero rollback target",
+                )
+        prefix = str(intent["segment_prefix"])
+        quarantined = []
+        for source in sorted(
+            (output_dir / "thermal").glob(f"{prefix}-*")
+        ):
+            if source.is_file():
+                quarantined.append(
+                    _quarantine_path(
+                        source,
+                        output_dir=output_dir,
+                        category=f"segments/{prefix}",
+                    )
+                )
+        events.append(
+            {
+                "segment_prefix": prefix,
+                "intent_status_before_recovery": intent["status"],
+                "collector_recovery": collector_recovery,
+                "checkpoint_counts_restored": counts,
+                "quarantined_files": quarantined,
+            }
+        )
+    for source in temporaries:
+        if source.exists():
+            _quarantine_path(
+                source,
+                output_dir=output_dir,
+                category="temporary-files",
+            )
+    event = {
+        "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "record_type": "fidelity-crash-recovery-v1",
+        "recovered_at_utc": utc_now(),
+        "campaign_policy_digest": campaign_policy_digest_value,
+        "segments": events,
+    }
+    event_path = (
+        output_dir
+        / "recovery"
+        / "events"
+        / f"recovery-{value_digest(event)}.json"
+    )
+    atomic_write_bytes_new(event_path, canonical_bytes(event) + b"\n")
+    write_raw_hash_manifest(output_dir)
+    verify_raw_hash_manifest_local(output_dir)
+    return {"status": "recovered", "recovered_segments": len(events)}
 
 
 def execution_policy_inventory(
@@ -2516,6 +4411,39 @@ def start_hardened_telemetry_capture(
             "trusted /usr/bin/tegrastats collector is unavailable"
         )
     return capture, before
+
+
+def start_bound_hardened_telemetry_capture(
+    *,
+    intent_path: Path,
+    prefix: Path,
+    interval_ms: int,
+    thermal_epoch: int,
+) -> tuple[TegrastatsCapture, dict[str, Any]]:
+    """Start and bind a collector without leaking it on a bind exception."""
+
+    capture: TegrastatsCapture | None = None
+    try:
+        capture, before = start_hardened_telemetry_capture(
+            prefix=prefix,
+            interval_ms=interval_ms,
+            thermal_epoch=thermal_epoch,
+        )
+        bind_telemetry_segment_intent_capture(
+            intent_path,
+            capture=capture,
+        )
+        return capture, before
+    except BaseException as error:
+        if capture is not None:
+            try:
+                capture.stop()
+            except BaseException as cleanup_error:
+                error.add_note(
+                    "collector cleanup after bind failure also failed: "
+                    f"{cleanup_error}"
+                )
+        raise
 
 
 def stop_hardened_telemetry_capture(
@@ -2931,7 +4859,10 @@ def verify_raw_hash_manifest_local(
         and envelope.get("schema_version") == 1
         and envelope.get("algorithm") == "sha256"
         and envelope.get("scope")
-        == "all_regular_files_except_this_manifest_and_temporary_files",
+        in {
+            RAW_INVENTORY_SCOPE_LEGACY,
+            RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST,
+        },
         "raw inventory schema differs",
     )
     entries = envelope.get("files")
@@ -2949,10 +4880,14 @@ def verify_raw_hash_manifest_local(
             ),
             f"sealed campaign contains temporary file: {candidate}",
         )
-        if (
-            candidate.is_file()
-            and candidate.name != "raw-hash-manifest.json"
-        ):
+        if candidate.is_file() and candidate.name != "raw-hash-manifest.json":
+            if (
+                envelope["scope"]
+                == RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST
+                and candidate.name == "manifest.json"
+                and candidate.parent == output_dir
+            ):
+                continue
             expected_paths.add(
                 candidate.relative_to(output_dir).as_posix()
             )
@@ -3254,6 +5189,19 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
         and manifest.get("inventory_complete") is True,
         "campaign final manifest is not sealed and complete",
     )
+    if (
+        raw_inventory.get("scope")
+        == RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST
+    ):
+        require(
+            manifest.get("raw_inventory_scope")
+            == RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST
+            and manifest.get("raw_inventory_aggregate_sha256")
+            == raw_inventory.get("aggregate_sha256")
+            and manifest.get("raw_hash_manifest_sha256")
+            == sha256(output_dir / "raw-hash-manifest.json"),
+            "final manifest does not bind the raw inventory",
+        )
     provenance = read_json(output_dir / "provenance.json")
     require(
         isinstance(provenance, dict)
@@ -3327,6 +5275,7 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
         id_field="task_id",
         valid_ids=task_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
     )
     timed = load_checkpoint(
         output_dir / "timed-checkpoint.json",
@@ -3335,6 +5284,7 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
         id_field="task_id",
         valid_ids=task_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
     )
     correctness = load_checkpoint(
         output_dir / "correctness-checkpoint.json",
@@ -3343,6 +5293,7 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
         id_field="replay_id",
         valid_ids=replay_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
     )
     warmup_tasks = {
         str(task["task_id"]): task
@@ -3372,36 +5323,75 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
     variants = {
         str(value["id"]): value for value in config["variants"]
     }
-    for item in warmups:
-        _validate_item_against_task(
-            item,
-            warmup_tasks[str(item["task_id"])],
-            config=config,
-            workloads=workloads,
-            variants=variants,
-            validation_role=TIMED_ROLE,
-            serialized_role="warmup",
+    def validate_full_checkpoint(
+        *,
+        path: Path,
+        compact_items: list[dict[str, Any]],
+        schedule_sha256_value: str,
+        serialized_role: str,
+        validation_role: str,
+        id_field: str,
+        tasks: dict[str, dict[str, Any]],
+    ) -> None:
+        count = 0
+        for full_item, compact_item in zip(
+            iter_checkpoint(
+                path,
+                schedule_sha256=schedule_sha256_value,
+                role=serialized_role,
+                id_field=id_field,
+                valid_ids=set(tasks),
+                campaign_policy_digest_value=policy_digest,
+            ),
+            compact_items,
+            strict=True,
+        ):
+            _validate_item_against_task(
+                full_item,
+                tasks[str(full_item[id_field])],
+                config=config,
+                workloads=workloads,
+                variants=variants,
+                validation_role=validation_role,
+                serialized_role=serialized_role,
+            )
+            require(
+                compact_checkpoint_item(full_item) == compact_item,
+                f"{serialized_role}: compact checkpoint projection differs",
+            )
+            count += 1
+        require(
+            count == len(compact_items),
+            f"{serialized_role}: checkpoint projection count differs",
         )
-    for item in timed:
-        _validate_item_against_task(
-            item,
-            measured_tasks[str(item["task_id"])],
-            config=config,
-            workloads=workloads,
-            variants=variants,
-            validation_role=TIMED_ROLE,
-            serialized_role=TIMED_ROLE,
-        )
-    for item in correctness:
-        _validate_item_against_task(
-            item,
-            correctness_tasks[str(item["replay_id"])],
-            config=config,
-            workloads=workloads,
-            variants=variants,
-            validation_role=CORRECTNESS_ROLE,
-            serialized_role=CORRECTNESS_ROLE,
-        )
+
+    validate_full_checkpoint(
+        path=output_dir / "warmup-checkpoint.json",
+        compact_items=warmups,
+        schedule_sha256_value=schedule_digest,
+        serialized_role="warmup",
+        validation_role=TIMED_ROLE,
+        id_field="task_id",
+        tasks=warmup_tasks,
+    )
+    validate_full_checkpoint(
+        path=output_dir / "timed-checkpoint.json",
+        compact_items=timed,
+        schedule_sha256_value=schedule_digest,
+        serialized_role=TIMED_ROLE,
+        validation_role=TIMED_ROLE,
+        id_field="task_id",
+        tasks=measured_tasks,
+    )
+    validate_full_checkpoint(
+        path=output_dir / "correctness-checkpoint.json",
+        compact_items=correctness,
+        schedule_sha256_value=replay_schedule_digest,
+        serialized_role=CORRECTNESS_ROLE,
+        validation_role=CORRECTNESS_ROLE,
+        id_field="replay_id",
+        tasks=correctness_tasks,
+    )
     replay_by_cell = {
         str(item["accuracy_cell_id"]): item for item in correctness
     }
@@ -3412,20 +5402,44 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
     for item in timed:
         replay = replay_by_cell.get(str(item["accuracy_cell_id"]))
         require(replay is not None, "timed cell lacks correctness replay")
-        validate_timed_correctness_join(
+        validate_compact_timed_correctness_join(
             item["record"],
             replay["record"],
             context=str(item["task_id"]),
         )
     records = read_json(output_dir / "records.json")
+    serialized_timed = (
+        records.get("timed") if isinstance(records, dict) else None
+    )
+    serialized_correctness = (
+        records.get("correctness_replay")
+        if isinstance(records, dict)
+        else None
+    )
+
+    def serialized_projections(value: Any) -> list[dict[str, Any]]:
+        require(
+            isinstance(value, list),
+            "combined record list is invalid",
+        )
+        return [
+            (
+                item
+                if isinstance(item, dict)
+                and "checkpoint_projection" in item
+                else compact_checkpoint_item(item)
+            )
+            for item in value
+        ]
+
     require(
         isinstance(records, dict)
         and records.get("schema_version") == ARTIFACT_SCHEMA_VERSION
         and records.get("campaign_policy_history")
         == CAMPAIGN_POLICY_HISTORY
         and records.get("campaign_policy_digest") == policy_digest
-        and records.get("timed") == timed
-        and records.get("correctness_replay") == correctness,
+        and serialized_projections(serialized_timed) == timed
+        and serialized_projections(serialized_correctness) == correctness,
         "combined record seal differs from checkpoints",
     )
     verify_telemetry_raw_bindings(output_dir)
@@ -3577,6 +5591,11 @@ def verify_sealed_campaign(output_dir: Path) -> dict[str, Any]:
         "promotion_decision": promotion,
         "qualification": hardware["qualification"],
     }
+    if (
+        raw_inventory.get("scope")
+        == RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST
+    ):
+        manifest_checks["checkpoint_index"] = checkpoint_index(output_dir)
     require(
         all(manifest.get(key) == value for key, value in manifest_checks.items())
         and manifest.get("instance_seeds") == axes["instance_seeds"]
@@ -3934,6 +5953,9 @@ def _legacy_main(argv: list[str] | None = None) -> int:
         id_field="task_id",
         valid_ids=task_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
+        recover_uncommitted_tail=arguments.resume,
+        migrate_legacy=arguments.resume,
     )
     timed = load_checkpoint(
         timed_path,
@@ -3942,6 +5964,9 @@ def _legacy_main(argv: list[str] | None = None) -> int:
         id_field="task_id",
         valid_ids=task_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
+        recover_uncommitted_tail=arguments.resume,
+        migrate_legacy=arguments.resume,
     )
     correctness = load_checkpoint(
         replay_path,
@@ -3950,6 +5975,9 @@ def _legacy_main(argv: list[str] | None = None) -> int:
         id_field="replay_id",
         valid_ids=replay_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
+        recover_uncommitted_tail=arguments.resume,
+        migrate_legacy=arguments.resume,
     )
     completed_task_ids = {
         str(item["task_id"]) for item in [*warmups, *timed]
@@ -4024,23 +6052,27 @@ def _legacy_main(argv: list[str] | None = None) -> int:
                         raise
                     if task["phase"] == "warmup":
                         item["role"] = "warmup"
-                        warmups.append(item)
-                        save_checkpoint(
+                        append_checkpoint(
                             warmup_path,
-                            warmups,
+                            item,
                             schedule_sha256=schedule_digest,
                             role="warmup",
+                            id_field="task_id",
                             campaign_policy_digest_value=policy_digest,
+                            expected_record_count=len(warmups),
                         )
+                        warmups.append(compact_checkpoint_item(item))
                     else:
-                        timed.append(item)
-                        save_checkpoint(
+                        append_checkpoint(
                             timed_path,
-                            timed,
+                            item,
                             schedule_sha256=schedule_digest,
                             role=TIMED_ROLE,
+                            id_field="task_id",
                             campaign_policy_digest_value=policy_digest,
+                            expected_record_count=len(timed),
                         )
+                        timed.append(compact_checkpoint_item(item))
                     completed_task_ids.add(str(task["task_id"]))
                 time.sleep(
                     interval_ms
@@ -4114,14 +6146,16 @@ def _legacy_main(argv: list[str] | None = None) -> int:
                     campaign_policy_digest_value=policy_digest,
                 )
                 raise
-            correctness.append(item)
-            save_checkpoint(
+            append_checkpoint(
                 replay_path,
-                correctness,
+                item,
                 schedule_sha256=replay_schedule_digest,
                 role=CORRECTNESS_ROLE,
+                id_field="replay_id",
                 campaign_policy_digest_value=policy_digest,
+                expected_record_count=len(correctness),
             )
+            correctness.append(compact_checkpoint_item(item))
             completed_replays.add(str(task["replay_id"]))
 
     complete_timed = {str(item["task_id"]) for item in timed} == measured_ids
@@ -4135,7 +6169,7 @@ def _legacy_main(argv: list[str] | None = None) -> int:
         for item in timed:
             replay = replay_by_cell.get(str(item["accuracy_cell_id"]))
             require(replay is not None, "timed task lacks correctness replay")
-            validate_timed_correctness_join(
+            validate_compact_timed_correctness_join(
                 item["record"],
                 replay["record"],
                 context=str(item["task_id"]),
@@ -4388,13 +6422,17 @@ def main(argv: list[str] | None = None) -> int:
             output_dir.is_dir() and not output_dir.is_symlink(),
             "resume output directory is missing or unsafe",
         )
-        verify_raw_hash_manifest_local(output_dir)
+        recover_interrupted_campaign(
+            output_dir,
+            campaign_policy_digest_value=policy_digest,
+        )
     else:
         require(
             not os.path.lexists(output_dir),
             "refusing to overwrite output directory",
         )
         output_dir.mkdir(parents=True, exist_ok=False)
+        write_raw_hash_manifest(output_dir)
 
     schedule = build_schedule(
         config, production=arguments.production
@@ -4657,6 +6695,9 @@ def main(argv: list[str] | None = None) -> int:
         id_field="task_id",
         valid_ids=task_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
+        recover_uncommitted_tail=arguments.resume,
+        migrate_legacy=arguments.resume,
     )
     timed = load_checkpoint(
         timed_path,
@@ -4665,6 +6706,9 @@ def main(argv: list[str] | None = None) -> int:
         id_field="task_id",
         valid_ids=task_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
+        recover_uncommitted_tail=arguments.resume,
+        migrate_legacy=arguments.resume,
     )
     correctness = load_checkpoint(
         replay_path,
@@ -4673,6 +6717,9 @@ def main(argv: list[str] | None = None) -> int:
         id_field="replay_id",
         valid_ids=replay_ids,
         campaign_policy_digest_value=policy_digest,
+        compact=True,
+        recover_uncommitted_tail=arguments.resume,
+        migrate_legacy=arguments.resume,
     )
     completed_task_ids = {
         str(item["task_id"]) for item in [*warmups, *timed]
@@ -4693,6 +6740,11 @@ def main(argv: list[str] | None = None) -> int:
             == measured_ids,
             "correctness replay requires all timed tasks",
         )
+    # Establish a durable pre-segment inventory.  Resume has already
+    # authenticated immutable files; this refresh adds an intentional legacy
+    # journal migration or quarantined uncommitted suffix.
+    write_raw_hash_manifest(output_dir)
+    verify_raw_hash_manifest_local(output_dir)
 
     if arguments.phase in {"all", "timed"}:
         for block in axes["thermal_blocks"]:
@@ -4710,7 +6762,17 @@ def main(argv: list[str] | None = None) -> int:
                 / "thermal"
                 / f"block-{int(block):02d}-segment-{segment:03d}"
             )
-            capture, before = start_hardened_telemetry_capture(
+            recovery_intent = begin_telemetry_segment_intent(
+                prefix=prefix,
+                campaign_policy_digest_value=policy_digest,
+                checkpoint_counts={
+                    "warmup": len(warmups),
+                    TIMED_ROLE: len(timed),
+                    CORRECTNESS_ROLE: len(correctness),
+                },
+            )
+            capture, before = start_bound_hardened_telemetry_capture(
+                intent_path=recovery_intent,
                 prefix=prefix,
                 interval_ms=TELEMETRY_INTERVAL_MS,
                 thermal_epoch=int(block),
@@ -4757,25 +6819,29 @@ def main(argv: list[str] | None = None) -> int:
                         raise
                     if task["phase"] == "warmup":
                         item["role"] = "warmup"
-                        warmups.append(item)
-                        save_checkpoint(
+                        append_checkpoint(
                             warmup_path,
-                            warmups,
+                            item,
                             schedule_sha256=schedule_digest,
                             role="warmup",
+                            id_field="task_id",
                             campaign_policy_digest_value=
                                 policy_digest,
+                            expected_record_count=len(warmups),
                         )
+                        warmups.append(compact_checkpoint_item(item))
                     else:
-                        timed.append(item)
-                        save_checkpoint(
+                        append_checkpoint(
                             timed_path,
-                            timed,
+                            item,
                             schedule_sha256=schedule_digest,
                             role=TIMED_ROLE,
+                            id_field="task_id",
                             campaign_policy_digest_value=
                                 policy_digest,
+                            expected_record_count=len(timed),
                         )
+                        timed.append(compact_checkpoint_item(item))
                     completed_task_ids.add(str(task["task_id"]))
                 time.sleep(
                     TELEMETRY_INTERVAL_MS
@@ -4794,6 +6860,12 @@ def main(argv: list[str] | None = None) -> int:
                         capture=capture,
                         before=before,
                         prefix=prefix,
+                    )
+                    complete_telemetry_segment_intent(
+                        recovery_intent,
+                        collector_identity_path=prefix.with_name(
+                            prefix.name + "-collector-identity.json"
+                        ),
                     )
                 except BaseException as error:
                     if pending_error is None:
@@ -4827,7 +6899,17 @@ def main(argv: list[str] | None = None) -> int:
                 / "thermal"
                 / f"replay-segment-{segment:03d}"
             )
-            capture, before = start_hardened_telemetry_capture(
+            recovery_intent = begin_telemetry_segment_intent(
+                prefix=prefix,
+                campaign_policy_digest_value=policy_digest,
+                checkpoint_counts={
+                    "warmup": len(warmups),
+                    TIMED_ROLE: len(timed),
+                    CORRECTNESS_ROLE: len(correctness),
+                },
+            )
+            capture, before = start_bound_hardened_telemetry_capture(
+                intent_path=recovery_intent,
                 prefix=prefix,
                 interval_ms=TELEMETRY_INTERVAL_MS,
                 thermal_epoch=REPLAY_THERMAL_EPOCH,
@@ -4867,14 +6949,16 @@ def main(argv: list[str] | None = None) -> int:
                                 policy_digest,
                         )
                         raise
-                    correctness.append(item)
-                    save_checkpoint(
+                    append_checkpoint(
                         replay_path,
-                        correctness,
+                        item,
                         schedule_sha256=replay_schedule_digest,
                         role=CORRECTNESS_ROLE,
+                        id_field="replay_id",
                         campaign_policy_digest_value=policy_digest,
+                        expected_record_count=len(correctness),
                     )
+                    correctness.append(compact_checkpoint_item(item))
                     completed_replays.add(str(task["replay_id"]))
                 time.sleep(
                     TELEMETRY_INTERVAL_MS
@@ -4893,6 +6977,12 @@ def main(argv: list[str] | None = None) -> int:
                         capture=capture,
                         before=before,
                         prefix=prefix,
+                    )
+                    complete_telemetry_segment_intent(
+                        recovery_intent,
+                        collector_identity_path=prefix.with_name(
+                            prefix.name + "-collector-identity.json"
+                        ),
                     )
                 except BaseException as error:
                     if pending_error is None:
@@ -4914,6 +7004,10 @@ def main(argv: list[str] | None = None) -> int:
         telemetry,
         interval_ms=TELEMETRY_INTERVAL_MS,
         require_complete_roles=complete_evidence,
+    )
+    finalization_recovery_intent = begin_finalization_intent(
+        output_dir,
+        campaign_policy_digest_value=policy_digest,
     )
     atomic_write_jsonl(
         output_dir / "thermal" / "task-telemetry-intervals.jsonl",
@@ -4981,6 +7075,9 @@ def main(argv: list[str] | None = None) -> int:
             correctness_records=len(correctness),
             failures=len(failures),
         )
+        complete_finalization_intent(
+            finalization_recovery_intent
+        )
         write_raw_hash_manifest(output_dir)
         print(
             json.dumps(
@@ -5006,7 +7103,7 @@ def main(argv: list[str] | None = None) -> int:
     for item in timed:
         replay = replay_by_cell.get(str(item["accuracy_cell_id"]))
         require(replay is not None, "timed task lacks correctness replay")
-        validate_timed_correctness_join(
+        validate_compact_timed_correctness_join(
             item["record"],
             replay["record"],
             context=str(item["task_id"]),
@@ -5037,6 +7134,9 @@ def main(argv: list[str] | None = None) -> int:
             timed_records=len(timed),
             correctness_records=len(correctness),
             failures=len(failures),
+        )
+        complete_finalization_intent(
+            finalization_recovery_intent
         )
         write_raw_hash_manifest(output_dir)
         print(
@@ -5122,10 +7222,6 @@ def main(argv: list[str] | None = None) -> int:
         not (output_dir / "manifest.json").exists(),
         "refusing to replace final manifest",
     )
-    atomic_write_bytes_new(
-        output_dir / "manifest.json",
-        canonical_bytes(manifest) + b"\n",
-    )
     _write_run_state(
         output_dir,
         campaign_policy_digest_value=policy_digest,
@@ -5134,7 +7230,24 @@ def main(argv: list[str] | None = None) -> int:
         correctness_records=len(correctness),
         failures=len(failures),
     )
+    manifest["checkpoint_index"] = checkpoint_index(output_dir)
+    complete_finalization_intent(finalization_recovery_intent)
     write_raw_hash_manifest(output_dir)
+    final_inventory = verify_raw_hash_manifest_local(output_dir)
+    manifest["raw_inventory_scope"] = final_inventory["scope"]
+    manifest["raw_inventory_aggregate_sha256"] = final_inventory[
+        "aggregate_sha256"
+    ]
+    manifest["raw_hash_manifest_sha256"] = sha256(
+        output_dir / "raw-hash-manifest.json"
+    )
+    # The final manifest is the commit point.  The inventory deliberately
+    # excludes this file, so all referenced bytes and checkpoint indexes are
+    # durable and hash-bound before this no-replace publication.
+    atomic_write_bytes_new(
+        output_dir / "manifest.json",
+        canonical_bytes(manifest) + b"\n",
+    )
     report = verify_sealed_campaign(output_dir)
     print(json.dumps(report, sort_keys=True))
     return 0

@@ -47,9 +47,10 @@ EXPECTED_VARIANTS = {
 EXPECTED_TIMED_RECORDS = 72
 EXPECTED_CORRECTNESS_RECORDS = 36
 EXPECTED_PAIRED_CELLS = 12
-EXPECTED_RAW_SCOPE = (
-    "all_regular_files_except_this_manifest_and_temporary_files"
-)
+EXPECTED_RAW_SCOPES = {
+    summarizer.runner.RAW_INVENTORY_SCOPE_LEGACY,
+    summarizer.runner.RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST,
+}
 # The paper currently cites the last pre-policy-digest campaign.  Preserve
 # that immutable schema-v1 artifact as an explicitly pinned legacy reader
 # instead of retroactively rewriting its raw bytes to look like a schema-v2
@@ -617,7 +618,7 @@ def _validate_strict_v3_evidence(
     )
     require(
         isinstance(raw_hash, dict)
-        and raw_hash.get("scope") == EXPECTED_RAW_SCOPE
+        and raw_hash.get("scope") in EXPECTED_RAW_SCOPES
         and raw_hash.get("aggregate_sha256")
         == summary.get("raw_hash_aggregate_sha256"),
         "schema-v3 raw hash manifest differs",
@@ -889,7 +890,7 @@ def validate_evidence(
         return _validate_strict_v3_evidence(summary, raw_dir)
     raw_hash = summarizer.verify_raw_hash_manifest(raw_dir)
     require(
-        raw_hash.get("scope") == EXPECTED_RAW_SCOPE,
+        raw_hash.get("scope") in EXPECTED_RAW_SCOPES,
         "raw hash manifest scope differs",
     )
     aggregate = raw_hash.get("aggregate_sha256")

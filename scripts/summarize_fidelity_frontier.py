@@ -181,11 +181,25 @@ def verify_raw_hash_manifest(input_dir: Path) -> dict[str, Any]:
     )
     entries = envelope.get("files")
     require(isinstance(entries, list), "raw hash manifest files are missing")
+    scope = envelope.get("scope")
+    require(
+        scope
+        in {
+            runner.RAW_INVENTORY_SCOPE_LEGACY,
+            runner.RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST,
+        },
+        "raw hash manifest scope is invalid",
+    )
     expected = {
         path.relative_to(input_dir).as_posix()
         for path in input_dir.rglob("*")
         if path.is_file()
         and path.name != "raw-hash-manifest.json"
+        and not (
+            scope == runner.RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST
+            and path.name == "manifest.json"
+            and path.parent == input_dir
+        )
         and not path.name.endswith(".tmp")
     }
     observed: set[str] = set()
@@ -408,6 +422,40 @@ def _validate_item(
     return metrics
 
 
+def _validate_compact_item(
+    item: dict[str, Any],
+    config: dict[str, Any],
+    workloads: dict[str, dict[str, Any]],
+    variants: dict[str, dict[str, Any]],
+    *,
+    role: str,
+    campaign_policy_digest_value: str,
+) -> dict[str, Any]:
+    """Validate the verifier-bound, bounded summary projection."""
+
+    require(isinstance(item, dict), f"{role}: compact item is invalid")
+    identifier = "task_id" if role == runner.TIMED_ROLE else "replay_id"
+    require(
+        isinstance(item.get(identifier), str)
+        and item[identifier]
+        and item.get("schema_version") == runner.ARTIFACT_SCHEMA_VERSION
+        and item.get("campaign_policy_history")
+        == runner.CAMPAIGN_POLICY_HISTORY
+        and item.get("campaign_policy_digest")
+        == campaign_policy_digest_value
+        and str(item.get("workload")) in workloads
+        and str(item.get("variant")) in variants,
+        f"{role}: compact item identity or policy differs",
+    )
+    runner.validate_checkpoint_projection(item)
+    metrics = item.get("metrics")
+    require(
+        isinstance(metrics, dict),
+        f"{role}: compact metrics are absent",
+    )
+    return metrics
+
+
 def _paired_records(
     timed: list[dict[str, Any]],
 ) -> dict[str, dict[str, dict[str, Any]]]:
@@ -608,6 +656,32 @@ def _sealed_evidence_bindings(
         == manifest.get("source_config_sha256"),
         "external/sealed campaign config binding differs",
     )
+    campaign_file_names = [
+        "provenance.json",
+        "effective-config.json",
+        "records.json",
+        "schedule.jsonl",
+        "correctness-schedule.jsonl",
+        "warmup-checkpoint.json",
+        "timed-checkpoint.json",
+        "correctness-checkpoint.json",
+        "source-cleanliness.json",
+        "promotion-decision.json",
+    ]
+    if (
+        raw_hash.get("scope")
+        == runner.RAW_INVENTORY_SCOPE_LEGACY
+    ):
+        campaign_file_names.insert(0, "manifest.json")
+    campaign_file_names.extend(
+        name
+        for name in (
+            "warmup-checkpoint.records.jsonl",
+            "timed-checkpoint.records.jsonl",
+            "correctness-checkpoint.records.jsonl",
+        )
+        if (input_dir / name).is_file()
+    )
     return {
         "binding_policy": (
             "raw_inventory_plus_runner_fail_closed_verifier_v1"
@@ -618,20 +692,16 @@ def _sealed_evidence_bindings(
             "manifest_excludes_itself": True,
         },
         "campaign_files": {
-            name: entry(name)
-            for name in (
-                "manifest.json",
-                "provenance.json",
-                "effective-config.json",
-                "records.json",
-                "schedule.jsonl",
-                "correctness-schedule.jsonl",
-                "warmup-checkpoint.json",
-                "timed-checkpoint.json",
-                "correctness-checkpoint.json",
-                "source-cleanliness.json",
-                "promotion-decision.json",
-            )
+            name: entry(name) for name in campaign_file_names
+        },
+        "final_manifest": {
+            "path": "manifest.json",
+            "bytes": (input_dir / "manifest.json").stat().st_size,
+            "sha256": sha256(input_dir / "manifest.json"),
+            "published_after_inventory": (
+                raw_hash.get("scope")
+                == runner.RAW_INVENTORY_SCOPE_FINAL_MANIFEST_LAST
+            ),
         },
         "external_config": {
             "path": str(external_config_path.resolve()),
@@ -881,6 +951,23 @@ def summarize(
         and correctness,
         "timed or correctness records are missing",
     )
+    compact_evidence = bool(
+        strict_v3
+        and all(
+            isinstance(item, dict)
+            and isinstance(item.get("checkpoint_projection"), dict)
+            for item in [*timed, *correctness]
+        )
+    )
+    require(
+        compact_evidence
+        or not any(
+            isinstance(item, dict)
+            and "checkpoint_projection" in item
+            for item in [*timed, *correctness]
+        ),
+        "combined records mix full and compact checkpoint evidence",
+    )
     effective_workload_values = (
         effective.get("effective_workloads")
         if strict_v3
@@ -919,7 +1006,10 @@ def summarize(
             and item.get("role") == runner.TIMED_ROLE,
             "non-measured record entered timed evidence",
         )
-        _validate_item(
+        validator = (
+            _validate_compact_item if compact_evidence else _validate_item
+        )
+        validator(
             item,
             config,
             workloads,
@@ -933,7 +1023,7 @@ def summarize(
             item.get("role") == runner.CORRECTNESS_ROLE,
             "correctness role differs",
         )
-        _validate_item(
+        validator(
             item,
             config,
             workloads,
@@ -952,9 +1042,18 @@ def summarize(
     for item in timed:
         replay = correctness_by_cell.get(str(item["accuracy_cell_id"]))
         require(replay is not None, "timed observation lacks correctness replay")
-        runner.validate_timed_correctness_join(
-            item["record"], replay["record"], context=str(item["task_id"])
-        )
+        if compact_evidence:
+            runner.validate_compact_timed_correctness_join(
+                item["record"],
+                replay["record"],
+                context=str(item["task_id"]),
+            )
+        else:
+            runner.validate_timed_correctness_join(
+                item["record"],
+                replay["record"],
+                context=str(item["task_id"]),
+            )
     inventory = runner.execution_policy_inventory([*timed, *correctness])
     require(
         manifest.get("execution_policy_digest_inventory") == inventory
