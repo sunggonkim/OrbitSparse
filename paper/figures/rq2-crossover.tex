@@ -1,0 +1,91 @@
+\begin{figure}[t]
+  \centering
+  \pgfmathsetmacro{\CExactOneSixtyFourthCurrentBenefit}
+    {100/(100-\CExactOneSixtyFourthCurrentReduction)}
+  \pgfmathsetmacro{\CExactOneSixteenthCurrentBenefit}
+    {100/(100-\CExactOneSixteenthCurrentReduction)}
+  \pgfmathsetmacro{\CExactOneFourthCurrentBenefit}
+    {100/(100-\CExactOneFourthCurrentReduction)}
+  \pgfmathsetmacro{\CExactFullCurrentBenefit}
+    {100/(100-\CExactFullCurrentReduction)}
+  \pgfmathsetmacro{\CExactOneSixtyFourthPeakBenefit}
+    {100/(100-\CExactOneSixtyFourthPeakReduction)}
+  \pgfmathsetmacro{\CExactOneSixteenthPeakBenefit}
+    {100/(100-\CExactOneSixteenthPeakReduction)}
+  \pgfmathsetmacro{\CExactOneFourthPeakBenefit}
+    {100/(100-\CExactOneFourthPeakReduction)}
+  \pgfmathsetmacro{\CExactFullPeakBenefit}
+    {100/(100-\CExactFullPeakReduction)}
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=\columnwidth,
+      height=4.20cm,
+      xmode=log,
+      ymode=log,
+      xmin=1.2,
+      xmax=125,
+      ymin=0.25,
+      ymax=100,
+      xtick={1.5625,6.25,25,100},
+      xticklabels={1.56,6.25,25,100},
+      ytick={0.5,1,2,4,10,25,50,100},
+      yticklabels={0.5,1,2,4,10,25,50,100},
+      xlabel={Active blocks, $\rho_b$ (\%)},
+      ylabel={Dense / sparse benefit},
+      grid=major,
+      tick label style={font=\footnotesize},
+      label style={font=\footnotesize},
+      legend style={font=\footnotesize,draw=none,fill=none,
+        at={(0.5,1.02)},anchor=south,legend columns=3,
+        /tikz/every even column/.append style={column sep=2pt}}]
+      \addplot[black,densely dotted,domain=1.2:125,samples=2] {1};
+      \addlegendentry{parity}
+      \addplot[blue!70!black,solid,mark=*] coordinates {
+        (\CExactOneSixtyFourthDensityPercent,\CExactOneSixtyFourthSpeedup)
+        (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthSpeedup)
+        (\CExactOneFourthDensityPercent,\CExactOneFourthSpeedup)
+        (\CExactFullDensityPercent,\CExactFullSpeedup)
+      };
+      \addlegendentry{runtime}
+      \draw[blue!70!black]
+        (axis cs:\CExactOneSixtyFourthDensityPercent,
+          \CExactOneSixtyFourthCiLow) --
+        (axis cs:\CExactOneSixtyFourthDensityPercent,
+          \CExactOneSixtyFourthCiHigh);
+      \draw[blue!70!black]
+        (axis cs:\CExactOneSixteenthDensityPercent,
+          \CExactOneSixteenthCiLow) --
+        (axis cs:\CExactOneSixteenthDensityPercent,
+          \CExactOneSixteenthCiHigh);
+      \draw[blue!70!black]
+        (axis cs:\CExactOneFourthDensityPercent,
+          \CExactOneFourthCiLow) --
+        (axis cs:\CExactOneFourthDensityPercent,
+          \CExactOneFourthCiHigh);
+      \draw[blue!70!black]
+        (axis cs:\CExactFullDensityPercent,\CExactFullCiLow) --
+        (axis cs:\CExactFullDensityPercent,\CExactFullCiHigh);
+      \addplot[black,dashed,mark=square*] coordinates {
+        (\CExactOneSixtyFourthDensityPercent,
+          \CExactOneSixtyFourthCurrentBenefit)
+        (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthCurrentBenefit)
+        (\CExactOneFourthDensityPercent,\CExactOneFourthCurrentBenefit)
+        (\CExactFullDensityPercent,\CExactFullCurrentBenefit)
+      };
+      \addlegendentry{current}
+      \addplot[orange!90!black,dashdotted,mark=triangle*] coordinates {
+        (\CExactOneSixtyFourthDensityPercent,
+          \CExactOneSixtyFourthPeakBenefit)
+        (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthPeakBenefit)
+        (\CExactOneFourthDensityPercent,\CExactOneFourthPeakBenefit)
+        (\CExactFullDensityPercent,\CExactFullPeakBenefit)
+      };
+      \addlegendentry{peak}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Production C8 planner-off diagonal-path crossover.  Runtime is
+  cuStateVec/sparse (bars: 95\% intervals); capacity curves are dense/sparse
+  backend-requested bytes.  Every curve therefore favors sparse only above
+  the 1\(\times\) line, exposing separate runtime and peak-memory crossings.}
+  \label{tab:performance}
+\end{figure}

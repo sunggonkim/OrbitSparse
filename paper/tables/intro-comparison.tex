@@ -3,9 +3,9 @@
   \footnotesize
   \setlength{\tabcolsep}{2.5pt}
   \renewcommand{\arraystretch}{1.09}
-  \caption{Representative capabilities in our bounded audit.  Category rows
-  are family envelopes; qblaze and qstvec are individually scored closest
-  systems, not unions.}
+  \caption{Representative capabilities in our bounded audit.  Prior-work rows
+  are family envelopes; a mark is a mechanism classification, not evidence
+  that an artifact has been reproduced on our GPU.}
   \label{tab:intro-prior}
   \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.265\textwidth}
       ccccccc@{}}
@@ -33,8 +33,10 @@
              sparsinglaw2025}
       & \(\checkmark\) & -- & \(\triangle\)
       & -- & \(\triangle\) & \(\triangle\) & -- \\
-    Layout and density/format portfolios
+    Layout, N:M/residual, and density/format portfolios
       ~\cite{minference2024,spatten2021,offn2026},\cite{s2o2026}
+      ~\cite{gmr2020,sparse24_2021,activation24_2025,flexactivationnm2026}
+      ~\cite{neuronactivationnm2026}
       ~\cite{cdma2017,spartan2021}
       & \(\triangle\) & -- & \(\triangle\)
       & \(\checkmark\) & \(\checkmark\) & \(\triangle\) & -- \\
@@ -44,7 +46,7 @@
       ~\cite{qgpu2022}
       & -- & \(\checkmark\) & n/a
       & \(\checkmark\) & \(\triangle\) & \(\triangle\) & -- \\
-    \textbf{qblaze} (closest exact sparse)
+    Exact sparse-state families (including qblaze)
       ~\cite{jaques2022,qplayer2023,qblaze2025,grafeyn2024,sparqsim2025,
              hyperion2026}
       & \(\checkmark\) & \(\checkmark\) & n/a
@@ -54,10 +56,10 @@
       ~\cite{bqsim2025}
       & \(\triangle\) & \(\triangle\) & n/a
       & \(\checkmark\) & \(\triangle\) & \(\triangle\) & -- \\
-    \textbf{qstvec (Ferreira)} (closest approximate GPU)
+    Retained-mass sparse states (including Ferreira)
       ~\cite{qstvec2026,bass2026,swcs2025,trusts2026,hyperion2026}
       & \(\checkmark\) & \(\triangle\) & \(\checkmark\)
-      & \(\checkmark\) & -- & \(\checkmark\) & -- \\
+      & \(\checkmark\) & -- & \(\triangle\) & -- \\
     Compressed/tiered full states
       ~\cite{snuqs2022,blkqsim2025,bmqsim2025}
       & -- & \(\triangle\) & \(\triangle\)
@@ -67,10 +69,10 @@
       & -- & -- & n/a
       & \(\checkmark\) & -- & -- & -- \\
     \midrule
-    \textbf{\system exact}
+    \textbf{\system exact} (implemented; C8 path qualified)
       & \(\checkmark\) & \(\checkmark\) & n/a
       & \(\checkmark\) & \(\checkmark\) & \(\checkmark\) & \(\checkmark\) \\
-    \textbf{\system budgeted block projection}
+    \textbf{\system budgeted block projection} (production OPEN)
       & \(\checkmark\) & \(\checkmark\) & \(\checkmark\)
       & \(\triangle\) & \(\checkmark\) & \(\checkmark\) & \(\triangle\) \\
     \bottomrule
@@ -79,8 +81,8 @@
 
   \parbox{\textwidth}{\footnotesize
   \(\checkmark\): present/defining; \(\triangle\): partial; --:
-  absent/unclaimed; n/a: no approximation.  Category marks are envelopes;
-  qblaze/qstvec are system-specific, while citations also locate neighbors.
+  absent/unclaimed; n/a: no approximation.  Prior-work category marks are
+  envelopes; \system row text separately states evidence status.
   State-zero tracks evolving support; exact-zero skips only represented zeros.
   AI exact/quality need not match its source and is not quantum fidelity;
   quantum exact means no deletion, not bitwise equality.  Reorder needs an

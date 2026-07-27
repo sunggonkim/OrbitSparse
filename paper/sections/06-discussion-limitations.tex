@@ -1,32 +1,20 @@
 \section{Discussion and Limitations}
 \label{sec:limitations}
 
-Evidence has four limits: qualified C8 is a planner-off external-diagonal
-single-cell isolation; the legacy sweep is clock-unqualified; the locked
-five-instance/epoch campaign is planner-/trace-off and misses its gate
-(hybrid 1.469\(\times\), reversible/QFT/adverse
-0.387/0.344/0.162\(\times\)); and planner-on v12/controller-v2 plus the exact
-q18--q26 schedule each have only one seed/block and unlocked clocks.  Thus none
-validates Figure~\ref{fig:overview} or qualified planner-on speedup, although
-their independent witness supersedes v6's unaudited structural counter.
+Qualified C8 isolates a planner-off external-diagonal path.  Other campaigns
+are clock-unqualified, planner-/trace-off, or one-seed unlocked-clock studies;
+none validates Figure~\ref{fig:overview} or planner-on speedup.
 
-Sorted inverse, affine--phase epochs, transactional publication, receipts,
-retained mass, signed-monomial bypass, analytic mass-epoch ROI control, CPU
-amplitude-top-\(k\), and fallback are implemented.  Physical allocator peaks,
-amplitude/subtile GPU payload, truncating basis adaptation, codecs,
-collision-verified payload sharing, and calibrated/learned joint selection
-remain open.  Every floor in the legacy q18 trace-v1 replay passes with zero
-false zeros, but those points are not trace-v2 production evidence.  Mass-epoch control
-beats fixed-scoped in favorable/adverse aggregate runtime, but random runtime
-is 0.980\(\times\) and heavy-tail persistent memory is 0.897\(\times\);
-several dense-support cells still exceed dense peak.  Direct-publication and
-single-cell support ablations prove only mechanism.  A fully tracked unitary
-basis change would be exact, but this path is unimplemented; BASS motivates
-the candidate~\cite{bass2026}, while truncation must debit the ledger.
+Implemented paths include sorted inverse, affine--phase epochs, transactional
+publication, receipts, retained mass, signed monomials, analytic ROI control,
+CPU top-\(k\), and fallback.  GPU amplitude/subtile, basis, codecs, sharing,
+allocator-complete peaks, and learned selection remain open.  Legacy tiers
+pass but are not trace-v2 evidence; adverse cells regress, and isolated
+mechanisms are not system speedups.  BASS motivates the unimplemented basis
+candidate~\cite{bass2026}; truncation must debit the ledger.
 
 Promotion still requires 1.5\(\times\) favorable geometric-mean speedup,
 \(\le10\%\) adverse auto overhead, and zero false zeros across instances and
 thermal blocks.  QASMBench/SupermarQ supply both families
 ~\cite{qasmbench2023,supermarq2022}; storage compares zero suppression with
-dense raw and LZ4~\cite{snuqs2022,bmqsim2025}.  Only then advance through
-1/4/16/64 GPUs.
+dense/LZ4~\cite{snuqs2022,bmqsim2025}.  Only then may scaling begin.

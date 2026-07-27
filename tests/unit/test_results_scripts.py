@@ -338,6 +338,14 @@ class PaperArtifactValuesTexTest(unittest.TestCase):
             self.assertIn("\\newcommand{\\CorrectnessCases}{70}", generated)
             self.assertIn("\\newcommand{\\PFFiftyOne}{1.831}", generated)
             self.assertIn("\\newcommand{\\CalibratedCrossover}{5.17}", generated)
+            self.assertIn(
+                "\\newcommand{\\FPTwoMaxRelLTwoPlot}{3.51879924e-07}",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\FPFourMaxNormDriftPlot}{9.48676936e-15}",
+                generated,
+            )
 
             summary = json.loads((processed / "gate_summary_20260722T231337Z.json").read_text(encoding="utf-8"))
             summary["source_sha256"]["data/raw/jetson/benchmarks/cuda_gate_20260722T231337Z.jsonl"] = "0" * 64

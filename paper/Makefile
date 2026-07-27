@@ -35,6 +35,10 @@ SUPPORT_AB_SUMMARY := ../data/processed/jetson/support_only_ab_20260726T_same_bi
 SUPPORT_AB_RAW_DIR := ../data/raw/jetson/support-only-ab/20260726T-same-binary-v2-paired
 SUPPORT_AB_RAW_FILES := $(shell find $(SUPPORT_AB_RAW_DIR) -type f ! -name '*.tmp' -print)
 SUPPORT_AB_TEX := generated/support-only-ab.tex
+C5_REORDERING_DIRECTORY := ../data/raw/jetson/c5-reordering/20260726T-exploratory-smoke-v1
+C5_REORDERING_SUMMARY := $(C5_REORDERING_DIRECTORY)/summary.json
+C5_REORDERING_MANIFEST := $(C5_REORDERING_DIRECTORY)/manifest.json
+C5_REORDERING_TEX := generated/c5-reordering.tex
 ARTIFACT_SUMMARY := ../data/processed/jetson/gate_summary_20260722T231337Z.json
 ARTIFACT_CALIBRATION := ../data/processed/jetson/auto_q22_b12_t11_fp32_20260722T231337Z.json
 ARTIFACT_CPU_RAW := ../data/raw/jetson/benchmarks/cpu_gate_20260722T231337Z.jsonl
@@ -73,10 +77,13 @@ $(DIRECT_TEX): $(DIRECT_SUMMARY) $(DIRECT_RAW_DIR) $(DIRECT_RAW_FILES) $(DIRECT_
 $(SUPPORT_AB_TEX): $(SUPPORT_AB_SUMMARY) $(SUPPORT_AB_RAW_DIR) $(SUPPORT_AB_RAW_FILES) ../scripts/generate_support_only_ab_tex.py ../scripts/run_support_only_ab.py
 	python3 ../scripts/generate_support_only_ab_tex.py --summary $(SUPPORT_AB_SUMMARY) --raw-dir $(SUPPORT_AB_RAW_DIR) --output $@
 
+$(C5_REORDERING_TEX): $(C5_REORDERING_SUMMARY) $(C5_REORDERING_MANIFEST) ../scripts/generate_c5_reordering_tex.py
+	python3 ../scripts/generate_c5_reordering_tex.py --summary $(C5_REORDERING_SUMMARY) --manifest $(C5_REORDERING_MANIFEST) --output $@
+
 $(ARTIFACT_TEX): $(ARTIFACT_SUMMARY) $(ARTIFACT_CALIBRATION) $(ARTIFACT_CPU_RAW) $(ARTIFACT_CUDA_RAW) $(ARTIFACT_CORRECTNESS) $(ARTIFACT_AUTO_CORRECTNESS) ../scripts/generate_paper_artifact_values_tex.py
 	python3 ../scripts/generate_paper_artifact_values_tex.py --summary $(ARTIFACT_SUMMARY) --calibration $(ARTIFACT_CALIBRATION) --cpu-raw $(ARTIFACT_CPU_RAW) --cuda-raw $(ARTIFACT_CUDA_RAW) --correctness $(ARTIFACT_CORRECTNESS) --auto-correctness $(ARTIFACT_AUTO_CORRECTNESS) --output $@
 
-main.pdf: $(TEX_SOURCES) $(SCREENING_TEX) $(CONFIRMATION_TEX) $(FIDELITY_TEX) $(FIDELITY_TABLE) $(FIDELITY_MATRIX_ARTIFACT) $(INTRO_TEASER_TEX) $(C8_EXACT_TEX) $(CONTROLLER_TEX) $(DIRECT_TEX) $(SUPPORT_AB_TEX) $(ARTIFACT_TEX) references.bib usenix-2020-09.sty
+main.pdf: $(TEX_SOURCES) $(SCREENING_TEX) $(CONFIRMATION_TEX) $(FIDELITY_TEX) $(FIDELITY_TABLE) $(FIDELITY_MATRIX_ARTIFACT) $(INTRO_TEASER_TEX) $(C8_EXACT_TEX) $(CONTROLLER_TEX) $(DIRECT_TEX) $(SUPPORT_AB_TEX) $(C5_REORDERING_TEX) $(ARTIFACT_TEX) references.bib usenix-2020-09.sty
 	$(LATEX) $(LATEX_FLAGS) main.tex
 	$(BIBTEX) main
 	$(LATEX) $(LATEX_FLAGS) main.tex
@@ -89,6 +96,8 @@ check:
 	@python3 ../tests/unit/test_c8_exact_tex_generator.py
 	@python3 ../tests/unit/test_projection_controller_tex_generator.py
 	@python3 ../tests/unit/test_direct_publication_tex_generator.py
+	@python3 ../tests/unit/test_c5_reordering_tex_generator.py
+	@python3 ../tests/unit/test_evaluation_figure_coverage.py
 	@! grep -Eq 'Citation .* undefined|Reference .* undefined|There were undefined references|There were multiply-defined labels' main.log
 	@! grep -Eq 'Overfull \\(hbox|vbox)' main.log
 	@pdftotext main.pdf - | grep -Fq 'Exact and Accuracy-Budgeted Sparse'

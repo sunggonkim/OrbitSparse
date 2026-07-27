@@ -1,0 +1,71 @@
+{
+  "version": 4,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "cuda-release-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "OFF",
+        "CMAKE_CXX_COMPILER_LAUNCHER": "",
+        "CMAKE_CUDA_COMPILER_LAUNCHER": "",
+        "SPARSEQ_ENABLE_CUDA": "ON",
+        "SPARSEQ_ENABLE_CUQUANTUM": "ON",
+        "SPARSEQ_BUILD_TESTS": "ON",
+        "SPARSEQ_BUILD_BENCHMARKS": "ON"
+      }
+    },
+    {
+      "name": "jetson-thor",
+      "displayName": "Jetson AGX Thor (CUDA release)",
+      "description": "ARM64/SBSA single-GPU build with sm_110. The environment must provide the validated CUDA 13 and cuQuantum 26.06/cuStateVec 1.14 installation; MPI is unavailable.",
+      "inherits": "cuda-release-base",
+      "binaryDir": "${sourceDir}/build/jetson-thor",
+      "cacheVariables": {
+        "CMAKE_CUDA_ARCHITECTURES": "110"
+      }
+    },
+    {
+      "name": "perlmutter-a100",
+      "displayName": "Perlmutter A100 (single-GPU substrate)",
+      "description": "x86_64 A100 build with sm_80. This preset does not claim MPI or cuStateVec Ex support; both remain capability-gated until the Perlmutter adapter and site ABI checks exist.",
+      "inherits": "cuda-release-base",
+      "binaryDir": "${sourceDir}/build/perlmutter-a100",
+      "cacheVariables": {
+        "CMAKE_CUDA_ARCHITECTURES": "80"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "jetson-thor",
+      "configurePreset": "jetson-thor"
+    },
+    {
+      "name": "perlmutter-a100",
+      "configurePreset": "perlmutter-a100"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "jetson-thor",
+      "configurePreset": "jetson-thor",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "perlmutter-a100",
+      "configurePreset": "perlmutter-a100",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

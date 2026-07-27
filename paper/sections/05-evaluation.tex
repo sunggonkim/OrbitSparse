@@ -60,8 +60,10 @@ no published speedup is borrowed.
 state, and do accuracy-tier receipts conservatively enforce their requested
 squared-fidelity floors?
 
+\input{figures/rq1-correctness}
+
 All \CorrectnessCases{} differentials and \GateTraceCount{} traces pass
-(Table~\ref{tab:correctness}); none violates
+(Figure~\ref{tab:correctness}); none violates
 \code{skipped $\le$ eligible $\le$ candidate}.  Release CTest
 \ReleaseCTestResult{}, CPU sanitizer \CpuSanitizerResult{}, and all
 \CudaSanitizerChecks{} CUDA checks pass.  Confirmation adds 200 replays;
@@ -71,47 +73,12 @@ decisions over \FidelitySmokeWitnessBytes{} payload bytes with
 \FidelitySmokeFalseEvents{} false events.  All 30 exact-scaling replays reach
 \(F=1\) with zero structural false zeros.
 
-\begin{table}[t]
-  \centering
-  \caption{Worst Jetson error versus CPU dense
-  (\CorrectnessCases{} cases; \GateTraceCount{} traces); both precisions pass.}
-  \label{tab:correctness}
-  \begin{tabular}{lrr}
-    \toprule
-    Precision & Relative $L_2$ & Norm drift \\
-    \midrule
-    FP32 & $\FPTwoMaxRelLTwo$ & $\FPTwoMaxNormDrift$ \\
-    FP64 & $\FPFourMaxRelLTwo$ & $\FPFourMaxNormDrift$ \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-Table~\ref{tab:accuracy-contracts} fixes the four approximate targets using
+Figure~\ref{tab:accuracy-contracts} fixes the four approximate targets using
 Eq.~\ref{eq:error-ledger}; exact permits neither deliberate deletion nor a
 structural false zero.
 
-\begin{table}[t]
-  \centering
-  \footnotesize
-  \caption{Fixed squared-fidelity contracts and minimum achieved fidelity in
-  the exploratory q18 replay; trace-v2 production remains pending.}
-  \label{tab:accuracy-contracts}
-  \label{tab:fidelity-smoke}
-  \begin{tabular}{lrrr}
-    \toprule
-    Contract & $F_{\min}$ & Distance budget & Achieved $F$ \\
-    \midrule
-    Exact & no deletion & 0 & 1 \\
-    F99.99 & 0.9999 & 0.0100 & \FidelitySmokeMinimumFourNines \\
-    F99 & 0.9900 & 0.1000 & \FidelitySmokeMinimumNinetyNine \\
-    F95 & 0.9500 & 0.2236 & \FidelitySmokeMinimumNinetyFive \\
-    F90 & 0.9000 & 0.3162 & \FidelitySmokeMinimumNinety \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
 All 36 legacy q18 replays meet the floors in
-Table~\ref{tab:fidelity-smoke} with zero false zeros, but predate the
+Figure~\ref{tab:fidelity-smoke} with zero false zeros, but predate the
 directionally rounded receipt.  They remain exploratory until clean C9 binds
 the rational target, mass interval, append-only receipt, and dense replay.
 
@@ -135,7 +102,9 @@ $2A$/$4A$ candidates before deduplication.  Thus
 Table~\ref{tab:density-strategy} calibrates gate-specific total cost, not one
 density threshold.
 
-Table~\ref{tab:performance} reports clean-source C8: q22 FP32 external RZ,
+\input{figures/rq2-crossover}
+
+Figure~\ref{tab:performance} reports clean-source C8: q22 FP32 external RZ,
 planner-off dense logical directory, five crossed process blocks, and a
 generator that rejects any summary or manifest hash drift.  At 1.5625\%, the
 isolated sparse path is
@@ -145,25 +114,6 @@ At full density it falls to \CExactFullSpeedup\(\times\), and peak capacity
 is 100.3060\% above dense.  The diagonal fast path wins at every density;
 representation and publication overhead cause the charged gate-path
 reversal.
-
-\begin{table}[t]
-  \centering
-  \footnotesize
-  \setlength{\tabcolsep}{2.2pt}
-  \caption{Production C8 planner-off diagonal-path isolation; speed is
-  cuStateVec/sparse with 95\% CI, and memory is current/peak reduction.}
-  \label{tab:performance}
-  \begin{tabular}{rrr}
-    \toprule
-    $\rho_b$ & Speed [95\% CI] & Memory \\
-    \midrule
-    1.56\% & 4.221 [4.068,4.389] & 98.41/96.85\% \\
-    6.25\% & 3.618 [3.460,3.784] & 93.71/87.46\% \\
-    25\% & 2.342 [2.184,2.505] & 74.90/49.90\% \\
-    100\% & 0.352 [0.327,0.386] & $-0.31/-100.31$\% \\
-    \bottomrule
-  \end{tabular}
-\end{table}
 
 Across \CExactDifferentials{} full-state differentials, maximum relative
 \(L_2\) is \(\CExactMaxRelativeLTwo\), minimum squared fidelity is
@@ -198,8 +148,9 @@ threshold: planner-on and multi-gate/block calibration remain open.
 
 \subsection{RQ3: workload-level charged utility}
 
-\noindent\textbf{Question.} How do speed, memory, and achieved accuracy move
-together from favorable through transitional to adverse circuits?
+\noindent\textbf{Question.} How do exact runtime and backend-owned memory move
+together from favorable through adverse circuits, and what accuracy frontier
+remains unproven?
 
 Only hybrid beats custom dense in Figure~\ref{fig:confirmation}:
 \ConfirmationHybridSpeedup$\times$
@@ -245,30 +196,26 @@ remain open.
 unitary gate semantics, exact-zero authority, and all transform/restore costs
 are included?
 
+\input{figures/rq4-transfer}
+
 \paragraph{Zero classification and direct publication.}
-A q18/F99 fixed-Hamming support-only A/B yields median/P90
-\SupportAbPairedMedianSpeedup/\SupportAbPairedPninetySpeedup\(\times\);
-mass/support scans fall from \SupportAbOffMassScans/0 to
-\SupportAbOnMassScans/\SupportAbOnSupportScans{}, with zero false events.
-At four densities, q18 FP32 external-H direct publication yields
-\DirectPublicationOneSixtyFourthPairedMedian/
-\DirectPublicationOneSixteenthPairedMedian/
-\DirectPublicationOneFourthPairedMedian/
-\DirectPublicationFullPairedMedian\(\times\); an Nsight pair cuts kernel time
-\DirectPublicationKernelReductionPercent\% but raises CUDA API time
-\DirectPublicationCudaApiIncreasePercent\%.  These unlocked-clock mechanisms
-transfer AI zero detection/lifetime compression, but semantic support---not a
-predictor---authorizes omission.
+Figure~\ref{fig:rq4-transfer} combines a q18/F99 fixed-Hamming support-only
+A/B with q18 FP32 external-H direct publication at four densities.  The
+former reaches median/P90
+\SupportAbPairedMedianSpeedup/\SupportAbPairedPninetySpeedup\(\times\) with
+zero false events; the latter ranges from
+\DirectPublicationOneSixtyFourthPairedMedian{} to
+\DirectPublicationFullPairedMedian\(\times\).  Nsight confirms a kernel/API
+tradeoff.  Thus AI zero classification and lifetime compression transfer,
+but semantic support---not prediction---authorizes omission.
 
 \paragraph{Charged quantum reordering.}
 C5 compares R0, wire map R1, legal schedule R2, and R4 together, restoring
-canonical state.  On phase-locality, R1 halves final density
-(3.125\%\(\rightarrow\)1.5625\%) but charges 0.946\(\times\); R2/R4 execute
-at 1.105/1.172\(\times\) yet charge 0.748/0.744\(\times\), breaking even after
-five/four reuses.  Only number-conserving R1 wins immediately
-(1.061\(\times\), \(F=1\)); QFT R1/R2/R4 charge
-0.995/0.782/0.774\(\times\).  False zeros are zero; physical-slot and basis
-schemes remain unimplemented.
+canonical state.  Phase-locality R2/R4 execute at
+1.105/1.172\(\times\) yet charge 0.748/0.744\(\times\), breaking even after
+five/four reuses; number-conserving R1 alone wins immediately
+(1.061\(\times\), \(F=1\)).  QFT variants lose when fully charged.  False
+zeros are zero; physical-slot and basis schemes remain unimplemented.
 
 \noindent\textbf{Answer.} Exact support classification and direct publication
 transfer cleanly as mechanisms.  Reordering is workload- and reuse-dependent:
@@ -282,47 +229,26 @@ authorizes deleting a quantum amplitude.
 before they lose, preserve state on failed transition, and approach the
 offline choice without violating an accuracy contract?
 
-Exact auto validates curve schema, digest order, platform/build identity, and
-10/100 conversion calibration before amortizing one-way cuStateVec
-transition.  OOD signatures remain sparse and failed import preserves state.
-Finiteness-free, cached-certificate, and scan-inclusive curves cannot
-cross-price.  C8's \CExactFullSpeedup\(\times\) full-density result motivates
-fallback but does not validate held-out dispatch.
+\input{figures/rq5-controller}
 
-\begin{table}[t]
-  \centering
-  \caption{Legacy policy comparison, not A1--A2 isolation: mass-epoch versus
-  fixed-interval geometric means; above one favors mass-epoch.}
-  \label{tab:controller-ab}
-  \begin{tabular}{lrr}
-    \toprule
-    Metric & Favorable & Adverse \\
-    \midrule
-    Runtime & \ControllerFavorableSpeedup\(\times\) &
-      \ControllerAdverseSpeedup\(\times\) \\
-    Peak memory & \ControllerFavorablePeakReduction\(\times\) &
-      \ControllerAdversePeakReduction\(\times\) \\
-    Persistent memory & \ControllerFavorablePersistentReduction\(\times\) &
-      \ControllerAdversePersistentReduction\(\times\) \\
-    \bottomrule
-  \end{tabular}
-\end{table}
+Exact auto validates curve schema, digest order, platform/build identity, and
+10/100 conversion calibration before one-way cuStateVec transition.  OOD
+signatures remain sparse; failed import preserves state; incompatible timing
+scopes cannot cross-price.  C8's \CExactFullSpeedup\(\times\) full-density
+loss motivates fallback but does not validate held-out dispatch.
 
 \paragraph{Controller isolation.}
 Of \ControllerOpportunities{} semantic opportunities,
 \ControllerPreflightVetoes{} fail the payoff bound before mass measurement;
-\ControllerRoiAdmissions{}/\ControllerRoiVetoes{} of
-\ControllerRoiEvaluations{} measured proposals are admitted/vetoed, with
-\ControllerFalseZeroVetoes{} false-zero vetoes.  Table~\ref{tab:controller-ab}
-shows the same-binary result.  Favorable runtime/peak improve
-\ControllerFavorableSpeedup/\ControllerFavorablePeakReduction\(\times\), but
-random runtime is \ControllerRandomSpeedup\(\times\) and heavy-tail persistent
-memory \ControllerHeavyPersistentReduction\(\times\).  The one-seed,
+\ControllerRoiAdmissions{}/\ControllerRoiVetoes{} measured proposals are
+admitted/vetoed with \ControllerFalseZeroVetoes{} false-zero vetoes.
+Figure~\ref{tab:controller-ab} shows favorable runtime/peak gains but random
+runtime and heavy-tail persistent-memory regressions.  The one-seed,
 two-repeat decision remains \code{\ControllerPromotionDecision}.
 
-The analytic result in Table~\ref{tab:controller-ab} is not learned selection.
-Qualified replay must report predictor overhead, disjoint oracle regret, OOD
-fallback, target violations, and adverse charged-path overhead.
+Figure~\ref{tab:controller-ab} is analytic, not learned selection; qualified
+replay still owes predictor overhead, disjoint-oracle regret, OOD fallback,
+target violations, and adverse charged-path overhead.
 
 \noindent\textbf{Answer.} State-preserving fallback and fail-closed OOD/import
 behavior are implemented and tested, and the exploratory controller avoids

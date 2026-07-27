@@ -1,47 +1,84 @@
 \begin{figure}[t]
   \centering
+  \pgfmathsetmacro{\ConfirmationHybridPeakBenefit}
+    {1/\ConfirmationHybridPeakSparseToDense}
+  \pgfmathsetmacro{\ConfirmationReversiblePeakBenefit}
+    {1/\ConfirmationReversiblePeakSparseToDense}
+  \pgfmathsetmacro{\ConfirmationQftPeakBenefit}
+    {1/\ConfirmationQftPeakSparseToDense}
+  \pgfmathsetmacro{\ConfirmationAdversePeakBenefit}
+    {1/\ConfirmationAdversePeakSparseToDense}
+  \pgfmathsetmacro{\ConfirmationHybridPersistentBenefit}
+    {1/\ConfirmationHybridPersistentSparseToDense}
+  \pgfmathsetmacro{\ConfirmationReversiblePersistentBenefit}
+    {1/\ConfirmationReversiblePersistentSparseToDense}
+  \pgfmathsetmacro{\ConfirmationQftPersistentBenefit}
+    {1/\ConfirmationQftPersistentSparseToDense}
+  \pgfmathsetmacro{\ConfirmationAdversePersistentBenefit}
+    {1/\ConfirmationAdversePersistentSparseToDense}
   \begin{tikzpicture}
     \begin{axis}[
       width=\columnwidth,
-      height=4.7cm,
-      xmin=0,
-      xmax=1.65,
-      ymin=-0.55,
-      ymax=3.55,
-      xtick={0,0.5,1,1.5},
-      ytick={0,1,2,3},
-      yticklabels={Adverse,QFT,Reversible,Hybrid},
-      xlabel={Dense-over-certificate speedup},
+      height=4.30cm,
+      xmin=0.6,
+      xmax=4.4,
+      ymode=log,
+      ymin=0.1,
+      ymax=100,
+      xtick={1,2,3,4},
+      xticklabels={Hybrid,Reversible,QFT,Adverse},
+      x tick label style={font=\footnotesize,rotate=18,anchor=east},
+      ytick={0.1,0.3,1,3,10,30,100},
+      yticklabels={0.1,0.3,1,3,10,30,100},
+      ylabel={Dense / sparse benefit},
       grid=major,
       tick label style={font=\footnotesize},
-      label style={font=\footnotesize}]
-      \addplot[black,densely dotted,domain=-0.5:3.5,samples=2]
-        ({1},{x});
+      label style={font=\footnotesize},
+      legend style={font=\footnotesize,draw=none,fill=none,
+        at={(0.5,1.02)},anchor=south,legend columns=3,
+        /tikz/every even column/.append style={column sep=2pt}}]
+      \addplot[black,densely dotted,domain=0.6:4.4,samples=2] {1};
+      \addlegendentry{parity}
       \draw[black,thick]
-        (axis cs:\ConfirmationAdverseSpeedupCiLow,0) --
-        (axis cs:\ConfirmationAdverseSpeedupCiHigh,0);
+        (axis cs:1,\ConfirmationHybridSpeedupCiLow) --
+        (axis cs:1,\ConfirmationHybridSpeedupCiHigh);
       \draw[black,thick]
-        (axis cs:\ConfirmationQftSpeedupCiLow,1) --
-        (axis cs:\ConfirmationQftSpeedupCiHigh,1);
+        (axis cs:2,\ConfirmationReversibleSpeedupCiLow) --
+        (axis cs:2,\ConfirmationReversibleSpeedupCiHigh);
       \draw[black,thick]
-        (axis cs:\ConfirmationReversibleSpeedupCiLow,2) --
-        (axis cs:\ConfirmationReversibleSpeedupCiHigh,2);
+        (axis cs:3,\ConfirmationQftSpeedupCiLow) --
+        (axis cs:3,\ConfirmationQftSpeedupCiHigh);
       \draw[black,thick]
-        (axis cs:\ConfirmationHybridSpeedupCiLow,3) --
-        (axis cs:\ConfirmationHybridSpeedupCiHigh,3);
-      \addplot[only marks,black,mark=*,mark size=2.2pt]
+        (axis cs:4,\ConfirmationAdverseSpeedupCiLow) --
+        (axis cs:4,\ConfirmationAdverseSpeedupCiHigh);
+      \addplot[black,solid,mark=*,mark size=2.1pt]
         coordinates {
-          (\ConfirmationAdverseSpeedup,0)
-          (\ConfirmationQftSpeedup,1)
-          (\ConfirmationReversibleSpeedup,2)
-          (\ConfirmationHybridSpeedup,3)
+          (1,\ConfirmationHybridSpeedup)
+          (2,\ConfirmationReversibleSpeedup)
+          (3,\ConfirmationQftSpeedup)
+          (4,\ConfirmationAdverseSpeedup)
         };
+      \addlegendentry{runtime}
+      \addplot[blue!70!black,dashed,mark=square*] coordinates {
+        (1,\ConfirmationHybridPeakBenefit)
+        (2,\ConfirmationReversiblePeakBenefit)
+        (3,\ConfirmationQftPeakBenefit)
+        (4,\ConfirmationAdversePeakBenefit)
+      };
+      \addlegendentry{peak}
+      \addplot[orange!90!black,dashdotted,mark=triangle*] coordinates {
+        (1,\ConfirmationHybridPersistentBenefit)
+        (2,\ConfirmationReversiblePersistentBenefit)
+        (3,\ConfirmationQftPersistentBenefit)
+        (4,\ConfirmationAdversePersistentBenefit)
+      };
+      \addlegendentry{persistent}
     \end{axis}
   \end{tikzpicture}
   \caption{Current-source locked-clock q18/FP32/b10 confirmation.
-  Points are paired medians; bars are 95\% intervals from a crossed
-  nonparametric bootstrap over five circuit instances and five thermal
-  epochs.  Values above one favor the certificate path; the same artifact
-  records block density and sparse/dense peak capacity.}
+  Runtime points are paired medians with 95\% crossed-bootstrap intervals over
+  five instances and five thermal epochs; capacity curves are dense/sparse
+  backend-requested bytes.  Values above one favor the certificate path.
+  Full-state replays pass, but the artifact is planner-off.}
   \label{fig:confirmation}
 \end{figure}

@@ -1,0 +1,65 @@
+\begin{figure}[t]
+  \centering
+  \pgfmathsetmacro{\FidelityFourNinesInfidelity}
+    {1-\FidelitySmokeMinimumFourNines}
+  \pgfmathsetmacro{\FidelityNinetyNineInfidelity}
+    {1-\FidelitySmokeMinimumNinetyNine}
+  \pgfmathsetmacro{\FidelityNinetyFiveInfidelity}
+    {1-\FidelitySmokeMinimumNinetyFive}
+  \pgfmathsetmacro{\FidelityNinetyInfidelity}
+    {1-\FidelitySmokeMinimumNinety}
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=\columnwidth,
+      height=4.25cm,
+      ymode=log,
+      ymin=4e-16,
+      ymax=2e-1,
+      xmin=0.5,
+      xmax=8.5,
+      xtick={1,2,3,4,5,6,7,8},
+      xticklabels={FP32 $L_2$,FP32 norm,FP64 $L_2$,FP64 norm,
+        F99.99,F99,F95,F90},
+      x tick label style={font=\footnotesize,rotate=32,anchor=east},
+      ytick={1e-15,1e-12,1e-9,1e-6,1e-3,1e-1},
+      ylabel={Error or infidelity},
+      grid=major,
+      tick label style={font=\footnotesize},
+      label style={font=\footnotesize},
+      legend style={font=\footnotesize,draw=none,fill=none,
+        at={(0.5,1.02)},anchor=south,legend columns=3,
+        /tikz/every even column/.append style={column sep=2pt}}]
+      \addplot[only marks,black,mark=*,mark size=2.1pt] coordinates {
+        (1,\FPTwoMaxRelLTwoPlot)
+        (2,\FPTwoMaxNormDriftPlot)
+        (3,\FPFourMaxRelLTwoPlot)
+        (4,\FPFourMaxNormDriftPlot)
+      };
+      \addlegendentry{exact observed}
+      \addplot[only marks,blue!70!black,mark=square*,mark size=2.1pt]
+        coordinates {
+          (5,\FidelityFourNinesInfidelity)
+          (6,\FidelityNinetyNineInfidelity)
+          (7,\FidelityNinetyFiveInfidelity)
+          (8,\FidelityNinetyInfidelity)
+        };
+      \addlegendentry{tier observed}
+      \addplot[only marks,orange!90!black,mark=o,mark size=2.4pt]
+        coordinates {
+          (5,0.0001)
+          (6,0.01)
+          (7,0.05)
+          (8,0.1)
+        };
+      \addlegendentry{tier ceiling}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Jetson correctness evidence.  The first four points are worst
+  exact-mode errors over \CorrectnessCases{} cases; the remaining pairs compare
+  exploratory achieved infidelity \(1-F\) with each registered ceiling.
+  Exact replays have zero structural false zeros; the tier points predate the
+  production trace-v2 reseal.}
+  \label{tab:correctness}
+  \label{tab:accuracy-contracts}
+  \label{tab:fidelity-smoke}
+\end{figure}

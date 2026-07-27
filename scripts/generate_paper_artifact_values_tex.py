@@ -224,11 +224,17 @@ def main() -> int:
     def sci(value: float) -> str:
         mantissa, exponent = f"{value:.2e}".split("e")
         return f"{mantissa}\\times10^{{{int(exponent)}}}"
+    def plot_number(value: float) -> str:
+        return f"{value:.8e}"
     lines.extend([
         f"\\newcommand{{\\FPTwoMaxRelLTwo}}{{{sci(maximum('relative_l2', 'fp32'))}}}",
         f"\\newcommand{{\\FPFourMaxRelLTwo}}{{{sci(maximum('relative_l2', 'fp64'))}}}",
         f"\\newcommand{{\\FPTwoMaxNormDrift}}{{{sci(maximum('norm_drift', 'fp32'))}}}",
         f"\\newcommand{{\\FPFourMaxNormDrift}}{{{sci(maximum('norm_drift', 'fp64'))}}}",
+        f"\\newcommand{{\\FPTwoMaxRelLTwoPlot}}{{{plot_number(maximum('relative_l2', 'fp32'))}}}",
+        f"\\newcommand{{\\FPFourMaxRelLTwoPlot}}{{{plot_number(maximum('relative_l2', 'fp64'))}}}",
+        f"\\newcommand{{\\FPTwoMaxNormDriftPlot}}{{{plot_number(maximum('norm_drift', 'fp32'))}}}",
+        f"\\newcommand{{\\FPFourMaxNormDriftPlot}}{{{plot_number(maximum('norm_drift', 'fp64'))}}}",
     ])
     names = ("One", "Two", "Three", "Four")
     for name, (density, p50, p99, wins) in zip(names, density_values):
