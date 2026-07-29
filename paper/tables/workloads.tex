@@ -1,0 +1,47 @@
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Final-v7 workloads and coverage.}
+  Every row uses \(q=18\), FP32, one Jetson AGX Thor, five held-out circuit
+  instances, and five time-separated batches.  ``Gate mix'' is the mean
+  percentage of gates that rearrange values or change phase.}
+  \label{tab:workloads}
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}
+      >{\raggedright\arraybackslash}p{0.12\textwidth}
+      >{\raggedright\arraybackslash}p{0.12\textwidth}
+      >{\raggedright\arraybackslash}p{0.36\textwidth}
+      >{\raggedleft\arraybackslash}p{0.11\textwidth}
+      >{\raggedright\arraybackslash}p{0.12\textwidth}
+      >{\raggedleft\arraybackslash}p{0.07\textwidth}@{}}
+    \toprule
+    Workload & Gates & Construction & Gate mix & Automatic path & Runs/path \\
+    \midrule
+    Reversible &
+    256 &
+    Reversible permutations and phase changes without mixing gates &
+    \FinalVSevenReversibleGateMixMeanPercent\% &
+    Sparse path &
+    25 \\
+    Mixed &
+    270 &
+    Mostly reversible/phase gates with a controlled set of mixing gates &
+    \FinalVSevenMixedGateMixMeanPercent\% &
+    Sparse path &
+    25 \\
+    QFT &
+    \FinalVSevenQFTGateCountMinimum--\FinalVSevenQFTGateCountMaximum &
+    Quantum Fourier transform structure with many mixing operations &
+    \FinalVSevenQFTGateMixMeanPercent\% &
+    cuStateVec &
+    25 \\
+    Random &
+    \FinalVSevenRandomGateCountMinimum--\FinalVSevenRandomGateCountMaximum &
+    Randomized one- and two-qubit gate stream dominated by mixing &
+    \FinalVSevenRandomGateMixMeanPercent\% &
+    cuStateVec &
+    25 \\
+    \bottomrule
+  \end{tabular*}
+\end{table*}

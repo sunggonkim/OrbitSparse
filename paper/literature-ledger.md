@@ -1,10 +1,12 @@
-# sparseQ bounded novelty-audit ledger
+# OrbitScale bounded novelty-audit ledger
 
 ```yaml
-artifact: sparseq-bounded-novelty-audit
+artifact: orbitscale-bounded-novelty-audit
+historical_artifact_alias: sparseq-bounded-novelty-audit
 schema_version: 1
 audit_cutoff: 2026-07-27
 last_delta_pass: 2026-07-27
+identity_disposition: 2026-07-28
 evidence_policy: primary-source-only
 completeness_claim: bounded
 registry_counts:
@@ -29,6 +31,22 @@ means that a prediction or truncation may change the result.  `cost-only`
 authority may select a schedule, backend, prefetch, or verification order, but
 may not declare an amplitude zero.
 
+## System identity disposition — 2026-07-28
+
+The single manuscript and public research-system name are **OrbitScale**.
+**OrbitSparse** denotes the packed exact local GPU engine within OrbitScale,
+not a second system or paper.  The earlier candidate public name `sparseQ`
+remains an immutable `KILL` because of the SparQ/SparQSim collisions recorded
+below; that rename action is now **closed by selection of OrbitScale**.
+Lower-case `sparseq` may remain in historical repository paths, C++ namespaces,
+and schema identifiers solely for artifact compatibility and does not denote
+the public system.
+
+This entry records the manuscript identity decision without rewriting the
+dated search log or collision evidence.  The bounded literature audit is not
+legal, trademark, package, or domain clearance; such release checks do not
+reopen the resolved paper identity or authorize a novelty claim.
+
 Four denominators are kept disjoint throughout this ledger:
 
 - `state sparsity` is the support of the runtime vector
@@ -38,7 +56,7 @@ Four denominators are kept disjoint throughout this ledger:
 - `source-model pruning quality` compares a pruned neural model with the dense
   model from which it was derived, whereas `execution exactness` asks whether
   hardware computes the represented pruned model correctly; and
-- sparseQ's approximation contract uses squared normalized state fidelity
+- OrbitScale's approximation contract uses squared normalized state fidelity
   \(F=|\langle\hat{\psi}|\hat{\phi}\rangle|^2\).  Retained mass, task accuracy,
   pointwise error, and unsquared overlap must not be relabeled as \(F\).
 
@@ -56,7 +74,7 @@ Four denominators are kept disjoint throughout this ledger:
 | 2026-07-23 ML activation delta | IEEE/ISCA, CVF, ECVA, and arXiv primary pages or author papers | `Cnvlutin`, `SeerNet feature-map sparsity`, `Mixture-of-Rookies zero activation`, `ZAP zero-valued activations` | four canonical ML works added; known-zero execution, proof-bound early termination, and approximate semantic prediction are kept separate |
 | 2026-07-23 simulator delta | arXiv, ACM/IEEE/Nature DOI records, author PDFs, and official repositories | exact titles and aliases for `sparse truncated state vector`, `VQCSim`, `Qrack`, `BQSim`, `BASS`, `GraFeyn`, `phase2`, `quEStab` | eight simulator works added; state vs. operator sparsity and exact vs. approximate modes classified where accessible primary text permits |
 | 2026-07-23 scope/patent delta | institutional/publisher records, ScaleQsim repository, and patent publications | `SnuQS storage`, `ScaleQsim exascale`, `WO2023177846A1`, `US20240320532A1` | two scope baselines and two patent disclosures added; registry now has 28 research works, one vendor baseline, and two separately counted patent disclosures |
-| 2026-07-23 predictor/name-collision delta | arXiv, ACL Anthology, ACS, and official GitHub repositories | `"PowerInfer" activation predictor`, `"ProSparse" activation predictor`, `"Activation Sparsity Opportunities" prediction prefetch`, `"SparQ" sparse quantum simulator code`, `"SparQ" sparse quantum state analysis` | three ML policy works, SparQSim, and the earlier SparQ chemistry-analysis tool added; registry now has 33 research works. `sparseQ` is recorded as a provisional internal name because both names predate this project |
+| 2026-07-23 predictor/name-collision delta | arXiv, ACL Anthology, ACS, and official GitHub repositories | `"PowerInfer" activation predictor`, `"ProSparse" activation predictor`, `"Activation Sparsity Opportunities" prediction prefetch`, `"SparQ" sparse quantum simulator code`, `"SparQ" sparse quantum state analysis` | three ML policy works, SparQSim, and the earlier SparQ chemistry-analysis tool added; registry now has 33 research works. At that date, `sparseQ` was recorded as a provisional internal name because both names predate this project; the candidate was later killed and closed by the OrbitScale selection recorded above |
 | 2026-07-23 closest-work one-step snowball | qblaze/Q-GPU/SparQSim full texts and backward references; exact-title/DOI/arXiv citing queries; author/project artifacts | `"qblaze: An Efficient and Scalable Sparse Quantum Simulator"`, `"Q-GPU: A Recipe of Optimizations" sparse`, `"Full State Quantum Circuit Simulation Beyond Memory Limit"`, `"SparQSim"`, `"quantum" GPU "block-sparse" state vector compaction`, `"quantum circuit simulator" GPU compact nonzero amplitudes exact`, `"nonzero witness" quantum state vector`, `"phase frame" sparse quantum simulator`, `"affine phase" sparse quantum simulator GPU` | Added Sparse Simulation of VQE Circuits, SWCS, Atlas, and Q-GPU's direct storage-oriented successor QDAO. qblaze's checked backward references led to already-registered Jaques--Häner/GraFeyn; the checked exact-title citing queries exposed no additional primary work with the two `OPEN` mechanisms. This is one bounded step, not a complete citation-index census. |
 | 2026-07-23 backend/ML metric delta | arXiv abstract/version pages and full PDFs; exact-title/author artifact queries | `"GPU-Accelerated Quantum Simulation: Empirical Backend Selection" source code`, `"ReLU^2 Wins" GitHub code` | Added one unreviewed runtime-backend-selection preprint and ReLU\(^{2}\)'s sparsity/performance--predictivity--hardware-affinity framework. Neither checked primary page links public code; the former says code/data are available upon reasonable request and therefore is not yet a reproducible performance denominator. |
 | 2026-07-23 patent family/CPC step | publication families, claims, CPC fields, backward citations, and cited-by links around WO2023177846A1 and US20240320532A1 | `site:patents.google.com/patent G06N10/80 quantum simulator sparse state vector GPU`, `G06N10/80 "zero" "state vector" quantum simulation`, `G06N10/20 sparsity quantum circuit simulator`, `"non-zero amplitudes" quantum circuit simulation GPU` | Corrected Q-GPU to include pending U.S. national publication US20250200419A1 and added its examiner-citing CN119005352A/B multi-GPU family. US20240320532A1 had examiner non-patent references but no displayed patent-citation/cited-by family; US20240160979A1 was screened as resource-predicted circuit cutting, not state sparsity. No checked claim disclosed the two `OPEN` GPU publication/frame mechanisms. |
@@ -84,7 +102,7 @@ novelty claim is frozen.
 
 ## Canonical work/version registry
 
-The `work_id` is stable within sparseQ.  A journal/conference version and its
+The `work_id` is stable within this OrbitScale ledger.  A journal/conference version and its
 preprint are one work, not two pieces of novelty evidence.
 
 | work_id | Canonical work and audited version | Deduplication / primary sources |
@@ -208,7 +226,7 @@ preprint are one work, not two pieces of novelty evidence.
 | `ml-teal-2025` | approximate magnitude truncation under model-quality evaluation | GPU LLM inference | training-free hidden-state magnitude threshold plus sparse kernels | Supplies a fixed-threshold/magnitude baseline and demonstrates that realized sparsity must be paired with kernel wall time; **no exact semantic authority** | Public arXiv full text/source | `primary-fulltext+arxiv-live` |
 | `ml-wina-2025` | approximate activation selection under empirical task quality | GPU LLM inference | activation magnitude multiplied by the next weight matrix's column norm | Supplies weight-aware saliency. For a unitary gate every column norm is one, so the direct quantum transfer collapses to amplitude magnitude and must be killed if it differs only cosmetically | Public arXiv full text and official repository | `primary-fulltext+arxiv+official-code-live-unpinned` |
 | `ml-larosa-2026` | approximate rotation plus top-\(k\) activation selection | LLM inference evaluation | layerwise orthogonal activation rotation followed by top-\(k\) | Direct AI analogue for rotation-before-truncation; the quantum path must charge basis/gate conjugation and retain a fidelity ledger | PMLR paper and arXiv full text/source are public; no immutable artifact frozen in this pass | `primary-published-fulltext+pmlr+arxiv-live` |
-| `ml-prosparse-2025` | model sparsification and predictor-based acceleration are approximate with respect to the original dense model; accuracy/recall are empirical | GPU/CPU LLM inference evaluation | ReLU substitution, progressive sparsity regularization, and shifted activation thresholds create predictable activation sparsity | Separates accurate sparse kernels from approximate predictor-based execution and reports activation recall/predicted sparsity. This reinforces that learned prediction may tune **cost policy only** in sparseQ | Public model/predictor artifacts are linked from the paper ecosystem, but no immutable paper artifact was frozen in this pass | `primary-fulltext+acl+arxiv-live` |
+| `ml-prosparse-2025` | model sparsification and predictor-based acceleration are approximate with respect to the original dense model; accuracy/recall are empirical | GPU/CPU LLM inference evaluation | ReLU substitution, progressive sparsity regularization, and shifted activation thresholds create predictable activation sparsity | Separates accurate sparse kernels from approximate predictor-based execution and reports activation recall/predicted sparsity. This reinforces that learned prediction may tune **cost policy only** in OrbitScale | Public model/predictor artifacts are linked from the paper ecosystem, but no immutable paper artifact was frozen in this pass | `primary-fulltext+acl+arxiv-live` |
 | `ml-sparseinfer-2025` | approximate semantic skip; sign prediction can misclassify a nonzero ReLU output and the conservativeness parameter trades skipping for task accuracy | Jetson AGX Orin GPU | packed input/weight sign bits plus predicted/observed activation masks | XOR/popcount sign prediction can return an entire output row before weight loads/MACs. The reusable lesson is cheap shadow metadata and explicit predictor overhead; **prediction alone has no exact quantum deletion authority** | Public preprint; no paper-matched code ref frozen in this pass | `primary-fulltext+doi+arxiv-live` |
 | `ml-grasp-2025` | approximate semantic prediction under empirical model-quality evaluation | GPU LLM inference | training-free magnitude groups and outlier-aware activation prediction | Groups vector values by distribution and accounts for statistical outliers to increase useful skipping. Transfers as a grouped cost/layout proposal, not a complex-unitary zero proof | Official DAC program and DOI are live; full paper/artifact was not frozen in this pass | `primary-official-program+publisher-metadata-live` |
 | `ml-offn-2026` | official summaries report empirical model quality; a formal exact-zero or error-floor proof was not verified | GPU LLM inference | static FFN weight reordering based on output-neuron activation frequency and outlier occurrence, with similar-sparsity/outlier grouping | Establishes offline layout regularization. The accessible primary sources do **not** establish a dynamic density switch or hot/cold execution policy, so neither is attributed to oFFN | ACM DOI/program and official institutional/author pages are live; full text and public artifact were not located, so kernel-level details and conversion costs remain unverified | `publisher-metadata+official-program+institutional-summary`; no full-text mechanism upgrade |
@@ -242,7 +260,7 @@ preprint are one work, not two pieces of novelty evidence.
 | `q-ferreira-sparse-2026` | sparse storage can retain represented terms, but the paper's top-\(k\)/probability-mass truncation deliberately makes the evaluated peaked-circuit mode approximate | vectorized implementation with hardware acceleration discussed; exact execution substrate not frozen in this pass | sparse index--complex-amplitude state vector | Drops low-weight amplitudes under an explicit truncation policy; this is state sparsity, but it is **not an exact-zero certificate or learned semantic zero predictor** | The preprint states that an open-source implementation exists, but a paper-matched repository/ref was not pinned in this pass | `primary-abstract+preprint-live`; do not merge truncated results with exact baselines |
 | `q-vqcsim-2026` | intended numerical state-vector semantics for supported compiled circuits; reported semantic-validation coverage is not a proof of universal support | PyTorch-native GPU execution | dense state vector compiled once into vectorized kernels with native autograd | Compilation, batching, and an oracle choose an execution backend to reduce dispatch/traversal overhead; the selector has **cost/backend-only authority** and cannot declare an amplitude zero | The paper names an open-source `vqcsim-oracle`; a paper-matched ref was not pinned in this pass | `primary-fulltext+preprint-live` |
 | `q-empirical-backend-2026` | dense numerical simulation; backend choice preserves the selected precision, while adaptive complex64/complex128 selection deliberately changes numerical error bounds | NumPy CPU, CuPy GPU, and PyTorch-CUDA on one A100 in the checked evaluation | dense state vector plus a runtime microbenchmark cache, DAG-fused gates, and GPU-memory monitor | Empirically profiles available backends, projects circuit time, chooses a backend, and falls back to CPU under memory pressure; the controller has **cost/precision-only authority**, not state-zero authority | Unreviewed arXiv v1; code, configurations, and raw timing data are available only upon reasonable request. No public artifact or cuQuantum baseline is provided, so reported speedups are not a reproducible denominator | `primary-fulltext+preprint-live-low-assurance` |
-| `q-qrack-2023` | exact and explicitly approximate modes are separate | CPU and GPU/OpenCL-capable framework | Schrödinger state vector combined with factorization, Schmidt decomposition, and stabilizer-related representations | Dynamically changes representation and may approximate only when the approximate mode is enabled; **no exact-zero block predictor matching sparseQ was identified** | [Official Qrack repository](https://github.com/unitaryfund/qrack) is live but no paper-matched ref was frozen in this pass | `primary-fulltext+official-code-live-unpinned`; exact and approximate results must remain separate |
+| `q-qrack-2023` | exact and explicitly approximate modes are separate | CPU and GPU/OpenCL-capable framework | Schrödinger state vector combined with factorization, Schmidt decomposition, and stabilizer-related representations | Dynamically changes representation and may approximate only when the approximate mode is enabled; **no exact-zero block predictor matching OrbitScale was identified** | [Official Qrack repository](https://github.com/unitaryfund/qrack) is live but no paper-matched ref was frozen in this pass | `primary-fulltext+official-code-live-unpinned`; exact and approximate results must remain separate |
 | `q-bqsim-2025` | exact-semantics numerical simulation in the checked paper; no deliberate state truncation identified | GPU, batch simulation | decision diagrams compress circuit/gate matrices and are converted to a GPU-efficient structure; state support is not the sparse object claimed | Task-graph scheduling overlaps kernels and data movement across batched inputs; **operator/circuit structure, not runtime exact-zero state prediction** | [Official artifact](https://github.com/IDEA-CUHK/BQSim), tag `1.0` at `a5cca9a7f9f651a8e85f6699d27bcb0699dee90e`, includes source, circuits, and comparison scripts | `primary-fulltext+doi+official-artifact-live`; adjacent data-structure/scheduling baseline |
 | `q-bass-2026` | approximate | implementation substrate not frozen in this pass | state vector in a per-qubit adaptive basis, followed by top-\(k\) truncation | Rotates each qubit toward an eigenbasis of its one-qubit reduced density matrix to make coefficients more compressible, then deliberately truncates; **no exact-zero authority** | No paper-matched public implementation located | `primary-fulltext+preprint-live`; fidelity/retained-mass controls are mandatory in any comparison |
 | `q-randomized-truncation-2025` | approximate; deterministic sparse pure state and randomized mixed-state ensemble are distinct contracts | theory/algorithm work with an MPS truncation demonstration, not a simulator backend benchmark | largest-entry sparse pure states, random mixtures of sparse states, and bounded-Schmidt-rank analogues | Keeping the largest amplitudes is optimal for deterministic pure-state fidelity. Random mixtures can improve trace distance quadratically and can be optimized for trace distance or robustness, but the result is a mixed ensemble, not a single truncated state vector; it therefore cannot be relabeled as a deterministic squared-fidelity guarantee or drop-in unitary evolution | Official arXiv v2 provides PDF and source; no paper-linked implementation is listed on the checked record | `primary-abstract+arxiv-v2-live`; metric and state-semantics normalization required |
@@ -271,7 +289,7 @@ grammar of the local ScaleQsim and AURORA papers: one row per mechanism family,
 then a distinction paragraph that names the systems boundary.  The following
 map is the auditable source for that compression.
 
-| Paper mechanism family | Representative audited works | What transfers to sparseQ | Quantum-specific non-transferability | Required paper evidence |
+| Paper mechanism family | Representative audited works | What transfers to OrbitScale | Quantum-specific non-transferability | Required paper evidence |
 |---|---|---|---|---|
 | Known-zero sparse execution | Cnvlutin, EIE, SCNN, NullHop, SparTen | bitmap/packed-payload separation; omit allocation, transfer, and arithmetic for values already certified zero | a gate output is not an annihilating multiply; an empty amplitude can receive mass from its orbit partner | false-zero count, active payload bytes, orbit density, allocation and compaction time |
 | Proof-bound and predicted zero | SnaPEA, SparseNN, ZAP, SparseInfer, Grasp, PowerInfer, ProSparse, ReLU\(^{2}\) Wins | cheap shadow metadata, predictor-overhead accounting, confidence/coverage, hot/cold placement, and hardware-affinity analysis | model-quality tolerance cannot authorize exact amplitude deletion; only a complete-orbit proof or an explicit fidelity debit may change state support | exact-certificate coverage separate from predictor regret; achieved fidelity separate from requested fidelity |
@@ -300,7 +318,7 @@ speed--memory--accuracy frontier.
   architectural analogue, not a runnable quantum baseline.
 - The HPEC work establishes joint hypergraph reordering into
   singly-bordered block-diagonal sublayers from the IEEE publisher record.
-  Any sparseQ wire/block analogue must charge planning and inverse mapping and
+  Any OrbitScale wire/block analogue must charge planning and inverse mapping and
   prove that controls, samples, and exported state retain their meaning.
 - Mera is an operator-sparsity baseline, not a state-sparsity baseline.
   BlkQSim/HyQSim is a compressed-state-block scheduling baseline; its 2026
@@ -322,21 +340,21 @@ speed--memory--accuracy frontier.
 
 ## Claim-collision and required-action matrix
 
-`KILL` means sparseQ must not make the broad claim.  `ADJACENT` means the prior
+`KILL` means OrbitScale must not make the broad claim.  `ADJACENT` means the prior
 mechanism is close enough to require a scoped statement and, where feasible, a
 baseline.  `OPEN` is only a candidate differentiation; it is not a novelty
 finding.
 
-| Candidate sparseQ claim | Collision | Status | Permissible scoped position / required evidence |
+| Candidate OrbitScale claim | Collision | Status | Permissible scoped position / required evidence |
 |---|---|---|---|
 | First exact sparse state-vector simulator | Jaques--Häner, QPlayer, qblaze, GraFeyn, SparQSim, and the no-cutoff regimes of Sparse VQE/SWCS; Qrack is an adjacent exact/approximate representation-switching system | `KILL` | Claim neither sparse-state representation nor exact zero omission as new. Compare representation bytes, synchronization/materialization cost, and end-to-end crossover. |
 | First GPU zero-amplitude pruning or pruning-aware reordering | Q-GPU and WO2023177846A1 | `KILL` | Reproduce Q-GPU-style qubit-involvement/chunk pruning and ordering on the same GPU substrate. Distinguish runtime exact block support from uninvolved-qubit structure and cite the patent disclosure separately from the peer-reviewed work. |
 | First GPU exact sparse quantum simulator | Q-GPU and Hyperion already occupy broad GPU sparse scopes | `KILL` | Restrict any statement to a precisely tested gate/state/workload boundary; Hyperion is directly comparable only on a serializable common chemistry workload. |
 | First sparse VQE/chemistry wave-function circuit solver | Sparse VQE, SWCS, Hyperion, and SparQ chemistry analysis occupy exact, approximate, simulator, and analysis portions of this scope | `KILL` | State the exact gate/workload/representation boundary. Keep cutoff/top-\(k\) chemistry results separate from exact-zero execution and compare only through a common serialized circuit or state contract. |
-| First sparse/diagonal gate-matrix representation | DiaQ and Mera | `KILL` | Treat their compressed operator execution as an operator-sparsity baseline. sparseQ's runtime state-support claims are a different axis. |
+| First sparse/diagonal gate-matrix representation | DiaQ and Mera | `KILL` | Treat their compressed operator execution as an operator-sparsity baseline. OrbitScale's runtime state-support claims are a different axis. |
 | First queued phase/permutation execution | Jaques--Häner and qblaze | `KILL` | Same-GPU qblaze-style ordered queue, including flush/sort/index-repair cost, is required. |
 | First affine map, shift, or phase-polynomial simulator | PhasePoly.jl and established algebra used by its paper | `KILL` | Describe the affine--phase normal form as prior algebra. Measure only the systems consequence of keeping an arbitrary imported block-sparse GPU payload stationary across eligible epochs. |
-| First frame-factored or dynamic-active exact simulator | Clifft and PFSR | `KILL` | Scope sparseQ to block-sparse arbitrary amplitudes and its GPU/storage/distributed boundary. Use Clifft/PFSR only on their intended near-Clifford/QEC workloads. |
+| First frame-factored or dynamic-active exact simulator | Clifft and PFSR | `KILL` | Scope OrbitScale to block-sparse arbitrary amplitudes and its GPU/storage/distributed boundary. Use Clifft/PFSR only on their intended near-Clifford/QEC workloads. |
 | First activation/output-zero predictor | SeerNet, ZAP, Mixture-of-Rookies, SparseNN, DejaVu, ShadowLLM, PowerInfer, ProSparse, SparseInfer, Grasp, ReLU\(^{2}\) Wins, Activation Sparsity Opportunities, and PredLM; SnaPEA also has a predictive mode | `KILL` | Do not present a learned or training-free predictor as new. These ML precedents do not supply exact unitary skip authority; report any transferred model as a cost-only policy or an explicitly approximate contract. |
 | First threshold/saliency/rotation sparse activation | CATS, TEAL, WINA, LaRoSA, and multiple earlier pruning systems | `KILL` | Attribute thresholding, weight-aware scoring, and rotation-before-top-\(k\). In quantum evaluation, prove the unitary column-norm degeneracy, charge basis conjugation/restoration, and compare only at achieved fidelity. |
 | First sparsity-aware weight-axis reordering or hot/cold execution | oFFN and multi-layer HPEC reordering cover static layout; PowerInfer covers heterogeneous hot/cold placement | `KILL` | Attribute the mechanisms separately. The accessible oFFN sources do not establish dynamic switching. The quantum question is a measured mapping from gate semantics to wire/index/block layout with transformation and restoration cost. |
@@ -344,16 +362,17 @@ finding.
 | First GF(2)/rank analysis of computational-basis support | Sparse VQE bounds nonzero amplitudes using the rank of Pauli \(X/Y\)-flip masks; the affine tracker uses GF(2) constraints for backend selection | `KILL` | Treat support algebra as prior. The candidate contribution must be a measured GPU certificate/publication protocol, including invalidation and materialization cost, rather than the rank bound itself. |
 | First use of sampled nonzero amplitudes to estimate post-gate quantum sparsity | qblaze Section 5.2 | `KILL` | Do not describe a sampled amplitude pair, output-nonzero estimate, or eager-flush choice as new. qblaze is the direct policy baseline. |
 | First GPU generalized-permutation gate path | cuStateVec | `KILL` | cuStateVec generalized permutation is a required dense GPU baseline after installation and differential validation. |
-| First adaptive-basis sparse-state simulator | BASS | `KILL` | Treat basis adaptation plus top-\(k\) truncation as an approximate comparison only; never mix its fidelity/runtime point with exact sparseQ results. |
+| First adaptive-basis sparse-state simulator | BASS | `KILL` | Treat basis adaptation plus top-\(k\) truncation as an approximate comparison only; never mix its fidelity/runtime point with exact OrbitScale results. |
 | First sparse hybrid Schrödinger--Feynman schedule using branching structure | GraFeyn | `KILL` | Compare only on a common circuit/state-vector contract, and attribute differences to GPU block payload, synchronization frequency, and representation rather than sparse execution in general. |
-| First compile-once, batched, adaptive, or empirical backend-selection simulator | VQCSim and the 2026 empirical backend-selection/adaptive-precision preprint | `KILL` | Compilation, batching, autograd, runtime profiling, precision selection, memory fallback, and backend selection are adjacent prior systems. sparseQ must isolate certificate-driven byte avoidance from ordinary dispatch/fusion savings and compare against the empirical selector only after code/data become reproducible. |
+| First compile-once, batched, adaptive, or empirical backend-selection simulator | VQCSim and the 2026 empirical backend-selection/adaptive-precision preprint | `KILL` | Compilation, batching, autograd, runtime profiling, precision selection, memory fallback, and backend selection are adjacent prior systems. OrbitScale must isolate certificate-driven byte avoidance from ordinary dispatch/fusion savings and compare against the empirical selector only after code/data become reproducible. |
 | First GPU decision-diagram batch simulator | BQSim | `KILL` | BQSim is an operator/circuit-DD and task-scheduling precedent. Any comparison must keep operator sparsity distinct from runtime state support. |
 | First storage-backed or block-oriented compressed full-state simulator | SnuQS and BlkQSim/HyQSim | `KILL` | Position zero-block omission as a storage-format and traffic difference, not storage tiering or block scheduling itself; compare logical bytes, physical bytes, codec time, I/O amplification, and recovery semantics. |
 | First scalable dense distributed GPU state-vector simulator | ScaleQsim, phase2, and Atlas; quEStab establishes an adjacent multi-GPU extended-stabilizer scope from metadata, and CN119005352A/B discloses dynamic split-qubit multi-GPU planning | `KILL` | Use ScaleQsim/phase2/Atlas as scope baselines where runnable and treat the patent separately. Do not infer quEStab's accuracy mechanism until its full primary text is available. |
 | Exact block-sparse GPU payload plus a signed-unit phase frame that survives arbitrary block-local gates and is reconciled at support-changing orbit boundaries | No identical mechanism was established in this bounded closest-work/CPC pass | `OPEN` | Candidate differentiation only. It requires direct comparison to qblaze-style queue, PhasePoly.jl, cuStateVec generalized permutation, forced eager materialization, and measured payload/metadata bytes. A later search may still kill it. |
 | Generation-bound per-block nonzero offset probes the actual stored GPU gate output and authorizes direct publication only when every candidate is witnessed active | qblaze samples predicted gate outputs for a cost decision, while Q-GPU/GraFeyn already cover broad zero pruning | `OPEN` | This is an exact publication protocol candidate, not zero prediction. It must beat a gate-kernel-fused exact any-nonzero/min-offset denominator, prove stale-generation safety, and be deleted if its gain exists only in synthetic one-sided cases. A later search may still kill it. |
 | Proof-carrying speculation where prediction proposes only cost actions and an exact gate-orbit certificate controls publication | qblaze already has exact-semantics cost prediction; ML has proposal/skip predictors | `ADJACENT` | Novelty cannot be “prediction.” Evaluate whether the verifier/allocator/orbit co-design yields a new measured systems result, with adversarial predictor outputs proving state invariance. |
-| Public system name `sparseQ` | SparQ already names a sparse-wave-function chemistry analysis tool; SparQSim/PySparQ name a sparse quantum simulator and binding. SparQSim's own v2 notes that it abandoned `SparQ` because of the first collision | `KILL` | Treat `sparseQ` as an internal repository codename only. Before public artifact or paper freeze, choose and search a distinct system name across papers, repositories, packages, domains, and patent titles; record the decision in the claim manifest. |
+| Historical candidate public system name `sparseQ` | SparQ already names a sparse-wave-function chemistry analysis tool; SparQSim/PySparQ name a sparse quantum simulator and binding. SparQSim's own v2 notes that it abandoned `SparQ` because of the first collision | `KILL (CLOSED BY RENAME)` | The collision finding remains immutable. `sparseQ` is not the public paper/system name; OrbitScale was selected on 2026-07-28, while lower-case compatibility identifiers remain historical implementation detail. |
+| Selected public system name `OrbitScale` | No mechanism-novelty inference follows from a name choice; this bounded ledger is not legal, trademark, package, or domain clearance | `SELECTED` | Use OrbitScale consistently for the single system and OrbitSparse only for its packed exact local GPU engine. Preserve the separate pre-release clearance obligation without reopening the resolved manuscript identity. |
 
 ## Dated delta outcome — 2026-07-26
 
@@ -406,7 +425,7 @@ The ML mechanisms do not justify a semantic quantum zero predictor:
   only two or four complex inputs per output.
 - Cnvlutin and SCNN supply the safe, lossless systems lesson: encode values
   already known to be zero, compact the payload, and avoid their data movement
-  and arithmetic.  This maps to sparseQ's exact support bitmap; it is not
+  and arithmetic.  This maps to OrbitScale's exact support bitmap; it is not
   future-zero prediction.
 - EIE, NullHop, and SparTen reinforce the known-zero execution boundary:
   compressed sparse streams can suppress storage, transfer, and annihilating
@@ -418,13 +437,13 @@ The ML mechanisms do not justify a semantic quantum zero predictor:
   for online sparsity monitoring, dense-to-sparse conversion, tile dispatch,
   and compaction overhead.
 - SnaPEA's sign-bound mode is a proof-carrying early-termination precedent.
-  Its lesson transfers only if sparseQ derives a sound certificate over the
+  Its lesson transfers only if OrbitScale derives a sound certificate over the
   complete complex gate orbit.  A ReLU partial-sum sign bound cannot simply be
   reused for a reversible complex-valued unitary.
 - SeerNet's low-bit shadow mask, Mixture-of-Rookies' correlation predictor,
   ZAP's spatial predictor, and SparseNN/PredLM-style predictors deliberately
   let an estimate suppress DNN work.  Their reported classification tolerance
-  does not provide exact quantum semantics.  In sparseQ, analogous history,
+  does not provide exact quantum semantics.  In OrbitScale, analogous history,
   low-precision, or neighboring-block features may rank backends, prefetches,
   compaction, or verification order, but may not publish a zero.
 - PowerInfer contributes hot/cold placement, asynchronous predictor execution,
@@ -438,7 +457,7 @@ The ML mechanisms do not justify a semantic quantum zero predictor:
   outlier/activity grouping, but not dynamic switching or hot/cold paths;
   PowerInfer is the heterogeneous hot/cold-placement precedent.  The HPEC
   work adds joint multi-layer hypergraph reordering that avoids activation
-  reshuffling.  sparseQ may transfer grouping and layout regularization, but
+  reshuffling.  OrbitScale may transfer grouping and layout regularization, but
   the literal transform must preserve qubit/index semantics and charge both
   planning and restoration; any predicted state deletion must debit the
   approximate contract.
@@ -448,27 +467,27 @@ The ML mechanisms do not justify a semantic quantum zero predictor:
   magnitude by a downstream weight-column norm; LaRoSA rotates activations
   before top-\(k\).  These become cost/budget baselines only.  For unitary
   \(U\), every \(\lVert U_{:,i}\rVert_2=1\), so WINA's score collapses to
-  amplitude magnitude, and later unitaries preserve \(L_2\) error.  sparseQ
+  amplitude magnitude, and later unitaries preserve \(L_2\) error.  OrbitScale
   must therefore debit actual removed mass and use a predictor only for the
   future avoided-orbit/byte benefit; a gate-column score with no measurable
   difference from mass-only is removed.
 - ReLU\(^{2}\) Wins supplies a useful evaluation discipline--jointly report
   sparsity/performance, predictor recall plus predicted sparsity, and hardware
-  affinity--rather than a transferable zero proof.  sparseQ maps those axes to
+  affinity--rather than a transferable zero proof.  OrbitScale maps those axes to
   end-to-end speedup/accuracy contract, selection regret/coverage, and measured
   device data motion; its magnitude threshold is confined to an explicitly
   approximate follow-on mode.
 - Realizable N:M adds a stricter deployment lesson: a nominally sparse
   representation wins only when its structure is mapped into micro-dense,
   Tensor-Core-aligned work and the layer-wise sparsity allocation is searched
-  under an end-to-end latency budget.  sparseQ may transfer the
+  under an end-to-end latency budget.  OrbitScale may transfer the
   search--kernel co-design and density-dependent crossover methodology, but
   N:M pruning remains approximate relative to the dense transformer and gives
   no authority to delete a complex quantum gate orbit.
 - The 2:4 activation and flexible N:M studies sharpen that boundary.  Values
   already zero may be packed into a structured exact execution path; selecting
   top-2 or otherwise deleting nonzeros to satisfy 2:4--16:32 is an
-  approximation.  sparseQ therefore records natural-exact coverage, removed
+  approximation.  OrbitScale therefore records natural-exact coverage, removed
   mass, residual work, metadata, and net time separately for every N:M
   candidate instead of reporting nominal structured density alone.
 - A whole quantum gate orbit is safely skipped when all of its input blocks
@@ -488,7 +507,7 @@ The ML mechanisms do not justify a semantic quantum zero predictor:
 - ExTensor, SIGMA, SpArch, and GAMMA establish coordinate intersection,
   irregular reduction, merge locality, prefetch, and dynamic scheduling as
   sparse-algebra prior art.  Sparse Tensor Core additionally co-designs a
-  deliberately pruned structure with execution hardware.  sparseQ may borrow
+  deliberately pruned structure with execution hardware.  OrbitScale may borrow
   these cost mechanisms, but neither \(0\times x=0\) nor pruning supplies the
   complete-orbit proof required by a reversible unitary.
 
@@ -499,7 +518,7 @@ mode.  `floating-point bitwise reproducibility` is stricter still: an exact
 semantic schedule may change low bits when reduction order changes.  All
 evaluation and manifests must report these axes separately.
 
-Therefore sparseQ must maintain two disjoint authorities:
+Therefore OrbitScale must maintain two disjoint authorities:
 
 1. `SupportCertificate`: exact transition/skip/allocation authority, with zero
    false negatives and widening to the generic path on uncertainty.

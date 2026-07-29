@@ -35,6 +35,23 @@ INPUT_SCHEMA_VERSION = 1
 CALIBRATION_SCHEMA_VERSION = 3
 CALIBRATION_RECORD_TYPES = frozenset({"measurement", "cuda_gate_raw"})
 SKIPPED_CALIBRATION_RECORD_TYPES = frozenset({"cuda_gate_finalize"})
+BOUNDARY_MEASUREMENT = "apply_gate_then_finalize_v1"
+BOUNDARY_TIMING_SCOPE = (
+    "host_wall_Backend::ApplyGate_plus_Backend::Finalize"
+)
+PRODUCTION_WARMUP_ITERATIONS = 10
+PRODUCTION_MEASURED_ITERATIONS = 100
+BOUNDARY_PROOF_FIELDS = frozenset({
+    "measurement_boundary",
+    "apply_gate_elapsed_ns",
+    "boundary_finalize_elapsed_ns",
+    "boundary_finalize_invoked",
+    "boundary_finalization_actions",
+    "boundary_finalization_metadata_bytes_read",
+    "boundary_finalization_metadata_bytes_written",
+    "boundary_backend_finalization_elapsed_ns",
+    "post_boundary_metadata_program_actions_pending",
+})
 REQUIRED_CONTEXT_FIELDS = (
     "benchmark",
     "precision",
@@ -72,8 +89,11 @@ OPTIONAL_CONTEXT_FIELDS = (
     "block_phase_frame",
     "active_id_orbit_planner",
     "sorted_inverse_publication_fast_path",
+    "gate_scratch_reuse",
     "zero_estimator_shadow",
     "max_deferred_monomial_actions",
+    "backend_order_protocol",
+    "density_order_protocol",
 )
 PROVENANCE_FIELDS = (
     "device",
@@ -113,7 +133,13 @@ DOMAIN_FIELDS = (
 # These fields must match between sparse and dense rows in one density cell,
 # but may legitimately differ across density points.  In particular, a
 # block-density sweep constructs a different fixed input state at every ratio.
-PAIRING_ONLY_FIELDS = ("case_id", "seed", "pre_state_digest")
+PAIRING_ONLY_FIELDS = (
+    "case_id",
+    "seed",
+    "pre_state_digest",
+    "backend_pair_order",
+    "density_order_position",
+)
 FILTERABLE_FIELDS = frozenset(
     {
         *DOMAIN_FIELDS,
@@ -154,6 +180,185 @@ def _require_nonempty_string(
     if not isinstance(value, str) or not value:
         raise ValueError(f"{location}: {field} must be a non-empty string")
     return value
+
+
+def _validate_boundary_measurement(
+    record: Mapping[str, Any],
+    location: str,
+    backend: str,
+    pending_actions: int,
+) -> None:
+    """Validate one fresh-prestate ApplyGate-to-Finalize timing boundary."""
+
+    if record.get("measurement_boundary") != BOUNDARY_MEASUREMENT:
+        raise ValueError(
+            f"{location}: boundary-inclusive cuda_gate_raw requires "
+            f"measurement_boundary={BOUNDARY_MEASUREMENT}"
+        )
+    if record.get("timing_scope") != BOUNDARY_TIMING_SCOPE:
+        raise ValueError(
+            f"{location}: boundary-inclusive cuda_gate_raw requires "
+            f"timing_scope={BOUNDARY_TIMING_SCOPE}"
+        )
+    if record.get("boundary_finalize_invoked") is not True:
+        raise ValueError(
+            f"{location}: boundary-inclusive cuda_gate_raw must prove "
+            "boundary_finalize_invoked=true"
+        )
+    if record.get("pre_state_policy") not in {
+        "fresh_backend_import_per_iteration",
+        "fresh_backend_import_then_clear_finiteness_certificate",
+    }:
+        raise ValueError(
+            f"{location}: boundary-inclusive cuda_gate_raw requires a "
+            "fresh-backend pre_state_policy"
+        )
+    data_motion = _require_nonempty_string(
+        record, "data_motion", location
+    )
+    deferred_motion = data_motion in {
+        "metadata_program_append",
+        "metadata_affine_compose",
+    }
+    flushed_actions = record.get("metadata_program_actions_flushed")
+    metadata_epoch_depth = record.get("metadata_epoch_depth")
+    if type(flushed_actions) is not int or flushed_actions < 0:
+        raise ValueError(
+            f"{location}: metadata_program_actions_flushed must be a "
+            "non-negative integer"
+        )
+    if type(metadata_epoch_depth) is not int or metadata_epoch_depth < 0:
+        raise ValueError(
+            f"{location}: metadata_epoch_depth must be a non-negative "
+            "integer"
+        )
+    if backend != "block_sparse_cuda" and (
+        pending_actions != 0 or deferred_motion
+    ):
+        raise ValueError(
+            f"{location}: a non-sparse backend fabricated deferred "
+            "metadata work"
+        )
+    if pending_actions > 0:
+        if (
+            backend != "block_sparse_cuda"
+            or not deferred_motion
+            or record.get("metadata_program_flushed") is not False
+            or flushed_actions != 0
+            or metadata_epoch_depth != pending_actions
+        ):
+            raise ValueError(
+                f"{location}: pending metadata work is inconsistent with "
+                "the fresh single-gate trace"
+            )
+    elif deferred_motion and (
+        record.get("metadata_program_flushed") is not True
+        or flushed_actions == 0
+    ):
+        raise ValueError(
+            f"{location}: a deferred data-motion label without pending "
+            "work requires an in-gate flush"
+        )
+
+    elapsed = _finite_float(record.get("elapsed_ns"))
+    apply_elapsed = _finite_float(record.get("apply_gate_elapsed_ns"))
+    finalize_elapsed = _finite_float(
+        record.get("boundary_finalize_elapsed_ns")
+    )
+    for field, value in (
+        ("elapsed_ns", elapsed),
+        ("apply_gate_elapsed_ns", apply_elapsed),
+        ("boundary_finalize_elapsed_ns", finalize_elapsed),
+    ):
+        if value is None or value < 0.0:
+            raise ValueError(
+                f"{location}: {field} must be finite and non-negative"
+            )
+    assert elapsed is not None
+    assert apply_elapsed is not None
+    assert finalize_elapsed is not None
+    if not math.isclose(
+        elapsed,
+        apply_elapsed + finalize_elapsed,
+        rel_tol=1.0e-12,
+        abs_tol=1.0e-6,
+    ):
+        raise ValueError(
+            f"{location}: boundary-inclusive elapsed_ns must equal "
+            "apply_gate_elapsed_ns plus boundary_finalize_elapsed_ns"
+        )
+
+    finalization_actions = record.get("boundary_finalization_actions")
+    post_boundary_pending = record.get(
+        "post_boundary_metadata_program_actions_pending"
+    )
+    metadata_read = record.get(
+        "boundary_finalization_metadata_bytes_read"
+    )
+    metadata_written = record.get(
+        "boundary_finalization_metadata_bytes_written"
+    )
+    backend_finalize_elapsed = _finite_float(
+        record.get("boundary_backend_finalization_elapsed_ns")
+    )
+    for field, value in (
+        ("boundary_finalization_actions", finalization_actions),
+        (
+            "post_boundary_metadata_program_actions_pending",
+            post_boundary_pending,
+        ),
+        ("boundary_finalization_metadata_bytes_read", metadata_read),
+        ("boundary_finalization_metadata_bytes_written", metadata_written),
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError(
+                f"{location}: {field} must be a non-negative integer"
+            )
+    if (
+        backend_finalize_elapsed is None
+        or backend_finalize_elapsed < 0.0
+    ):
+        raise ValueError(
+            f"{location}: boundary_backend_finalization_elapsed_ns must "
+            "be finite and non-negative"
+        )
+    if finalization_actions != pending_actions:
+        raise ValueError(
+            f"{location}: boundary_finalization_actions must exactly flush "
+            "the immediate metadata_program_actions_pending count"
+        )
+    if post_boundary_pending != 0:
+        raise ValueError(
+            f"{location}: boundary-inclusive measurement retained deferred "
+            "metadata actions after Finalize"
+        )
+    if finalization_actions == 0:
+        if (
+            metadata_read != 0
+            or metadata_written != 0
+            or backend_finalize_elapsed != 0.0
+        ):
+            raise ValueError(
+                f"{location}: no-op Finalize must not report backend "
+                "metadata work"
+            )
+    else:
+        if (
+            metadata_read == 0
+            or metadata_written == 0
+            or finalize_elapsed <= 0.0
+            or backend_finalize_elapsed <= 0.0
+        ):
+            raise ValueError(
+                f"{location}: materializing Finalize must report positive "
+                "host/backend time and metadata traffic"
+            )
+        tolerance = max(1.0, abs(finalize_elapsed) * 1.0e-12)
+        if backend_finalize_elapsed > finalize_elapsed + tolerance:
+            raise ValueError(
+                f"{location}: backend Finalize time exceeds its enclosing "
+                "host boundary"
+            )
 
 
 def _validate_base_record(
@@ -336,11 +541,22 @@ def _validate_measurement(
                 f"{location}: metadata_program_append_ns must be finite "
                 "and non-negative"
             )
-        if (
-            data_motion == "metadata_program_append"
+        enqueue_only = (
+            data_motion
+            in {"metadata_program_append", "metadata_affine_compose"}
             or pending_actions != 0
             or append_elapsed != 0.0
-        ):
+        )
+        boundary_evidence_present = (
+            record.get("timing_scope") == BOUNDARY_TIMING_SCOPE
+            or any(field in record for field in BOUNDARY_PROOF_FIELDS)
+        )
+        if boundary_evidence_present:
+            assert isinstance(pending_actions, int)
+            _validate_boundary_measurement(
+                record, location, backend, pending_actions
+            )
+        elif enqueue_only:
             raise ValueError(
                 f"{location}: enqueue-only cuda_gate_raw cannot calibrate "
                 "auto fallback; provide a boundary-inclusive materialized "
@@ -521,6 +737,7 @@ def _validate_measurement(
         "block_phase_frame",
         "active_id_orbit_planner",
         "sorted_inverse_publication_fast_path",
+        "gate_scratch_reuse",
         "zero_estimator_shadow",
         "orbit_activity_traced",
         "payload_stationary",
@@ -632,6 +849,8 @@ def build_calibration(
     records: Iterable[Mapping[str, Any]],
     sparse_backend: str,
     dense_backend: str,
+    *,
+    require_balanced_order: bool = False,
 ) -> dict[str, Any]:
     """Aggregate matched microbenchmark cells into per-density P50 points.
 
@@ -653,6 +872,15 @@ def build_calibration(
     domain_values: dict[str, set[Any]] = {
         field: set() for field in DOMAIN_FIELDS
     }
+    order_cases: dict[
+        float, dict[str, set[str]]
+    ] = defaultdict(lambda: {
+        "dense_then_sparse": set(),
+        "sparse_then_dense": set(),
+    })
+    density_positions: dict[float, set[int]] = defaultdict(set)
+    production_iterations: dict[tuple[Any, ...], set[int]] = defaultdict(set)
+    production_expected_iterations: dict[tuple[Any, ...], int] = {}
 
     for record in records:
         if record.get("record_type") in SKIPPED_CALIBRATION_RECORD_TYPES:
@@ -667,7 +895,78 @@ def build_calibration(
         backend = record.get("backend")
         if backend not in selected:
             continue
-        key, _, elapsed = _validate_measurement(record, str(backend))
+        key, ratio, elapsed = _validate_measurement(record, str(backend))
+        if require_balanced_order:
+            if record.get("record_type") != "cuda_gate_raw":
+                raise ValueError(
+                    "balanced-order calibration requires cuda_gate_raw"
+                )
+            if record.get("timing_scope") != BOUNDARY_TIMING_SCOPE:
+                raise ValueError(
+                    "production balanced-order calibration requires the "
+                    "boundary-inclusive ApplyGate-plus-Finalize timing scope"
+                )
+            if (
+                record.get("backend_order_protocol")
+                != "paired_mirrored_dense_sparse_v1"
+                or record.get("density_order_protocol")
+                != "seeded_density_permutation_v1"
+            ):
+                raise ValueError(
+                    "production calibration requires mirrored backend and "
+                    "seeded density order protocols"
+                )
+            pair_order = record.get("backend_pair_order")
+            position = record.get("density_order_position")
+            case_id = record.get("case_id")
+            if (
+                pair_order not in order_cases[ratio]
+                or type(position) is not int
+                or position < 0
+                or not isinstance(case_id, str)
+                or not case_id
+            ):
+                raise ValueError(
+                    "calibration order evidence is malformed"
+                )
+            order_cases[ratio][str(pair_order)].add(case_id)
+            density_positions[ratio].add(position)
+            iteration = record.get("iteration")
+            measured_iterations = record.get("measured_iterations")
+            warmup_iterations = record.get("warmup_iterations")
+            if (
+                warmup_iterations != PRODUCTION_WARMUP_ITERATIONS
+                or measured_iterations != PRODUCTION_MEASURED_ITERATIONS
+            ):
+                raise ValueError(
+                    "production calibration requires exactly "
+                    f"{PRODUCTION_WARMUP_ITERATIONS} warmups and "
+                    f"{PRODUCTION_MEASURED_ITERATIONS} measured iterations "
+                    "per backend/case cell"
+                )
+            if (
+                type(iteration) is not int
+                or type(measured_iterations) is not int
+                or measured_iterations <= 0
+                or not 0 <= iteration < measured_iterations
+            ):
+                raise ValueError(
+                    "production calibration iteration evidence is malformed"
+                )
+            if iteration in production_iterations[key]:
+                raise ValueError(
+                    "production calibration contains a duplicate iteration "
+                    "within one backend/case cell"
+                )
+            expected = production_expected_iterations.setdefault(
+                key, measured_iterations
+            )
+            if expected != measured_iterations:
+                raise ValueError(
+                    "production calibration changed measured_iterations "
+                    "within one backend/case cell"
+                )
+            production_iterations[key].add(iteration)
         measurements[key].append(elapsed)
         selected_record_count += 1
         source_file = record.get("source_file")
@@ -709,6 +1008,52 @@ def build_calibration(
             "multiple calibration domains remain after filtering; use "
             f"--where to select one domain ({details})"
         )
+    order_evidence: dict[str, Any] | None = None
+    if require_balanced_order:
+        for key, expected_count in production_expected_iterations.items():
+            observed = production_iterations[key]
+            expected = set(range(expected_count))
+            if observed != expected:
+                missing_iterations = sorted(expected.difference(observed))
+                extra_iterations = sorted(observed.difference(expected))
+                raise ValueError(
+                    "production calibration iteration coverage is "
+                    f"incomplete for cell {key!r}: "
+                    f"missing={missing_iterations!r}, "
+                    f"extra={extra_iterations!r}"
+                )
+        positions: set[int] = set()
+        for ratio in sorted(order_cases):
+            dense_first = order_cases[ratio]["dense_then_sparse"]
+            sparse_first = order_cases[ratio]["sparse_then_dense"]
+            if (
+                not dense_first
+                or len(dense_first) != 1
+                or len(sparse_first) != 1
+                or len(density_positions[ratio]) != 1
+            ):
+                raise ValueError(
+                    "each density requires exactly one case in each mirrored "
+                    "backend order at one sealed density-order position"
+                )
+            positions.update(density_positions[ratio])
+        if positions != set(range(len(order_cases))):
+            raise ValueError(
+                "density-order positions must form one complete permutation"
+            )
+        order_evidence = {
+            "schema": "balanced-gate-calibration-order-v1",
+            "backend_order_protocol":
+                "paired_mirrored_dense_sparse_v1",
+            "density_order_protocol": "seeded_density_permutation_v1",
+            "density_count": len(order_cases),
+            "mirrored_case_count_per_density": {
+                str(ratio): len(
+                    order_cases[ratio]["dense_then_sparse"]
+                )
+                for ratio in sorted(order_cases)
+            },
+        }
 
     by_cell: dict[tuple[Any, ...], dict[str, list[float]]] = defaultdict(dict)
     for key, elapsed in measurements.items():
@@ -773,7 +1118,7 @@ def build_calibration(
         for field, values in domain_values.items()
         if values != {None}
     }
-    return {
+    result = {
         "schema_version": CALIBRATION_SCHEMA_VERSION,
         "kind": "sparseq.auto-calibration",
         "aggregation": "p50_of_matched_context_p50_ns",
@@ -784,6 +1129,9 @@ def build_calibration(
         "domain": domain,
         "points": points,
     }
+    if order_evidence is not None:
+        result["order_evidence"] = order_evidence
+    return result
 
 
 def atomic_write_json(path: Path, value: Mapping[str, Any]) -> None:
@@ -838,6 +1186,14 @@ def parse_args() -> argparse.Namespace:
             "qubits, block_bits, gate, target, and precision"
         ),
     )
+    parser.add_argument(
+        "--require-balanced-order",
+        action="store_true",
+        help=(
+            "require mirrored backend pairs and one seeded density "
+            "permutation"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -860,7 +1216,12 @@ def main() -> int:
         sparse_backend = args.sparse_backend
         dense_backend = args.dense_backend
 
-    result = build_calibration(records, sparse_backend, dense_backend)
+    result = build_calibration(
+        records,
+        sparse_backend,
+        dense_backend,
+        require_balanced_order=args.require_balanced_order,
+    )
     result["filters"] = filters
     result["source_sha256"] = {
         portable_source_label(path, args.source_root): sha256_file(path)

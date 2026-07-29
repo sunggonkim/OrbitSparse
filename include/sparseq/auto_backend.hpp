@@ -83,6 +83,7 @@ struct AutoCalibrationDomain {
   std::optional<bool> block_phase_frame{std::nullopt};
   std::optional<bool> active_id_orbit_planner{std::nullopt};
   std::optional<bool> sorted_inverse_publication_fast_path{std::nullopt};
+  std::optional<bool> gate_scratch_reuse{std::nullopt};
   std::optional<bool> zero_estimator_shadow{std::nullopt};
   std::optional<std::size_t> max_deferred_monomial_actions{std::nullopt};
 };

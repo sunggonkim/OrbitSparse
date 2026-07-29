@@ -1,28 +1,79 @@
+\long\def\OrbitScaleLegacyAbstract{%
 \begin{abstract}
-State-vector simulation allocates \(2^n\) complex amplitudes even when a
-circuit occupies little computational-basis support, yet naively skipping a
-zero block is unsound because a mixing gate can populate it and sparse
-metadata can cost more than the work avoided.
+State-vector simulation allocates \(2^n\) amplitudes even when most are
+exactly zero.  A sparse GPU path can avoid that work, but only if it never
+drops a nonzero amplitude and stops using sparsity once its bookkeeping and
+switching cost more than dense execution.
 
-We present \system, a GPU block-sparse simulator that separates deletion
-authority from cost prediction: exact complete-orbit certificates and a
-generation-bound payload witness authorize lossless omission, while a packed
-GPU state, affine--phase frame, deterministic compaction, and charged
-cuStateVec conversion determine whether that omission is profitable.
+We present \system, a GPU simulator that stores only nonzero blocks and uses a
+checked switch to cuStateVec.  For each gate, \system examines every
+block the gate can couple; it skips work only when all corresponding amplitudes
+are zero.  The switch copies and validates the complete state,
+preserves the sparse source on failure, and includes conversion time and
+both source and destination allocations.
 
-For deliberate approximation, \system defines exact rational squared-fidelity
-floors of 0.9999, 0.99, 0.95, and 0.90; measured removed-mass intervals debit
-an immutable trace-distance ledger with outward-rounded costs and
-downward-rounded budgets, whereas predictors may only rank legal choices.
+\textbf{Accuracy.} Eight imported circuits spanning 3,217 gates match a dense
+CPU reference under six execution settings.  Across
+\OrbitSparseAccuracyRunCount{} complete-circuit GPU final-state checks, the
+maximum relative \(L_2\) error is
+\(\pgfmathprintnumber[sci,precision=2]{\OrbitSparseAccuracyMaxRelativeLTwo}\),
+below the declared
+\(\pgfmathprintnumber[sci,precision=0]{\OrbitSparseAccuracyLimit}\) limit.
+A separate 40-comparison full-state \(q=22\) scan finds no incorrectly
+skipped nonzero amplitude and has
+maximum error
+\(\pgfmathprintnumber[sci,precision=2]{\CExactMaxRelativeLTwo}\).
+\textbf{Runtime.}
+\ifOrbitSparseAutoPromoted
+Across four complete \(q=18\) circuit families and 25 Jetson executions per
+family and path, automatic \system passes the fixed runtime requirement and
+is compared with cuStateVec-only execution.  On the mixed-gate circuit, its median is
+\OrbitSparsePrintRuntime{\OrbitSparseHybridRuntimeMs}\,ms versus
+\OrbitSparsePrintRuntime{\OrbitSparseHybridDenseRuntimeMs}\,ms for
+cuStateVec-only execution.
+\else
+Automatic \system misses the fixed runtime requirement, so we make no
+automatic speedup claim.  The sparse-only comparison reports
+\OrbitSparsePrintRuntime{\OrbitSparseHybridRuntimeMs}\,ms versus
+\OrbitSparsePrintRuntime{\OrbitSparseHybridDenseRuntimeMs}\,ms for
+cuStateVec-only execution on the mixed-gate circuit.
+\fi
+\textbf{Throughput.} The corresponding mixed-gate rates are
+\OrbitSparsePrintThroughput{\OrbitSparseHybridThroughput} and
+\OrbitSparsePrintThroughput{\OrbitSparseHybridDenseThroughput} million
+gates/s.  A
+single-gate density microbenchmark shows where sparse becomes slower.  The
+evaluated prototype is one Jetson GPU and makes no multi-node performance
+claim.
+\end{abstract}
+}
 
-On Jetson AGX Thor, a sealed q22 planner-off external-diagonal isolation has
-zero false deletions and at most \(3.53\times10^{-8}\) relative-\(L_2\) error:
-at 1.5625\% block density, the isolated path is 4.22\(\times\) faster than
-cuStateVec and reduces current and peak requested memory by 98.41\% and
-96.85\%; at full density it falls to 0.352\(\times\) and peak memory doubles;
-therefore we treat it as a density opportunity rather than a planner-on
-system result, exclude an interrupted fidelity campaign after detecting a
-few-ULP contract-boundary defect, and require a fresh trace-v2 campaign before
-making approximate performance claims; planner-on and strong-baseline gates
-remain open.
+\begin{abstract}
+A sparse GPU simulator can skip zero regions of a quantum state, but its
+lookup and packing costs become expensive when the state spreads.  A
+full-state library such as cuStateVec has the opposite tradeoff.  Across our
+four workloads, neither path has the lowest median Runtime for every
+workload.
+
+We present \system, a single-GPU simulator that makes one deterministic choice
+before setup and then executes the complete circuit on either an exact sparse
+path or cuStateVec.  The rule counts gate kinds; it uses no timing table and
+runs no trial.  Accuracy does not depend on this performance choice.  The
+sparse path skips a gate group only when every input block is zero, and both
+paths must produce the complete final state.  Runtime includes the choice,
+selected-path setup, all gates, and completion.
+
+On Jetson AGX Thor, we evaluate Reversible, Mixed, QFT, and Random \(q=18\)
+workloads with 25 executions per workload and path.  All
+\OrbitScaleAccuracyRunCount{} standard replays and
+\OrbitScaleIndependentAccuracyRunCount{} nonzero-block recording reruns pass;
+maximum relative \(L_2\) error is
+\(\pgfmathprintnumber[sci,precision=2]{\OrbitScaleAccuracyMaxRelativeLTwo}\)
+under a
+\(\pgfmathprintnumber[sci,precision=0]{\OrbitScaleAccuracyLimit}\) limit, and
+no nonzero block is missed.  Automatic chooses the lower-median direct path
+for all four workloads.  Automatic/cuStateVec median Runtimes are
+\(2.44/6.92\), \(6.67/6.99\), \(5.52/5.59\), and \(26.28/26.24\) ms,
+respectively; Reversible Throughput is \(105.0/37.0\) thousand gates/s.
+These results cover one GPU and do not imply multi-node performance.
 \end{abstract}

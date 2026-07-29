@@ -1,0 +1,81 @@
+\begin{figure*}[t]
+  \centering
+  \newcommand{\OrbitThroughputRange}[4]{%
+    \draw[#1,line width=1.15pt]
+      (axis cs:#3,#2) -- (axis cs:#4,#2);
+    \draw[#1,line width=1.15pt]
+      (axis cs:#3,{#2-0.055}) -- (axis cs:#3,{#2+0.055});
+    \draw[#1,line width=1.15pt]
+      (axis cs:#4,{#2-0.055}) -- (axis cs:#4,{#2+0.055});
+  }
+  \begin{tikzpicture}
+    \begin{axis}[
+      orbit axis,
+      width=0.90\textwidth,
+      height=5.4cm,
+      xmin=0,
+      xmax=140,
+      ymin=0.55,
+      ymax=4.45,
+      xlabel={Throughput (thousand gates/s)},
+      ytick={1,2,3,4},
+      yticklabels={Random,QFT,Mixed,Reversible},
+      xtick={0,20,40,60,80,100,120,140},
+      xmajorgrids=true,
+      ymajorgrids=false,
+      legend style={
+        at={(0.5,1.03)},
+        anchor=south,
+        legend columns=2,
+        /tikz/column 2/.style={column sep=1.6em}
+      },
+      clip=false
+    ]
+      \OrbitThroughputRange{OrbitBlue}{4.15}
+        {\AutoPaperReversibleAutomaticThroughputPfiveKGatePerSecond}
+        {\AutoPaperReversibleAutomaticThroughputPninetyfiveKGatePerSecond}
+      \OrbitThroughputRange{OrbitGray}{3.85}
+        {\AutoPaperReversibleCuStateVecThroughputPfiveKGatePerSecond}
+        {\AutoPaperReversibleCuStateVecThroughputPninetyfiveKGatePerSecond}
+      \OrbitThroughputRange{OrbitBlue}{3.15}
+        {\AutoPaperMixedAutomaticThroughputPfiveKGatePerSecond}
+        {\AutoPaperMixedAutomaticThroughputPninetyfiveKGatePerSecond}
+      \OrbitThroughputRange{OrbitGray}{2.85}
+        {\AutoPaperMixedCuStateVecThroughputPfiveKGatePerSecond}
+        {\AutoPaperMixedCuStateVecThroughputPninetyfiveKGatePerSecond}
+      \OrbitThroughputRange{OrbitBlue}{2.15}
+        {\AutoPaperQftAutomaticThroughputPfiveKGatePerSecond}
+        {\AutoPaperQftAutomaticThroughputPninetyfiveKGatePerSecond}
+      \OrbitThroughputRange{OrbitGray}{1.85}
+        {\AutoPaperQftCuStateVecThroughputPfiveKGatePerSecond}
+        {\AutoPaperQftCuStateVecThroughputPninetyfiveKGatePerSecond}
+      \OrbitThroughputRange{OrbitBlue}{1.15}
+        {\AutoPaperRandomAutomaticThroughputPfiveKGatePerSecond}
+        {\AutoPaperRandomAutomaticThroughputPninetyfiveKGatePerSecond}
+      \OrbitThroughputRange{OrbitGray}{0.85}
+        {\AutoPaperRandomCuStateVecThroughputPfiveKGatePerSecond}
+        {\AutoPaperRandomCuStateVecThroughputPninetyfiveKGatePerSecond}
+
+      \addplot[orbit automatic,only marks] coordinates {
+        (\AutoPaperReversibleAutomaticThroughputMedianKGatePerSecond,4.15)
+        (\AutoPaperMixedAutomaticThroughputMedianKGatePerSecond,3.15)
+        (\AutoPaperQftAutomaticThroughputMedianKGatePerSecond,2.15)
+        (\AutoPaperRandomAutomaticThroughputMedianKGatePerSecond,1.15)
+      };
+      \addlegendentry{Automatic}
+      \addplot[orbit dense,only marks] coordinates {
+        (\AutoPaperReversibleCuStateVecThroughputMedianKGatePerSecond,3.85)
+        (\AutoPaperMixedCuStateVecThroughputMedianKGatePerSecond,2.85)
+        (\AutoPaperQftCuStateVecThroughputMedianKGatePerSecond,1.85)
+        (\AutoPaperRandomCuStateVecThroughputMedianKGatePerSecond,0.85)
+      };
+      \addlegendentry{cuStateVec}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{\textbf{Throughput follows the same complete executions as
+  Runtime.}  Points are medians and capped lines span the 5th--95th
+  percentiles over 25 executions.  The two systems are vertically offset
+  within each workload row so their ranges never cover one another.  Higher
+  is better; no separate throughput timer is used.}
+  \label{fig:throughput-results}
+\end{figure*}

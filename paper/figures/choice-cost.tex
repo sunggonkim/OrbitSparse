@@ -1,0 +1,99 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=2 by 1,horizontal sep=18mm},
+      orbit axis,
+      width=0.39\textwidth,
+      height=4.6cm,
+      symbolic x coords={Rev.,Mixed,QFT,Random},
+      xtick=data,
+      x tick label style={font=\footnotesize},
+      title style={yshift=1mm},
+      clip=false
+    ]
+      \nextgroupplot[
+        title={(a) Runtime overhead},
+        ymin=0.96,
+        ymax=1.12,
+        ylabel={Runtime ratio},
+        ytick={0.96,1.00,1.04,1.08,1.12},
+        legend style={
+          at={(0.02,0.98)},
+          anchor=north west,
+          legend columns=2,
+          fill=white,
+          fill opacity=0.9,
+          text opacity=1,
+          inner sep=1pt
+        }
+      ]
+        \draw[OrbitBlue,densely dashed,line width=0.9pt]
+          (axis cs:Rev.,1.05) -- (axis cs:Random,1.05);
+        \draw[OrbitOrange,densely dashed,line width=0.9pt]
+          (axis cs:Rev.,1.10) -- (axis cs:Random,1.10);
+        \addplot[orbit automatic] coordinates {
+          (Rev.,\AutoPaperReversibleMedianRuntimeRatio)
+          (Mixed,\AutoPaperMixedMedianRuntimeRatio)
+          (QFT,\AutoPaperQftMedianRuntimeRatio)
+          (Random,\AutoPaperRandomMedianRuntimeRatio)
+        };
+        \addlegendentry{Median}
+        \addplot[
+          OrbitOrange,
+          line width=1.15pt,
+          mark=triangle*,
+          mark size=3.0pt
+        ] coordinates {
+          (Rev.,\AutoPaperReversiblePninetyfiveRuntimeRatio)
+          (Mixed,\AutoPaperMixedPninetyfiveRuntimeRatio)
+          (QFT,\AutoPaperQftPninetyfiveRuntimeRatio)
+          (Random,\AutoPaperRandomPninetyfiveRuntimeRatio)
+        };
+        \addlegendentry{95th percentile}
+        \node[anchor=south east,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:Random,1.05) {1.05 limit};
+        \node[anchor=south east,font=\footnotesize,text=OrbitOrange]
+          at (axis cs:Random,1.10) {1.10 limit};
+
+      \nextgroupplot[
+        title={(b) Choice time},
+        ymin=0,
+        ymax=32,
+        ylabel={Time (\(\mu\)s)},
+        ytick={0,8,16,24,32},
+        bar width=10pt,
+        enlarge x limits=0.16
+      ]
+        \addplot[
+          ybar,
+          draw=OrbitBlue,
+          fill=OrbitBlue!72,
+          line width=0.8pt
+        ] coordinates {
+          (Rev.,\FinalVSevenReversibleSelectorMedianUs)
+          (Mixed,\FinalVSevenMixedSelectorMedianUs)
+          (QFT,\FinalVSevenQFTSelectorMedianUs)
+          (Random,\FinalVSevenRandomSelectorMedianUs)
+        };
+        \node[anchor=south,font=\footnotesize]
+          at (axis cs:Rev.,\FinalVSevenReversibleSelectorMedianUs)
+          {0.27\%};
+        \node[anchor=south,font=\footnotesize]
+          at (axis cs:Mixed,\FinalVSevenMixedSelectorMedianUs)
+          {0.12\%};
+        \node[anchor=south,font=\footnotesize]
+          at (axis cs:QFT,\FinalVSevenQFTSelectorMedianUs)
+          {0.08\%};
+        \node[anchor=south,font=\footnotesize]
+          at (axis cs:Random,\FinalVSevenRandomSelectorMedianUs)
+          {0.11\%};
+    \end{groupplot}
+  \end{tikzpicture}
+  \caption{\textbf{The pre-run choice is small relative to complete-circuit
+  Runtime.}  Panel (a) compares Automatic with the direct path it selected;
+  all median and 95th-percentile ratios satisfy the predeclared limits.
+  Panel (b) shows median choice time, with its share of Automatic Runtime
+  printed above each bar.}
+  \label{fig:choice-cost}
+\end{figure*}

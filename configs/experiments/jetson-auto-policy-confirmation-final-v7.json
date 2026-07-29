@@ -1,0 +1,130 @@
+{
+  "schema_version": 2,
+  "experiment": "jetson-paper-a-confirmation",
+  "confirmation_only": true,
+  "platform_profile": "configs/platforms/jetson-thor.json",
+  "power_profile_label": "jetson-thor-maxn-locked",
+  "campaign_seed": 640567512,
+  "precision": "fp32",
+  "numerical_contract": "accumulated-v1",
+  "block_bits": 10,
+  "instance_seeds": [
+    530512062,
+    872284180,
+    1514985209,
+    899483933,
+    83229665
+  ],
+  "layout_seeds": [31],
+  "system_replicates": [0],
+  "thermal_blocks": [0, 1, 2, 3, 4],
+  "thermal": {
+    "tegrastats_interval_ms": 200,
+    "pre_task_settle_samples": 2,
+    "post_task_settle_samples": 2
+  },
+  "timer_external_trace_replay": {
+    "trace_orbit_activity": true,
+    "trace_nonzero_amplitudes": true
+  },
+  "auto_policy_campaign": {
+    "profile": "jetson-q18-auto-policy-heldout-v2",
+    "reference_confirmation_config": "configs/experiments/jetson-auto-policy-confirmation.json",
+    "reference_confirmation_instance_seeds": [
+      3079,
+      6151,
+      12289,
+      24593,
+      49157
+    ],
+    "development_instance_seeds": [
+      3079,
+      6151,
+      12289,
+      24593,
+      49157
+    ],
+    "development_frozen_before_heldout": true,
+    "selector_policy": "pre_run_registered_gate_mix_v1",
+    "selector_threshold_numerator": 1,
+    "selector_threshold_denominator": 2,
+    "measurement_batches_per_instance": 5,
+    "timed_arm_schedule": "balanced-contiguous-triads-v1"
+  },
+  "families": [
+    {
+      "id": "reversible",
+      "builtin": "affine-reversible",
+      "qubits": 18,
+      "depth": 256,
+      "active_qubits": 0,
+      "epochs": 0,
+      "block_bits": 0
+    },
+    {
+      "id": "hybrid",
+      "builtin": "monomial-local-mixing-hybrid",
+      "qubits": 18,
+      "depth": 64,
+      "active_qubits": 6,
+      "epochs": 4,
+      "block_bits": 10
+    },
+    {
+      "id": "qft",
+      "builtin": "qft-seeded",
+      "qubits": 18,
+      "depth": 0,
+      "active_qubits": 0,
+      "epochs": 0,
+      "block_bits": 10
+    },
+    {
+      "id": "adverse",
+      "builtin": "random",
+      "qubits": 18,
+      "depth": 80,
+      "active_qubits": 0,
+      "epochs": 0,
+      "block_bits": 10
+    }
+  ],
+  "variants": [
+    {
+      "id": "dense",
+      "backend": "dense_cuquantum",
+      "wire_layout": "identity",
+      "certified_support": false,
+      "deferred_monomial_epoch": false,
+      "affine_phase_compiler": false,
+      "block_phase_frame": false,
+      "active_id_orbit_planner": false,
+      "sorted_inverse_publication_fast_path": false,
+      "external_diagonal_support_fast_path": false
+    },
+    {
+      "id": "certificate",
+      "backend": "block_sparse_cuda",
+      "wire_layout": "planned",
+      "certified_support": true,
+      "deferred_monomial_epoch": true,
+      "affine_phase_compiler": true,
+      "block_phase_frame": true,
+      "active_id_orbit_planner": true,
+      "sorted_inverse_publication_fast_path": true,
+      "external_diagonal_support_fast_path": true
+    },
+    {
+      "id": "auto",
+      "backend": "auto_cuda_cuquantum_plan",
+      "wire_layout": "automatic",
+      "certified_support": true,
+      "deferred_monomial_epoch": true,
+      "affine_phase_compiler": true,
+      "block_phase_frame": true,
+      "active_id_orbit_planner": true,
+      "sorted_inverse_publication_fast_path": true,
+      "external_diagonal_support_fast_path": true
+    }
+  ]
+}

@@ -8,6 +8,9 @@
 *.log
 *.out
 *.err
+*.aux
+*.bbl
+*.blg
 __pycache__/
 *.pyc
 .venv/

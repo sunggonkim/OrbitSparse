@@ -1,0 +1,55 @@
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      orbit axis,
+      width=0.91\columnwidth,
+      height=4.0cm,
+      xmin=0,
+      xmax=100,
+      ymin=0.55,
+      ymax=2.45,
+      xlabel={Rearrange-or-phase gates (\%)},
+      ytick=\empty,
+      xtick={0,25,50,75,100},
+      xmajorgrids=true,
+      ymajorgrids=false,
+      clip=false
+    ]
+      \draw[OrbitGray,densely dashed,line width=1.0pt]
+        (axis cs:50,0.58) -- (axis cs:50,2.42);
+      \node[anchor=south,font=\footnotesize\bfseries,text=OrbitGray]
+        at (axis cs:50,2.40) {50\% rule};
+      \node[anchor=north east,font=\footnotesize,text=OrbitGray]
+        at (axis cs:47,2.33) {cuStateVec};
+      \node[anchor=north west,font=\footnotesize,text=OrbitOrange]
+        at (axis cs:53,2.33) {sparse path};
+
+      \addplot[orbit dense,only marks] coordinates {
+        (\FinalVSevenRandomGateMixMeanPercent,0.95)
+        (\FinalVSevenQFTGateMixMeanPercent,1.45)
+      };
+      \addplot[orbit sparse,only marks] coordinates {
+        (\FinalVSevenMixedGateMixMeanPercent,1.45)
+        (\FinalVSevenReversibleGateMixMeanPercent,0.95)
+      };
+      \node[anchor=south west,font=\footnotesize]
+        at (axis cs:\FinalVSevenRandomGateMixMeanPercent,1.02)
+        {Random 1.76};
+      \node[anchor=south west,font=\footnotesize]
+        at (axis cs:\FinalVSevenQFTGateMixMeanPercent,1.52)
+        {QFT 9.33};
+      \node[anchor=south east,font=\footnotesize]
+        at (axis cs:\FinalVSevenMixedGateMixMeanPercent,1.52)
+        {Mixed 94.81};
+      \node[anchor=south east,font=\footnotesize]
+        at (axis cs:\FinalVSevenReversibleGateMixMeanPercent,1.02)
+        {Reversible 100};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{\textbf{The choice is a fixed gate-count rule.}
+  Automatic selects the sparse path only when more than half of the scheduled
+  gates rearrange values or change phase; a tie selects cuStateVec.  Points
+  show the mean gate mix of the 25 final-v7 executions per workload.}
+  \label{fig:selection-rule}
+\end{figure}

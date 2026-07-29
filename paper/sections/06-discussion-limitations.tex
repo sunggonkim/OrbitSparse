@@ -1,20 +1,128 @@
+\long\def\OrbitScaleLegacyLimitations{%
 \section{Discussion and Limitations}
 \label{sec:limitations}
 
-Qualified C8 isolates a planner-off external-diagonal path.  Other campaigns
-are clock-unqualified, planner-/trace-off, or one-seed unlocked-clock studies;
-none validates Figure~\ref{fig:overview} or planner-on speedup.
+\paragraph{Why the result changes by circuit.}
+The mixed-gate circuit retains enough zero blocks to amortize lookup and sorting.
+Reversible remains sparse but invokes many short operations, while QFT and
+Random become dense.  A favorable single-gate result therefore cannot stand in
+for complete-circuit runtime.
 
-Implemented paths include sorted inverse, affine--phase epochs, transactional
-publication, receipts, retained mass, signed monomials, analytic ROI control,
-CPU top-\(k\), and fallback.  GPU amplitude/subtile, basis, codecs, sharing,
-allocator-complete peaks, and learned selection remain open.  Legacy tiers
-pass but are not trace-v2 evidence; adverse cells regress, and isolated
-mechanisms are not system speedups.  BASS motivates the unimplemented basis
-candidate~\cite{bass2026}; truncation must debit the ledger.
+\paragraph{Accuracy.}
+Dense-reference comparison establishes numerical agreement only for the
+tested circuits, precisions, and qubit counts.  This finite test set is not a
+proof for all circuits or hardware configurations.
+\newcommand{\OrbitSparseEmulatorLimitations}{The rank emulator establishes
+a different property: its 3,624,264 checks find no violation of the
+update rules in Figure~\ref{fig:overview}.  Neither
+finite test set is a proof for all circuits or hardware configurations, and
+the two evidence types are not added together as one accuracy sample count.}
 
-Promotion still requires 1.5\(\times\) favorable geometric-mean speedup,
-\(\le10\%\) adverse auto overhead, and zero false zeros across instances and
-thermal blocks.  QASMBench/SupermarQ supply both families
-~\cite{qasmbench2023,supermarq2022}; storage compares zero suppression with
-dense/LZ4~\cite{snuqs2022,bmqsim2025}.  Only then may scaling begin.
+\paragraph{Automatic execution.}
+\ifOrbitSparseAutoPromoted
+The final automatic-mode experiment passes the fixed runtime requirement
+in all four families; the paper compares it with cuStateVec-only execution.
+These four families do not prove the same result for every unseen circuit.
+\else
+The final automatic-mode experiment misses the fixed runtime requirement.
+We therefore make no automatic speedup claim and report the sparse-only and
+cuStateVec-only measurements as the performance boundary.
+\fi
+
+\paragraph{Memory.}
+Requested bytes include simultaneous source and destination
+allocations during conversion.  Jetson uses unified memory, and
+the current experiment does not bind allocator-pool high-water marks, process
+RSS, and system pressure into one physical peak metric.  Requested bytes are
+useful for explaining the switch but are not labeled peak GPU
+memory.
+
+\paragraph{Baselines and approximation.}
+Table~\ref{tab:intro-prior} compares mechanisms rather than cross-device
+speedups.  BASS motivates an unevaluated basis change~\cite{bass2026}.
+Six QASMBench and two SuperMarQ circuits
+~\cite{qasmbench2023,supermarq2022} broaden correctness coverage but do not
+show how frequently future workloads remain sparse.  Dense/LZ4 and tiered
+storage remain unmeasured~\cite{snuqs2022,bmqsim2025}.  We therefore exclude
+approximation and storage-tiering contributions from this paper.
+
+\paragraph{Hardware scope.}
+Circuit runtime and gate throughput are from one Jetson AGX Thor.  Multi-node
+execution and scaling remain Perlmutter work.
+}
+
+\section{Discussion and Limitations}
+\label{sec:limitations}
+
+\paragraph{Why the rule works here---and where it may fail.}
+The workloads lie far from the 50\% gate-mix boundary: Reversible and Mixed
+contain \(100\%\) and \(94.81\%\) rearrange-or-phase gates, whereas QFT and
+Random contain \(9.33\%\) and \(1.76\%\).  Direct-path measurements confirm
+the resulting split, but do not establish 50\% as a universal crossover.
+Runtime also depends on qubit positions, gate order, block occupancy, launch
+cost, and GPU architecture.  A rule using those features would require a new
+held-out evaluation, with any trial execution charged to Runtime.
+
+\paragraph{What the gate count does not capture.}
+Two circuits can contain the same gate types in different orders and produce
+very different intermediate states.  The chosen block size, control patterns,
+allocation reuse, and cache behavior can also change the point at which sparse
+lookup costs more than full-state execution.  These effects explain why the
+rule is a transparent prototype decision rather than a learned performance
+model.  A stronger rule could use static circuit structure or predicted block
+occupancy, but it must be frozen before the held-out runs and evaluated on
+circuits that were not used to set its parameters.
+
+\paragraph{Why the choice remains pre-run.}
+Changing representation between gates could react to state density, but
+requires another allocation, a full-state copy, and a new failure boundary.
+Its benefit also depends on whether the remaining gates amortize that cost.
+The evaluated design instead makes one measurable choice and owns one state.
+It cannot recover from a poor initial decision, but it makes timing and memory
+ownership unambiguous: no sampled gate, second path setup, or representation
+change is hidden outside Runtime.  An online design would need to report every
+inspection and copy and demonstrate that the later savings repay them.
+
+\paragraph{Exactness and the proof boundary.}
+The sparse path treats an amplitude as absent only when both FP32 components
+equal zero; it never prunes a small nonzero value.  Approximate simulators
+instead trade error for capacity or speed
+~\cite{qstvec2026,bass2026,trusts2026}.  The 600 replays and 100 three-path
+comparisons can expose implementation mistakes, but remain finite empirical
+evidence.  Equation~\ref{eq:skip-rule} justifies skipping an all-zero input
+group; new kernels and compilers still require regression tests.  FP32 paths
+may also differ slightly because kernels can round in different orders.  The
+reported Accuracy result therefore supports this implementation, build, and
+test set; it is neither a formal proof for every circuit nor an approximation
+guarantee.  Complete-state comparison is important because a norm-only check
+could pass after amplitudes move to the wrong indices.
+
+\paragraph{Workload and scale boundary.}
+Every complete-circuit result uses \(q=18\).  This size permits hundreds of
+full-state Accuracy checks and gives both paths enough work for stable GPU
+timing, but it does not establish scaling with qubit count.  The four
+generators deliberately cover sparse-favorable, mixed, Fourier, and
+dense-favorable behavior; they are not a distribution over user programs.
+Chemistry, optimization, and error-correction suites may expose different
+gate orders and state densities.  Broad workload claims therefore require
+imported suites and a qubit sweep under the same frozen protocol.
+
+\paragraph{Hardware and resource boundary.}
+All Runtime and Throughput values come from one Jetson AGX Thor.  The campaign
+records requested allocation sizes for diagnosis, but does not reconcile
+allocator pools, process high-water marks, and unified-memory pressure into a
+comparable physical peak.  We therefore make no peak-memory claim.  We also
+report no multi-GPU or multi-node speedup.  Perlmutter experiments must measure
+communication, state partitioning, and load balance rather than extrapolate
+them from one GPU.  Gate Throughput in this paper is unrelated to network
+throughput.
+
+\paragraph{Interpreting the performance metrics.}
+For a fixed circuit, Throughput is gate count divided by Runtime; the two
+views are useful but not independent effects.  Runtime answers how long one
+circuit takes, while Throughput makes different gate counts easier to compare.
+Reporting both prevents a unit change from appearing to be a second result.
+The present contribution is consequently a single-GPU design and reproducible
+evaluation contract.  The next evidence step is a frozen qubit sweep, imported
+circuit suites, physical memory measurement, and real multi-node execution,
+not a broader claim from the same four workloads.

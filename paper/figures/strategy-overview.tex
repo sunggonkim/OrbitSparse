@@ -1,97 +1,92 @@
 \begin{figure*}[t]
   \centering
+\newcommand{\OrbitSparseStrategyFigureSectionReferences}{%
+(\S\ref{sec:design-state})
+(\S\ref{sec:design-transform})
+(\S\ref{sec:design-controller})}
   \begin{tikzpicture}[
-      font=\footnotesize,
-      panel/.style={draw=black!75,line width=0.45pt,rounded corners=1.2mm,
-                    minimum height=39mm,text width=0.198\textwidth,
-                    align=center,inner sep=2.0mm},
-      paneltitle/.style={font=\bfseries,align=center,
-                        text width=0.180\textwidth,anchor=north},
-      item/.style={draw=black!70,line width=0.4pt,rounded corners=0.8mm,
-                   align=center,minimum height=5.7mm,
-                   text width=0.164\textwidth,fill=white,
-                   inner sep=1.1mm},
-      mass/.style={draw=black!65,line width=0.35pt,rounded corners=0.5mm,
-                   align=center,minimum height=5.0mm,
-                   text width=0.039\textwidth,fill=white,
-                   inner sep=0.5mm,font=\footnotesize},
-      data/.style={-{Latex[length=1.8mm]},line width=0.65pt,
-                   draw=black!80},
-      proof/.style={-{Latex[length=1.8mm]},densely dashed,
-                    line width=0.6pt,draw=black!80},
-      stepnum/.style={circle,draw=black,fill=black,text=white,
-                      inner sep=0.9pt,minimum size=4.5mm,
-                      font=\footnotesize\bfseries}]
-    \node[panel,fill=blue!7] (contract) {};
-    \node[paneltitle] at ([yshift=-1.2mm]contract.north)
-      {A. Contract + Sparse State\\(\S\ref{sec:design-state})};
-    \node[item,anchor=north] (targets) at
-      ([yshift=-9.2mm]contract.north)
-      {\(q=4,\ b=2\); exact or F99\\immutable debit ledger};
-    \node[item,below=1.2mm of targets] (state)
-      {initial block mass\\
-       \(m_0=.98,\ m_1=m_2=0,\ m_3=.02\)\\
-       active IDs \(=\{0,3\}\)};
+    stage/.style={
+      draw=OrbitGray,
+      line width=0.55pt,
+      rounded corners=1.2pt,
+      minimum height=18mm,
+      text width=0.255\textwidth,
+      align=center,
+      inner xsep=3mm,
+      inner ysep=2.5mm,
+      font=\footnotesize
+    },
+    detail/.style={
+      draw=OrbitGray,
+      line width=0.55pt,
+      rounded corners=1.0pt,
+      minimum height=13mm,
+      text width=0.16\textwidth,
+      align=center,
+      inner xsep=2.5mm,
+      inner ysep=2.0mm,
+      font=\footnotesize
+    },
+    flow/.style={
+      -{Latex[length=1.8mm,width=1.3mm]},
+      OrbitGray,
+      line width=0.75pt
+    }
+  ]
+    \node[stage,fill=OrbitBlue!7] (state) at (-5.25,1.25)
+      {\textbf{1. Store nonzero blocks}\\[0.6mm]
+       keep each block ID and its values\\
+       a missing block means zero};
+    \node[stage,fill=OrbitBlue!7] (gate) at (0,1.25)
+      {\textbf{2. Apply the complete gate}\\[0.6mm]
+       skip only if every input is zero\\
+       otherwise compute all affected blocks};
+    \node[stage,fill=OrbitOrange!8] (choice) at (5.25,1.25)
+      {\textbf{3. Choose sparse or dense}\\[0.6mm]
+       compare time and memory\\
+       include conversion cost};
 
-    \node[panel,fill=green!8,right=1.6mm of contract] (planner) {};
-    \node[paneltitle] at ([yshift=-1.2mm]planner.north)
-      {B. Semantic Transform\\(\S\ref{sec:design-transform})};
-    \node[item,anchor=north] (profile) at
-      ([yshift=-9.2mm]planner.north)
-      {external \(R_y\) on \(q_2\)\\
-       \(\sin^2(\theta)=.005\)};
-    \node[item,below=1.2mm of profile] (transform)
-      {enumerate complete block orbits\\
-       \(\{0,1\}\quad\{2,3\}\)\\
-       never skip an active partner};
+    \draw[flow] (state) -- (gate);
+    \draw[flow] (gate) -- (choice);
 
-    \node[panel,fill=orange!10,right=1.6mm of planner] (portfolio) {};
-    \node[paneltitle] at ([yshift=-1.2mm]portfolio.north)
-      {C. Sparse Execution\\(\S\ref{sec:design-execution})};
-    \node[anchor=north,font=\footnotesize] (candidate) at
-      ([yshift=-9.1mm]portfolio.north) {measured post-gate candidate};
-    \node[mass,below=0.8mm of candidate,xshift=-15.2mm] (m0)
-      {\(0\)\\\(.9751\)};
-    \node[mass,right=0.6mm of m0,fill=red!13] (m1)
-      {\(1\)\\\(.0049\)};
-    \node[mass,right=0.6mm of m1,fill=red!13] (m2)
-      {\(2\)\\\(.0001\)};
-    \node[mass,right=0.6mm of m2] (m3)
-      {\(3\)\\\(.0199\)};
-    \node[item,anchor=north] (decision) at
-      ([yshift=-20.5mm]portfolio.north)
-      {exact: retain all four\\
-       F99 local candidate: delete \(m_1+m_2=.005\)\\
-       only with an admitted debit};
+    \node[detail,fill=OrbitBlue!7] (sparse) at (3.35,-1.25)
+      {\textbf{Keep OrbitSparse}\\
+       store nonzero outputs\\
+       replace state when complete};
+    \node[detail,fill=OrbitOrange!8] (dense) at (7.15,-1.25)
+      {\textbf{Switch to cuStateVec}\\
+       copy and check the full state\\
+       keep sparse state on failure};
+    \coordinate (branch) at ($(choice.south)+(0,-0.30)$);
+    \draw[OrbitGray,line width=0.75pt] (choice.south) -- (branch);
+    \draw[flow,draw=OrbitBlue] (branch) -| (sparse.north);
+    \draw[flow,draw=OrbitOrange] (branch) -| (dense.north);
 
-    \node[panel,fill=purple!8,right=1.6mm of portfolio] (controller) {};
-    \node[paneltitle] at ([yshift=-1.2mm]controller.north)
-      {D. Charged Control\\(\S\ref{sec:design-controller})};
-    \node[item,anchor=north] (select) at
-      ([yshift=-9.2mm]controller.north)
-      {charge expansion, scan,\\
-       publication, and conversion};
-    \node[item,below=1.2mm of select] (ledger)
-      {admit: state + receipt\\
-       otherwise exact; model may choose dense};
-
-    \node[stepnum] at (contract.north west) {1};
-    \node[stepnum] at (planner.north west) {2};
-    \node[stepnum] at (portfolio.north west) {3};
-    \node[stepnum] at (controller.north west) {4};
-
-    \draw[data] (contract) -- (planner);
-    \draw[data] (planner) -- (portfolio);
-    \draw[data] (portfolio) -- (controller);
-    \draw[proof] (controller.south) -- ++(0,-2.6mm) -|
-      node[pos=0.25,below,align=center]{receipt, veto, and\\next-gate policy}
-      (planner.south);
+\newcommand{\OrbitSparseEmulatorFigureCallout}{%
+    \node[
+      draw=OrbitLightGray,
+      densely dashed,
+      rounded corners=1.0pt,
+      fill=OrbitLightGray!18,
+      text width=0.35\textwidth,
+      align=center,
+      inner sep=2.5mm,
+      font=\footnotesize
+    ] (safety) at (-4.45,-1.25)
+      {\textbf{Separate emulator update checks} (\S\ref{sec:design-execution})\\
+       stale or repeated updates publish nothing\\
+       no amplitude or performance measurement};
+}
   \end{tikzpicture}
-  \caption{Concrete A--D running example for the four Design subsections
-  (Sections~\ref{sec:design-state}--\ref{sec:design-controller}).  For an
-  illustrative \(q=4\), \(b=2\) state, an external gate expands complete
-  block orbits before either exact retention or a ledger-admissible F99
-  projection.  All masses and decisions shown are explanatory, not measured
-  Jetson results.}
+  \caption{\textbf{\system in one diagram.}
+  The runtime reads the nonzero blocks, runs the next gate completely, and
+  compares the sparse and dense paths over the same upcoming gates.
+  A state replacement or switch either completes or leaves the old state intact
+  (Sections~\ref{sec:design-state}--\ref{sec:design-controller}).}
   \label{fig:strategy-overview}
+  \label{fig:state-layout}
+  \label{fig:reordering}
+  \label{fig:overview}
+  \label{fig:accuracy-controller}
+  \global\let\OrbitSparseDesignFigureConsolidated\relax
 \end{figure*}

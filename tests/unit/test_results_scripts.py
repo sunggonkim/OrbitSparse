@@ -152,6 +152,64 @@ def measurement(
     return result
 
 
+def boundary_measurement(
+    backend: str,
+    *,
+    apply_elapsed_ns: float,
+    finalize_elapsed_ns: float,
+    pending_actions: int,
+) -> dict[str, object]:
+    result = measurement(
+        backend,
+        0.25,
+        apply_elapsed_ns + finalize_elapsed_ns,
+        gate="x",
+        target_class="external",
+        target=8,
+        record_type="cuda_gate_raw",
+    )
+    sparse = backend == "block_sparse_cuda"
+    metadata_bytes_read = 64 if pending_actions else 0
+    metadata_bytes_written = 32 if pending_actions else 0
+    result.update(
+        {
+            "trace_orbit_activity": False,
+            "orbit_activity_traced": False,
+            "data_motion": (
+                "metadata_program_append"
+                if pending_actions
+                else ("sparse_payload_kernel" if sparse else "dense_payload_kernel")
+            ),
+            "payload_stationary": pending_actions != 0,
+            "payload_traffic_exact": pending_actions != 0,
+            "metadata_program_append_ns": (
+                apply_elapsed_ns if pending_actions else 0.0
+            ),
+            "metadata_epoch_depth": pending_actions,
+            "metadata_program_actions_pending": pending_actions,
+            "metadata_program_actions_flushed": 0,
+            "gate_trace_reserve": 1,
+            "pre_state_policy": "fresh_backend_import_per_iteration",
+            "measurement_boundary":
+                calibrate_auto.BOUNDARY_MEASUREMENT,
+            "timing_scope": calibrate_auto.BOUNDARY_TIMING_SCOPE,
+            "apply_gate_elapsed_ns": apply_elapsed_ns,
+            "boundary_finalize_elapsed_ns": finalize_elapsed_ns,
+            "boundary_finalize_invoked": True,
+            "boundary_finalization_actions": pending_actions,
+            "boundary_finalization_metadata_bytes_read":
+                metadata_bytes_read,
+            "boundary_finalization_metadata_bytes_written":
+                metadata_bytes_written,
+            "boundary_backend_finalization_elapsed_ns": (
+                finalize_elapsed_ns if pending_actions else 0.0
+            ),
+            "post_boundary_metadata_program_actions_pending": 0,
+        }
+    )
+    return result
+
+
 def cuda_finalize(
     backend: str,
     elapsed_ns: float,
@@ -414,6 +472,54 @@ class PaperAConfirmationTexTest(unittest.TestCase):
                 "PersistentSparseToDense}{1.0337}",
                 generated,
             )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationHybrid"
+                "SparseRuntimeMs}{3.349}",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationHybrid"
+                "SparseRuntimeCiLowMs}{",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationHybrid"
+                "SparseRuntimeCiHighMs}{",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationHybrid"
+                "SparseKiloGatesPerSecond}{80.619}",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationHybrid"
+                "SparseThroughputCiLow}{",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationHybrid"
+                "SparseThroughputCiHigh}{",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationAdverse"
+                "DenseKiloGatesPerSecond}{58.923}",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationHybridSpeedup}{1.853}",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationReplayRecordCount}{200}",
+                generated,
+            )
+            self.assertIn(
+                "\\newcommand{\\ConfirmationMaxRelativeLTwo}"
+                "{1.79140462e-06}",
+                generated,
+            )
 
     def test_generator_binds_unpromoted_thermal_confirmation(self) -> None:
         processed = REPOSITORY_ROOT / "data/processed/jetson"
@@ -447,10 +553,10 @@ class PaperAConfirmationTexTest(unittest.TestCase):
                 "\\newcommand{\\ConfirmationRecordCount}{200}", generated
             )
             self.assertIn(
-                "\\newcommand{\\ConfirmationHybridSpeedup}{2.371}", generated
+                "\\newcommand{\\ConfirmationHybridSpeedup}{2.456}", generated
             )
             self.assertIn(
-                "\\newcommand{\\ConfirmationAdverseSpeedup}{0.067}", generated
+                "\\newcommand{\\ConfirmationAdverseSpeedup}{0.073}", generated
             )
 
             tampered_manifest = root / "tampered-manifest.json"
@@ -623,6 +729,214 @@ class ConfirmationScheduleTest(unittest.TestCase):
             "--no-external-diagonal-support-fast-path", dense_timed
         )
 
+    def test_auto_portfolio_calibration_template_builds_command(self) -> None:
+        source_path = (
+            REPOSITORY_ROOT
+            / "configs/experiments/jetson-paper-a-confirmation.json"
+        )
+        source = json.loads(source_path.read_text(encoding="utf-8"))
+        automatic = {
+            **source["variants"][1],
+            "id": "auto",
+            "backend": "auto_cuda_cuquantum_portfolio",
+            "calibration_template": (
+                "data/processed/auto-confirmation/"
+                "{family}-{effective_seed}.json"
+            ),
+        }
+        source["variants"].append(automatic)
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "config.json"
+            config_path.write_text(json.dumps(source), encoding="utf-8")
+            config = run_paper_a_confirmation.load_config(config_path)
+
+        family = next(
+            item for item in config["families"] if item["id"] == "hybrid"
+        )
+        variant = next(
+            item for item in config["variants"] if item["id"] == "auto"
+        )
+        command = run_paper_a_confirmation.command_for(
+            Path("/runner"),
+            Path("/platform"),
+            config,
+            family,
+            variant,
+            123,
+            role=run_paper_a_confirmation.TIMED_ROLE,
+            output=Path("/output.jsonl"),
+        )
+        calibration_index = command.index("--calibration")
+        self.assertEqual(
+            Path(command[calibration_index + 1]),
+            (
+                REPOSITORY_ROOT
+                / "data/processed/auto-confirmation/hybrid-123.json"
+            ).resolve(),
+        )
+
+        for changed, message in (
+            (
+                {
+                    **automatic,
+                    "calibration_template": None,
+                },
+                "calibration_template is required",
+            ),
+            (
+                {
+                    **automatic,
+                    "calibration_template": "calibration/{family}.json",
+                },
+                "must contain",
+            ),
+        ):
+            invalid = json.loads(source_path.read_text(encoding="utf-8"))
+            invalid["variants"].append(changed)
+            with tempfile.TemporaryDirectory() as temporary:
+                invalid_path = Path(temporary) / "invalid.json"
+                invalid_path.write_text(
+                    json.dumps(invalid), encoding="utf-8"
+                )
+                with self.assertRaisesRegex(ValueError, message):
+                    run_paper_a_confirmation.load_config(invalid_path)
+
+        forbidden = json.loads(source_path.read_text(encoding="utf-8"))
+        forbidden["variants"][0]["calibration_template"] = (
+            "calibration/{family}-{effective_seed}.json"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            forbidden_path = Path(temporary) / "forbidden.json"
+            forbidden_path.write_text(
+                json.dumps(forbidden), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                ValueError, "calibration_template is not valid"
+            ):
+                run_paper_a_confirmation.load_config(forbidden_path)
+
+    def test_calibration_inventory_rejects_missing_and_changed_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variant = {
+                "id": "auto",
+                "backend": "auto_cuda_cuquantum_portfolio",
+                "calibration_template": str(
+                    root / "{family}-{effective_seed}.json"
+                ),
+            }
+            family = {"id": "hybrid"}
+            families = {"hybrid": family}
+            variants = {"auto": variant}
+            schedule = [
+                {
+                    "variant": "auto",
+                    "cell_id": "hybrid",
+                    "effective_seed": seed,
+                }
+                for seed in (11, 13)
+            ]
+            first = root / "hybrid-11.json"
+            first.write_bytes(b"first calibration")
+            with self.assertRaisesRegex(
+                ValueError, "calibration artifact is missing"
+            ):
+                run_paper_a_confirmation.build_calibration_artifact_inventory(
+                    schedule, families, variants
+                )
+
+            second = root / "hybrid-13.json"
+            second.write_bytes(b"second calibration")
+            inventory = (
+                run_paper_a_confirmation
+                .build_calibration_artifact_inventory(
+                    schedule, families, variants
+                )
+            )
+            self.assertEqual(len(inventory), 2)
+            binding = run_paper_a_confirmation.calibration_inventory_binding(
+                inventory
+            )
+            self.assertEqual(
+                binding["calibration_artifact_inventory"], inventory
+            )
+            self.assertRegex(
+                binding["calibration_artifact_inventory_sha256"],
+                r"^[0-9a-f]{64}$",
+            )
+
+            index = run_paper_a_confirmation.calibration_inventory_index(
+                inventory
+            )
+            identity = run_paper_a_confirmation.calibration_identity_for(
+                index, variant, family, 11
+            )
+            self.assertIsNotNone(identity)
+            first.write_bytes(b"changed calibration")
+            with self.assertRaisesRegex(
+                ValueError, "changed after inventory"
+            ):
+                run_paper_a_confirmation.validate_calibration_binding(
+                    {"calibration_digest": identity["calibration_digest"]},
+                    variant,
+                    family,
+                    11,
+                    identity,
+                    role_label="timed",
+                )
+
+    def test_calibration_digest_must_match_runner_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "hybrid-17.json"
+            path.write_bytes(b"hello")
+            variant = {
+                "id": "auto",
+                "backend": "auto_cuda_cuquantum_portfolio",
+                "calibration_template": str(
+                    path.parent / "{family}-{effective_seed}.json"
+                ),
+            }
+            family = {"id": "hybrid"}
+            schedule = [{
+                "variant": "auto",
+                "cell_id": "hybrid",
+                "effective_seed": 17,
+            }]
+            inventory = (
+                run_paper_a_confirmation
+                .build_calibration_artifact_inventory(
+                    schedule,
+                    {"hybrid": family},
+                    {"auto": variant},
+                )
+            )
+            identity = inventory[0]
+            self.assertEqual(
+                identity["calibration_digest"],
+                "fnv1a64:a430d84680aabd0b",
+            )
+            run_paper_a_confirmation.validate_calibration_binding(
+                {"calibration_digest": identity["calibration_digest"]},
+                variant,
+                family,
+                17,
+                identity,
+                role_label="timed",
+            )
+            with self.assertRaisesRegex(
+                ValueError, "calibration digest mismatch"
+            ):
+                run_paper_a_confirmation.validate_calibration_binding(
+                    {"calibration_digest": "fnv1a64:0000000000000000"},
+                    variant,
+                    family,
+                    17,
+                    identity,
+                    role_label="timed",
+                )
+
     def test_confirmation_config_requires_explicit_planner_and_trace_policy(
         self,
     ) -> None:
@@ -746,20 +1060,55 @@ class ConfirmationScheduleTest(unittest.TestCase):
             if item["id"] == "certificate"
         )
         valid_timed = {
+            "status": "PASS",
+            "backend": "block_sparse_cuda",
+            "precision": "fp32",
+            "platform": "jetson-thor",
+            "platform_digest": run_paper_a_confirmation.fnv1a64(
+                REPOSITORY_ROOT / "configs/platforms/jetson-thor.json"
+            ),
+            "numerical_contract": "accumulated-v1",
             "active_id_orbit_planner": True,
             "sorted_inverse_publication_fast_path": True,
             "external_diagonal_support_fast_path": True,
+            "certified_support_fast_path": True,
+            "deferred_monomial_epoch": True,
+            "affine_phase_compiler": True,
+            "block_phase_frame": True,
             "execution_policy_digest": "sha256:" + ("a" * 64),
             "execution_policy_digest_algorithm": "sha256",
             "execution_policy_digest_scope":
-                "complete_cli_backend_execution_policy_v1",
+                "complete_cli_state_evolution_policy_v3_"
+                "observer_choices_excluded",
+            "observer_evidence_policy_digest": "sha256:" + ("b" * 64),
+            "observer_evidence_policy_digest_algorithm": "sha256",
+            "observer_evidence_policy_digest_scope":
+                "complete_cli_observer_evidence_policy_v1_"
+                "sync_export_trace_choices",
             "external_diagonal_support_fast_path_commits": 0,
             "external_all_active_direct_commits": 0,
             "wire_layout": "planned",
+            "gate_schedule": "identity",
+            "internal_all_active_direct_commit": True,
+            "external_all_active_direct_commit": True,
+            "gate_scratch_reuse": True,
+            "zero_estimator_shadow": False,
+            "max_deferred_monomial_actions": 1024,
+            "per_gate_state_digest_trace_requested": False,
+            "approximation_selection_witness_requested": False,
             "trace_orbit_activity": False,
             "trace_nonzero_amplitudes": False,
             "verification_requested": False,
+            "verified_each_gate": False,
+            "final_state_verification_requested": False,
+            "verification_backend": None,
             "final_state_evidence_requested": False,
+            "primary_timing_comparable": True,
+            "timing_scope": (
+                "backend gate application loop plus explicit backend "
+                "finalization; final validation excluded"
+            ),
+            "elapsed_ns": 1.0,
             "gates_applied": 1,
             "qubits": 12,
             "block_bits": 8,
@@ -820,7 +1169,15 @@ class ConfirmationScheduleTest(unittest.TestCase):
         valid_correctness = {
             **valid_timed,
             "verification_requested": True,
+            "final_state_verification_requested": True,
+            "verification_backend": "dense_cuda",
             "final_state_evidence_requested": True,
+            "timing_scope": (
+                "backend and verification-backend gate application loops "
+                "plus explicit finalization; final exports, digest, and "
+                "comparison excluded; distribution and observable metrics "
+                "are also performed after and excluded"
+            ),
         }
         run_paper_a_confirmation.validate_phase_record(
             valid_correctness, config, certificate,
@@ -890,6 +1247,9 @@ class ConfirmationScheduleTest(unittest.TestCase):
                             "circuit_semantic_digest":
                                 f"sha256:circuit-{instance}",
                             "backend_timed_region_ns": elapsed,
+                            "elapsed_ns": (
+                                300.0 if variant == "dense" else 200.0
+                            ),
                         },
                         "replay_evidence": {
                             "circuit_semantic_digest":
@@ -916,6 +1276,12 @@ class ConfirmationScheduleTest(unittest.TestCase):
         self.assertTrue(summary["promotion_eligible"])
         family = summary["families"][0]
         self.assertEqual(family["dense_over_certificate_median"], 2.0)
+        self.assertEqual(
+            family["paired_performance"]["complete_circuit_elapsed_ns"][
+                "dense_over_certificate_median"
+            ],
+            1.5,
+        )
         self.assertIsNotNone(family["thermal_block_bootstrap"])
         self.assertEqual(
             family["crossed_bootstrap"]["method"],
@@ -1787,6 +2153,254 @@ class CalibrationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "enqueue-only"):
             calibrate_auto.build_calibration(
                 [sparse, dense], "block_sparse_cuda", "dense_cuda"
+            )
+
+    def test_calibration_accepts_exact_boundary_inclusive_pair(self) -> None:
+        sparse = boundary_measurement(
+            "block_sparse_cuda",
+            apply_elapsed_ns=5.0,
+            finalize_elapsed_ns=40.0,
+            pending_actions=1,
+        )
+        dense = boundary_measurement(
+            "dense_cuda",
+            apply_elapsed_ns=80.0,
+            finalize_elapsed_ns=0.0,
+            pending_actions=0,
+        )
+
+        result = calibrate_auto.build_calibration(
+            [sparse, dense], "block_sparse_cuda", "dense_cuda"
+        )
+
+        self.assertEqual(result["selected_record_count"], 2)
+        self.assertEqual(result["domain"]["timing_scope"],
+                         calibrate_auto.BOUNDARY_TIMING_SCOPE)
+        self.assertEqual(result["points"][0]["sparse_gate_ns"], 45.0)
+        self.assertEqual(result["points"][0]["dense_gate_ns"], 80.0)
+
+    def test_calibration_boundary_evidence_is_fail_closed(self) -> None:
+        sparse = boundary_measurement(
+            "block_sparse_cuda",
+            apply_elapsed_ns=5.0,
+            finalize_elapsed_ns=40.0,
+            pending_actions=1,
+        )
+        dense = boundary_measurement(
+            "dense_cuda",
+            apply_elapsed_ns=80.0,
+            finalize_elapsed_ns=0.0,
+            pending_actions=0,
+        )
+        invalid_cases = {
+            "missing_finalize_invocation": (
+                {**sparse, "boundary_finalize_invoked": False},
+                "boundary_finalize_invoked",
+            ),
+            "old_apply_only_scope": (
+                {
+                    **sparse,
+                    "timing_scope": "host_wall_Backend::ApplyGate",
+                },
+                "timing_scope",
+            ),
+            "pending_after_boundary": (
+                {
+                    **sparse,
+                    "post_boundary_metadata_program_actions_pending": 1,
+                },
+                "retained deferred metadata actions",
+            ),
+            "wrong_finalization_action_delta": (
+                {**sparse, "boundary_finalization_actions": 0},
+                "must exactly flush",
+            ),
+            "elapsed_decomposition_mismatch": (
+                {**sparse, "elapsed_ns": 44.0},
+                "must equal apply_gate_elapsed_ns",
+            ),
+            "zero_backend_finalize_time": (
+                {
+                    **sparse,
+                    "boundary_backend_finalization_elapsed_ns": 0.0,
+                },
+                "positive host/backend time",
+            ),
+            "backend_time_outside_host_boundary": (
+                {
+                    **sparse,
+                    "boundary_backend_finalization_elapsed_ns": 41.1,
+                },
+                "exceeds its enclosing host boundary",
+            ),
+            "pending_payload_motion": (
+                {**sparse, "data_motion": "sparse_payload_kernel"},
+                "pending metadata work is inconsistent",
+            ),
+            "pending_epoch_mismatch": (
+                {**sparse, "metadata_epoch_depth": 0},
+                "pending metadata work is inconsistent",
+            ),
+            "pending_trace_claims_prior_flush": (
+                {**sparse, "metadata_program_actions_flushed": 1},
+                "pending metadata work is inconsistent",
+            ),
+            "non_sparse_pending_work": (
+                {**sparse, "backend": "dense_cuda"},
+                "non-sparse backend fabricated",
+            ),
+        }
+
+        for name, (invalid_sparse, error_pattern) in invalid_cases.items():
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, error_pattern):
+                    calibrate_auto.build_calibration(
+                        [invalid_sparse, dense],
+                        "block_sparse_cuda",
+                        "dense_cuda",
+                    )
+
+    def test_production_calibration_requires_exact_iteration_coverage(
+        self,
+    ) -> None:
+        production_warmups = (
+            calibrate_auto.PRODUCTION_WARMUP_ITERATIONS
+        )
+        production_samples = (
+            calibrate_auto.PRODUCTION_MEASURED_ITERATIONS
+        )
+        rows: list[dict[str, object]] = []
+        for pair_order in (
+            "dense_then_sparse",
+            "sparse_then_dense",
+        ):
+            for iteration in range(production_samples):
+                for backend, apply_elapsed in (
+                    ("block_sparse_cuda", 5.0),
+                    ("dense_cuda", 80.0),
+                ):
+                    row = boundary_measurement(
+                        backend,
+                        apply_elapsed_ns=apply_elapsed,
+                        finalize_elapsed_ns=(
+                            40.0
+                            if backend == "block_sparse_cuda"
+                            else 0.0
+                        ),
+                        pending_actions=(
+                            1 if backend == "block_sparse_cuda" else 0
+                        ),
+                    )
+                    row.update(
+                        {
+                            "case_id": f"case-{pair_order}",
+                            "backend_order_protocol":
+                                "paired_mirrored_dense_sparse_v1",
+                            "backend_pair_order": pair_order,
+                            "density_order_protocol":
+                                "seeded_density_permutation_v1",
+                            "density_order_position": 0,
+                            "warmup_iterations": production_warmups,
+                            "measured_iterations": production_samples,
+                            "iteration": iteration,
+                        }
+                    )
+                    rows.append(row)
+
+        result = calibrate_auto.build_calibration(
+            rows,
+            "block_sparse_cuda",
+            "dense_cuda",
+            require_balanced_order=True,
+        )
+        self.assertEqual(result["points"][0]["samples_per_backend"], 200)
+
+        duplicate = [*rows, dict(rows[0])]
+        with self.assertRaisesRegex(ValueError, "duplicate iteration"):
+            calibrate_auto.build_calibration(
+                duplicate,
+                "block_sparse_cuda",
+                "dense_cuda",
+                require_balanced_order=True,
+            )
+
+        truncated = [
+            row
+            for row in rows
+            if not (
+                row["backend_pair_order"] == "dense_then_sparse"
+                and row["iteration"]
+                == production_samples - 1
+            )
+        ]
+        with self.assertRaisesRegex(
+            ValueError, "iteration coverage is incomplete"
+        ):
+            calibrate_auto.build_calibration(
+                truncated,
+                "block_sparse_cuda",
+                "dense_cuda",
+                require_balanced_order=True,
+            )
+
+        half_samples = [
+            {
+                **row,
+                "measured_iterations": 50,
+            }
+            for row in rows
+            if int(row["iteration"]) < 50
+        ]
+        with self.assertRaisesRegex(
+            ValueError, "exactly 10 warmups and 100 measured"
+        ):
+            calibrate_auto.build_calibration(
+                half_samples,
+                "block_sparse_cuda",
+                "dense_cuda",
+                require_balanced_order=True,
+            )
+
+    def test_production_balanced_order_rejects_apply_only_scope(
+        self,
+    ) -> None:
+        rows: list[dict[str, object]] = []
+        for pair_order in (
+            "dense_then_sparse",
+            "sparse_then_dense",
+        ):
+            for backend in ("block_sparse_cuda", "dense_cuda"):
+                row = boundary_measurement(
+                    backend,
+                    apply_elapsed_ns=10.0,
+                    finalize_elapsed_ns=0.0,
+                    pending_actions=0,
+                )
+                for field in calibrate_auto.BOUNDARY_PROOF_FIELDS:
+                    row.pop(field, None)
+                row.update(
+                    {
+                        "timing_scope": "host_wall_Backend::ApplyGate",
+                        "case_id": f"eager-{pair_order}",
+                        "backend_order_protocol":
+                            "paired_mirrored_dense_sparse_v1",
+                        "backend_pair_order": pair_order,
+                        "density_order_protocol":
+                            "seeded_density_permutation_v1",
+                        "density_order_position": 0,
+                        "measured_iterations": 1,
+                        "iteration": 0,
+                    }
+                )
+                rows.append(row)
+        with self.assertRaisesRegex(
+            ValueError, "boundary-inclusive ApplyGate-plus-Finalize"
+        ):
+            calibrate_auto.build_calibration(
+                rows,
+                "block_sparse_cuda",
+                "dense_cuda",
+                require_balanced_order=True,
             )
 
     def test_rejects_malformed_or_unpaired_measurements(self) -> None:

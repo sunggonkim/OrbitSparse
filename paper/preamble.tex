@@ -1,16 +1,72 @@
 \usepackage{usenix-2020-09}
 \usepackage{amsmath}
 \usepackage{amssymb}
+\usepackage{array}
 \usepackage{booktabs}
 \usepackage{graphicx}
 \usepackage{xspace}
 \usepackage{tikz}
 \usepackage{pgfplots}
 \usepackage{dblfloatfix}
+\usepackage{needspace}
 \usepackage{placeins}
+\usepackage{flushend}
+\hypersetup{hidelinks}
 
-\usetikzlibrary{arrows.meta,backgrounds,calc,fit,positioning}
+\usetikzlibrary{arrows.meta,calc,fit,patterns,positioning}
+\usepgfplotslibrary{groupplots}
 \pgfplotsset{compat=1.18}
+
+% Okabe--Ito colors remain distinct in grayscale and common color-vision
+% deficiencies.  The plots use direct labels and shapes as redundant cues.
+\definecolor{OrbitBlue}{RGB}{0,114,178}
+\definecolor{OrbitOrange}{RGB}{213,94,0}
+\definecolor{OrbitGray}{RGB}{72,72,72}
+\definecolor{OrbitLightGray}{RGB}{215,215,215}
+\definecolor{OrbitPaleBlue}{RGB}{231,242,249}
+\definecolor{OrbitPaleOrange}{RGB}{252,235,224}
+
+\pgfplotsset{
+  orbit axis/.style={
+    scale only axis,
+    axis line style={OrbitGray,line width=0.55pt},
+    tick style={OrbitGray,line width=0.45pt},
+    tick label style={font=\footnotesize},
+    label style={font=\footnotesize},
+    title style={font=\footnotesize\bfseries},
+    ymajorgrids=true,
+    xmajorgrids=false,
+    grid style={OrbitLightGray,line width=0.30pt},
+    legend style={
+      font=\footnotesize,
+      draw=none,
+      fill=none,
+      cells={anchor=west}
+    }
+  },
+  orbit automatic/.style={
+    OrbitBlue,
+    solid,
+    line width=1.15pt,
+    mark=*,
+    mark size=2.7pt
+  },
+  orbit dense/.style={
+    OrbitGray,
+    solid,
+    line width=1.15pt,
+    mark=square,
+    mark size=2.8pt,
+    mark options={fill=white,line width=0.9pt}
+  },
+  orbit sparse/.style={
+    OrbitOrange,
+    densely dashed,
+    line width=1.15pt,
+    mark=triangle*,
+    mark size=3.0pt
+  }
+}
 
 \makeatletter
 \renewcommand{\@openbib@code}{%
@@ -20,5 +76,7 @@
 }
 \makeatother
 
-\newcommand{\system}{\textsf{OrbitSparse}\xspace}
+\newcommand{\system}{\textsf{OrbitScale}\xspace}
+\newcommand{\engine}{\textsf{OrbitScale}\xspace}
+\newcommand{\localengine}{single-GPU execution engine\xspace}
 \newcommand{\code}[1]{\texttt{#1}}

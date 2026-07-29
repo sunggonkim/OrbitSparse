@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "experiment": "orbitscale-mpi-transport-calibration-v1",
+  "benchmark_schema": "sparseq.orbitscale.mpi_transport_calibration.v1",
+  "claim_scope": "same-host process-transport calibration only; not end-to-end, not multi-node, not physical network",
+  "runner": {
+    "binary_name": "orbitscale_mpi_transport_bench",
+    "rank_count": 2,
+    "warmup_repetitions": 20,
+    "measured_repetitions": 100,
+    "semantic_payload_bytes": [
+      64,
+      4096,
+      65536,
+      1048576
+    ],
+    "semantic_message_counts": [
+      1,
+      4,
+      16
+    ],
+    "subprocess_timeout_seconds": 900,
+    "environment": {
+      "LANG": "C",
+      "LC_ALL": "C",
+      "PYTHONHASHSEED": "0",
+      "TZ": "UTC"
+    }
+  },
+  "transports": [
+    {
+      "name": "vader_shared_memory",
+      "transport_label": "vader_shared_memory",
+      "mpirun_args": [
+        "--oversubscribe",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader"
+      ]
+    },
+    {
+      "name": "tcp_loopback",
+      "transport_label": "tcp_loopback",
+      "mpirun_args": [
+        "--oversubscribe",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,tcp",
+        "--mca",
+        "btl_tcp_if_include",
+        "lo"
+      ]
+    }
+  ],
+  "capabilities": {
+    "rank_count": 2,
+    "node_count": 1,
+    "gpu_count": 1,
+    "host_buffer": true,
+    "same_host_process_transport": true,
+    "cuda_aware": false,
+    "nccl": false,
+    "nvlink": false,
+    "multi_node": false,
+    "orbitscale_end_to_end": false,
+    "physical_ownership_data_plane": false,
+    "process_transport_time_measured": true,
+    "network_time_measured": false
+  },
+  "model": {
+    "formula": "t_ns = intercept + alpha * payload_bytes + beta * mpi_messages",
+    "response": "sample_one_way_equivalent_ns",
+    "payload_predictor": "semantic_payload_bytes_per_direction",
+    "message_predictor": "semantic_message_count_per_direction",
+    "fit_interpretation": "local least-squares descriptive calibration; alpha and beta are not causal effects",
+    "controller_use_scope": "same-host process-transport calibration only; not end-to-end, not multi-node, not physical network"
+  }
+}

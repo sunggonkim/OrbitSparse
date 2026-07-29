@@ -1,13 +1,20 @@
+\long\def\OrbitScaleLegacyBackground{%
 \section{Background and Motivation}
 \label{sec:background}
 
-\subsection{State-vector gate orbits}
+\subsection{Two separate questions}
 
-Let $\psi\in\mathbb{C}^{2^n}$ be an $n$-qubit state.  A one-target gate with
-target $t$ transforms pairs
-$\{\psi_i,\psi_{i\oplus 2^t}\}$; a two-target gate transforms groups of four.
-We call each such group a \emph{gate orbit}.  Controls restrict which orbits
-are eligible, but do not change the key invariant:
+Sparse simulation must answer a correctness question and a cost question.
+Correctness asks whether a gate can read any omitted amplitude.  Cost asks
+whether executing the legal sparse path is cheaper than dense execution.
+Prediction may answer the second question, but never the first.
+
+Let \(\psi\in\mathbb{C}^{2^n}\) be an \(n\)-qubit state.  A one-target gate
+transforms pairs
+\(\{\psi_i,\psi_{i\oplus 2^t}\}\); a two-target gate transforms groups of four.
+Let \(O\) be the amplitude indices in the one to four blocks the gate may read
+or write, and let \(U_O\) be the gate restricted to those indices.  Work can be
+skipped only when every affected input is zero:
 
 \begin{equation}
   \left(\forall x\in O,\;\psi_x=0\right)
@@ -15,79 +22,188 @@ are eligible, but do not change the key invariant:
   \label{eq:orbit-zero}
 \end{equation}
 
-Thus, an entire orbit with zero input can be omitted.  Inspecting fewer inputs
-cannot establish Eq.~\ref{eq:orbit-zero} and is not a valid pruning rule.
-Figure~\ref{fig:orbit-safety} illustrates the unsafe one-sided case.
+Eq.~\ref{eq:orbit-zero} requires checking all affected inputs; checking only
+one is insufficient.  A mixing gate may
+move mass into a previously absent block, while interference may create a new
+zero.  Figure~\ref{fig:orbit-safety} shows the rule directly: if one affected
+input is nonzero, the gate must compute both outputs.
 
 \input{figures/orbit-safety}
 
-\subsection{Block representation}
+\subsection{Block-sparse storage}
 
-\system partitions the state into $L=2^{n-b}$ logical blocks of $B=2^b$
-amplitudes.  Planner-on stores only the $A$ active IDs, compact slots, exact
-phase tags, and a radix-sorted sparse inverse; an absent ID is an unallocated
-zero block.  With $s$ bytes per amplitude, persistent cost is
+\system divides the state into \(L=2^{n-b}\) blocks of
+\(B=2^b\) amplitudes.  Sparse mode stores the IDs and values of only the
+\(A\) nonzero blocks, plus a compact lookup.  With \(s\) bytes per amplitude,
+the requested bytes are
 
 \begin{equation}
-  \begin{aligned}
-  M_{\mathrm{sparse}} ={}&
-    A B s + M_{\mathrm{ID}}(A) + M_{\mathrm{inv}}(A) \\
-    &+ M_{\mathrm{phase}}(A) + M_{\mathrm{frame}} + M_{\mathrm{aux}},
-  \end{aligned}
+  M_{\mathrm{sparse}}
+    = A B s + M_{\mathrm{metadata}}(A) + M_{\mathrm{fixed}},
   \label{eq:memory}
 \end{equation}
 
-The first three metadata terms are linear in $A$; the bounded affine--phase
-frame is independent of $L$.  Peak memory additionally includes candidate
-payload/IDs, exact flags, radix-sort and scan workspace, and the next inverse:
-compaction sorts IDs, exact-marks, scans, scatters, validates, then publishes.
-Planner-on initialization, sparse import, trace, lookup, and publication avoid
-a dense $O(L)$ directory.  The planner-off ablation instead keeps an
-eight-byte entry per logical block and can need two directories during
-publication.  Dense import/export and conversion remain $O(2^n)$.  Requested
-radix inputs, CUB workspace, and validation storage are accounted; physical
-allocator rounding and setup/import peaks remain audit items.  Because the
-CLI defaults to planner-off, every campaign records the exercised policy.
+where \(M_{\mathrm{metadata}}(A)=O(A)\).  Temporary output and sorting
+workspace contribute to peak requested bytes.  Sparse mode
+therefore saves memory only when \(A\ll L\); converting the complete state to
+cuStateVec remains \(O(2^n)\).
 
-\subsection{Exactness boundary}
+\subsection{When sparsity stops paying}
 
-Exact mode never intentionally drops a nonzero amplitude: $+0$ and $-0$ are
-zero, whereas finite subnormals, NaN, and infinity are active; gate matrices
-must be finite and unitary.  ``Exact'' concerns pruning semantics, not removal
-of FP32/FP64 rounding.  Approximate mode deletes measured low-mass blocks only
-through the ledger below.  A CPU amplitude-top-$k$ oracle checks the same
-ledger at scalar granularity, but its GPU payload is not implemented; noise,
-mid-circuit measurement, truncating basis adaptation, and lossy coding also
-remain outside the execution path.
+At low density, skipped values and arithmetic can outweigh lookup and sorting.
+At high density, the sparse path performs nearly dense
+arithmetic while retaining irregular metadata and may require both
+representations during conversion.  The one-way switch first checks
+requested bytes and then compares the same upcoming gates on both paths:
+\[
+  M_{\mathrm{sparse}} \ge M_{\mathrm{dense}}
+  \Longrightarrow \text{switch to dense}.
+\]
+All planning, conversion, and finalization cost belongs in that comparison.
+A failed conversion keeps the sparse source.
 
-\subsection{Neural zeros and accuracy-budgeted quantum zeros}
+\newcommand{\OrbitSparseEmulatorBackground}{%
+\subsection{Emulator update checks are not numerical accuracy}
 
-A ReLU dataflow can consume a known zero without its downstream dot product;
-quantum execution has no such elementwise absorber.  A one-/two-target
-unitary combines two/four complex inputs, so an empty member may receive mass
-and nonzero members may cancel.  An AI-style predictor may guide layout,
-prefetch, workspace, or backend choice, but exact omission still requires
-Eq.~\ref{eq:orbit-zero} or a stronger semantic certificate.
+The local GPU does not need a distributed owner.  We nevertheless use an
+in-process logical-rank emulator to check future multi-rank updates:
+one logical owner processes each gate group and publishes all outputs or
+none.  A missing listed input is unknown, not zero.  The emulator invokes no
+transport and reads no amplitudes, so its checks are emulator update evidence rather
+than evidence for Eq.~\ref{eq:orbit-zero} or physical scaling.
+}
+}
 
-Approximate execution uses a separate contract.  For normalized reference and
-approximate states, we define
+\section{Background and Motivation}
+\label{sec:background}
+
+\subsection{Full-state and sparse execution}
+
+An \(n\)-qubit pure state is a vector
+\begin{equation}
+  \lvert\psi\rangle =
+  \sum_{i=0}^{2^n-1} \alpha_i\lvert i\rangle ,
+  \qquad
+  \sum_i\lvert\alpha_i\rvert^2=1 .
+  \label{eq:state-vector}
+\end{equation}
+A conventional state-vector simulator assigns a fixed memory location to
+every \(\alpha_i\).  Applying a one-qubit gate repeatedly multiplies pairs of
+amplitudes by a \(2\times2\) matrix; a two-qubit gate operates on groups of
+four.  The contiguous layout gives regular memory access and maps well to
+vendor kernels.  It also requires \(\Theta(2^n)\) storage even if only a small
+set of amplitudes is nonzero.
+
+\system partitions the vector into blocks of \(2^b\) consecutive amplitudes.
+For a block number \(j\), let
+\[
+  B_j = (\alpha_{j2^b},\ldots,\alpha_{(j+1)2^b-1}).
+\]
+The sparse path stores a sorted array of block numbers and a packed array of
+the corresponding \(B_j\) values.  A missing block number means every value
+in that block is exactly zero.  If \(k\) of the \(2^{n-b}\) logical blocks are
+nonzero, the payload is \(\Theta(k2^b)\), plus block IDs and temporary packing
+space.  The savings can be large when \(k\ll2^{n-b}\); the costs are lookup,
+irregular access, output marking, and compaction.
+
+cuStateVec represents the other side of the tradeoff.  It retains the
+complete contiguous state and uses highly optimized GPU kernels
+~\cite{cuquantum2026}.  It cannot skip an absent block because no block is
+absent, but it avoids sparse metadata and gives each gate a regular address
+calculation.  \system treats this path as a first-class execution choice, not
+as an emergency fallback.
+
+\subsection{What exact skipping requires}
+
+A sparse representation is useful only if omission cannot change the
+mathematical state.  Consider one independent set of input blocks coupled by
+a gate.  A one-target set contains at most two partner blocks and a two-target
+set contains at most four.  The gate may induce many such sets across the
+whole state; the bound is per set, not per circuit.
+
+The sparse path starts from every stored input block, derives all partner
+block numbers in its set, and looks up every partner.  It then applies the
+following rule:
+\begin{equation}
+  \text{skip a set}
+  \quad\Longleftrightarrow\quad
+  \forall B_j\text{ in the set},\;B_j=\mathbf{0}.
+  \label{eq:skip-rule}
+\end{equation}
+If the condition is false, the implementation computes all outputs for that
+set, even when only one input block was stored.  It removes an output block
+only after every amplitude in that output compares equal to exact zero.  A
+failed allocation or kernel does not replace the current state.
+
+The initial state satisfies the representation rule: the block containing
+\(\lvert0\cdots0\rangle\) is stored and all other blocks are zero.  Assuming
+the rule before a gate, complete enumeration of each input set and complete
+calculation of its outputs preserve it after the gate.  Induction therefore
+gives the same mathematical dense state for the whole circuit.  Floating-point
+kernels can still round differently, which is why Section~\ref{sec:evaluation}
+measures complete-state error rather than claiming bitwise identity.
+Performance never authorizes deletion.
+
+\subsection{Why one path is insufficient}
+
+The two representations trade avoided work against sparse overhead.  That
+tradeoff appears directly in the held-out final-v7 runs.
+Figure~\ref{fig:motivation-runtime} compares the two fixed paths before
+Automatic is considered.  Sparse execution is \(2.80\times\) faster than
+cuStateVec on Reversible and \(1.06\times\) faster on Mixed.  It is
+\(2.49\times\) slower on QFT and \(5.80\times\) slower on Random.  The same
+GPU, precision, qubit count, timer, and circuit instances are used within
+each comparison.
+
+\input{figures/motivation-runtime}
+
+This result rules out a paper design that simply declares either
+representation universally superior.  It also motivates a pre-run choice:
+the costly error would be to run a path that is clearly unsuitable for the
+circuit.  A useful rule need not predict every microarchitectural detail to
+avoid that outcome, but its behavior must be evaluated against both direct
+paths.
+
+\subsection{Reader-facing measurement contract}
+
+We use three result names throughout the paper.
+
+\begin{itemize}
+  \item \textbf{Accuracy} is complete-final-state relative \(L_2\) error plus
+        exact agreement on which blocks are nonzero.
+  \item \textbf{Runtime} is elapsed time from immediately before the choice
+        through selected-path setup, all gates, synchronization, and
+        completion.
+  \item \textbf{Throughput} is the applied gate count divided by that same
+        Runtime, reported as thousand gates/s.
+\end{itemize}
+
+Circuit parsing, result serialization, and Accuracy checking are excluded
+from both Automatic and direct-path timers.  These operations are necessary
+for an experiment but are not part of GPU circuit execution, and including
+them would hide the path difference behind common host work.  In contrast,
+the choice and selected-path setup are work a user of Automatic cannot avoid,
+so excluding them would overstate performance.
+
+\newcommand{\OrbitSparseApproximationBackground}{%
+\subsection{Approximation is outside this paper}
+
+Exact mode never deliberately deletes a nonzero amplitude.  Different
+floating-point kernels may still round differently.  For completeness, the
+unevaluated approximation API defines normalized-state accuracy as
 \begin{equation}
   F(\psi,\widehat{\psi}) =
   \left|\langle\psi\mid\widehat{\psi}\rangle\right|^2 .
   \label{eq:fidelity}
 \end{equation}
-Removing squared norm mass $\delta_i$ and renormalizing gives adjacent-state
-fidelity $1-\delta_i$.  Unitary invariance and the trace-distance triangle
-inequality give the conservative ledger
+If a sequence removes squared masses \(\delta_i\), its conservative boundary
+is
 \begin{equation}
   \sqrt{1-F_{\mathrm{final}}}
     \leq \sum_i \sqrt{\delta_i}.
   \label{eq:error-ledger}
 \end{equation}
-Thus a policy may spend at most $\sqrt{1-F_{\min}}$: the budgets for
-$F_{\min}=0.9999,0.99,0.95,0.90$ are $0.01,0.10,0.2236,0.3162$.
-This conservative bound is not achieved fidelity.  A fully tracked basis
-change is exact when all later gates and outputs are conjugated; coefficient
-deletion spends budget.  Unlike the legacy final-only smoke, implemented C9
-correctness replays every gate and separately compares the final state
-against CPU dense for \(q\le24\) (Section~\ref{sec:implementation}).
+These equations define an unused API boundary, not a contribution or measured
+result.  Reported accuracy instead compares complete final states with dense
+references as described in Section~\ref{sec:implementation}.
+}

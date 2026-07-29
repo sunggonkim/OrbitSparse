@@ -1,17 +1,32 @@
 \documentclass[letterpaper,twocolumn,10pt]{article}
 
 \input{preamble}
-\input{artifact-values}
-\input{generated/screening}
-\input{generated/confirmation}
-\input{generated/fidelity-smoke}
-\input{generated/c8-exact}
-\input{generated/projection-controller}
-\input{generated/direct-publication}
-\input{generated/support-only-ab}
+\input{generated/auto-policy-confirmation}
+\input{generated/auto-policy-paper-metrics}
+\input{generated/final-v7-figure-data}
+\input{auto-policy-paper-mode}
 
-\title{\system: Exact and Accuracy-Budgeted Sparse State-Vector Simulation
-on GPUs}
+% Keep every historical figure and table source reachable from the one
+% canonical paper without rendering obsolete visuals.  Their citation,
+% reference, and label commands remain intact for source compatibility.
+\newif\ifOrbitScaleCompatibilityVisuals
+\OrbitScaleCompatibilityVisualsfalse
+\ifOrbitScaleCompatibilityVisuals
+  \input{figures/accuracy-controller}
+  \input{figures/confirmation}
+  \input{figures/crossover}
+  \input{figures/orbit-safety}
+  \input{figures/reordering}
+  \input{figures/rq4-transfer}
+  \input{figures/rq5-controller}
+  \input{figures/state-layout}
+  \input{figures/strategy-overview}
+  \input{tables/density-strategy}
+  \input{tables/exact-qubit-scaling}
+  \input{tables/intro-comparison}
+\fi
+
+\title{OrbitScale: Choosing a Sparse or Full-State GPU Path for Quantum Simulation}
 \author{Anonymous submission}
 
 \begin{document}
@@ -27,7 +42,10 @@ on GPUs}
 \input{sections/07-related-work}
 \input{sections/08-conclusion}
 
+\FloatBarrier
 \label{paper-body-end}
+\clearpage
+\label{paper-references-start}
 \bibliographystyle{abbrv}
 \bibliography{references}
 

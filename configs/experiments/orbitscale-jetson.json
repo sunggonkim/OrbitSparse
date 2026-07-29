@@ -1,0 +1,378 @@
+{
+  "schema_version": 2,
+  "experiment": "orbitscale-jetson-v2",
+  "decision_contract": "docs/experiment-matrix.md",
+  "predecessor_evidence": {
+    "experiment": "orbitscale-jetson-v1",
+    "campaign": "20260727-evidence-primary-v4",
+    "raw_manifest_digest": "sha256:51ea3c57e64532c083d2718528806c020f6052aa0addb3433b52d89303567572",
+    "raw_inventory_digest": "sha256:024c6c4e34edfb5ae8c320b63857bb399481f1c24e3cc361ab2b1aed5b63f56e",
+    "processed_manifest_digest": "sha256:70455470b22db0c89be698d05474c1eb82492eb9068cc786ec3a844fc9bf6808",
+    "eligibility": "development_only_excluded_from_v2_aggregates"
+  },
+  "runner": {
+    "binary_name": "orbitscale-run",
+    "controller_version": "orbitscale-certified-owner-controller-v3",
+    "subprocess_timeout_seconds": 1800,
+    "ctest_timeout_seconds": 3600,
+    "gzip_threshold_bytes": 1048576,
+    "environment": {
+      "LC_ALL": "C",
+      "LANG": "C",
+      "TZ": "UTC",
+      "PYTHONHASHSEED": "0"
+    },
+    "network_time_scope": "not_measured",
+    "traffic_scope": "emulated_semantic_state_bytes_and_messages",
+    "policy_coefficients": {
+      "uniform_remote_distance_cost": 1,
+      "ring_hop_distance_cost": 1,
+      "hierarchy_intra_group_distance_cost": 1,
+      "hierarchy_inter_group_distance_cost": 4,
+      "fallback_density_guard_enabled": true,
+      "fallback_density_numerator": 1,
+      "fallback_density_denominator": 2,
+      "fallback_routed_byte_weight": 1,
+      "fallback_message_weight": 1,
+      "fallback_migration_byte_weight": 1,
+      "fallback_rank_imbalance_weight": 1,
+      "fallback_metadata_byte_weight": 1,
+      "fallback_conversion_byte_weight": 1,
+      "fallback_minimum_savings": 1,
+      "metadata_bytes_per_block": 32,
+      "metadata_bytes_per_orbit": 32,
+      "controller_base_time_ns": 1,
+      "controller_time_per_orbit_ns": 1,
+      "controller_time_per_lookahead_orbit_ns": 1
+    },
+    "policy_definitions": {
+      "static_sparse_owner": {
+        "mapping": "stable_fnv1a64_logical_block_mapping",
+        "mapping_domain": "sparseq-static-sparse-logical-block-owner-v1"
+      },
+      "full_replica_sparse": {
+        "replication_rule": "replicate_complete_active_support",
+        "charged_payloads": "every present output block to rank_count_minus_one peers, plus initial present support once",
+        "evidence_scope": "canonical_executor_traffic_upper_bound",
+        "independent_replica_execution": "not_implemented",
+        "zero_synchronization_replica_claim": "not_claimed"
+      },
+      "certified_orbit_ownership": {
+        "implemented_action_model": "canonical_owner_selection_with_authoritative_migration",
+        "open_action_candidates": [
+          "explicit_keep",
+          "route_without_migration",
+          "explicit_co_locate",
+          "short_lived_read_replica"
+        ]
+      }
+    },
+    "local_calibration": {
+      "cuda_gate_binary": "cuda_gate_bench",
+      "conversion_binary": "cuda_custatevec_conversion_bench",
+      "mechanism_binary": "orbitscale_mechanism_bench",
+      "gate_cases": [
+        "diagonal_external",
+        "monomial_external",
+        "mixing_internal"
+      ],
+      "conversion_densities": [0.125, 0.5, 1.0],
+      "mechanism_cases": [
+        {
+          "name": "ownership-directory",
+          "workload": "affine-reversible",
+          "depth": 6,
+          "adaptive_controller": "default",
+          "allow_no_fallback": true
+        },
+        {
+          "name": "adaptive-fallback",
+          "workload": "hadamard-rich",
+          "depth": 18,
+          "adaptive_controller": "default",
+          "allow_no_fallback": false
+        }
+      ],
+      "mechanism_minimum_warmups": 5,
+      "mechanism_minimum_repetitions": 10,
+      "required_separated_fields": [
+        "local_cuda_kernel_time_ns",
+        "metadata_time_ns",
+        "directory_time_ns",
+        "ownership_directory_protocol_residual_time_ns",
+        "committed_view_validation_time_ns",
+        "controller_time_ns",
+        "policy_replay_time_ns",
+        "conversion_time_ns",
+        "conversion_bytes",
+        "conversion_accounted_simultaneous_allocation_bytes",
+        "adaptive_conversion_time_ns",
+        "adaptive_conversion_bytes",
+        "adaptive_accounted_simultaneous_sparse_dense_resident_bytes",
+        "adaptive_accounted_conversion_process_allocation_bytes"
+      ]
+    },
+    "ctest_names": [
+      "test_gate_epoch",
+      "test_gate_semantic_exactness",
+      "test_certified_ownership",
+      "test_exact_orbit_executor",
+      "test_orbit_policy",
+      "test_orbit_evidence",
+      "test_virtual_rank_backend",
+      "test_orbitscale_adaptive_backend",
+      "test_orbitscale_cli"
+    ],
+    "fault_gate": {
+      "suites": [
+        {
+          "name": "certified_ownership",
+          "ctest": "test_certified_ownership",
+          "virtual_ranks": [2, 4, 8],
+          "faults": [
+            "delay",
+            "duplicate",
+            "reorder",
+            "drop",
+            "stale_generation",
+            "stale_payload_version",
+            "checksum_corruption",
+            "migrate_during_transaction"
+          ]
+        },
+        {
+          "name": "virtual_rank_backend",
+          "ctest": "test_virtual_rank_backend",
+          "virtual_ranks": [2, 4, 8],
+          "faults": [
+            "delay_route",
+            "delay_acknowledgement",
+            "duplicate_route",
+            "duplicate_execution",
+            "duplicate_acknowledgement",
+            "reorder_execute_before_prepare",
+            "drop_route",
+            "drop_acknowledgement",
+            "stale_generation",
+            "stale_owner_epoch",
+            "stale_fencing_token",
+            "wrong_payload_version",
+            "checksum_corruption",
+            "wrong_block_id",
+            "target_allocation_failure",
+            "migration_transfer_failure",
+            "migration_during_transaction",
+            "incomplete_directory",
+            "support_directory_digest_mismatch",
+            "partial_epoch_prepare",
+            "false_zero_proposal"
+          ]
+        }
+      ],
+      "scope": "deterministic CTest fault-template coverage, not workload-by-seed campaign fault cells; excluded from no-fault semantic traffic ratios"
+    }
+  },
+  "workloads": [
+    {
+      "name": "affine-reversible",
+      "role": "sustained_sparse",
+      "active_qubits": 4,
+      "epochs": 16,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "phase-heavy",
+      "role": "sustained_sparse",
+      "active_qubits": 6,
+      "epochs": 16,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "monomial-local-mixing-hybrid",
+      "role": "sustained_sparse",
+      "active_qubits": 4,
+      "epochs": 16,
+      "generator_rule": "fixed_monomial_epoch_length",
+      "generator_epoch_length": 16
+    },
+    {
+      "name": "fixed-hamming",
+      "role": "conservation_structured",
+      "active_qubits": 4,
+      "epochs": 16,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "controlled-mixing",
+      "role": "bounded_support_transition",
+      "active_qubits": 6,
+      "epochs": 16,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "qft-seeded",
+      "role": "sparse_to_dense",
+      "active_qubits": 6,
+      "epochs": 16,
+      "generator_rule": "fixed_seeded_qft_requested_depth_ignored"
+    },
+    {
+      "name": "hadamard-prefix",
+      "role": "sparse_to_dense",
+      "active_qubits": 18,
+      "epochs": 16,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "random",
+      "role": "adversarial_dense",
+      "active_qubits": 6,
+      "epochs": 16,
+      "generator_rule": "random_layers_requested_depth"
+    },
+    {
+      "name": "qaoa-ring",
+      "role": "adversarial_dense",
+      "active_qubits": 6,
+      "epochs": 16,
+      "generator_rule": "qaoa_layers_ceil_requested_depth_over_5q"
+    }
+  ],
+  "profiles": {
+    "smoke": {
+      "promotable": false,
+      "qubits": [4],
+      "depths": [2],
+      "seeds": [41],
+      "precisions": ["fp64"],
+      "block_bits": [2],
+      "virtual_ranks": [2],
+      "topologies": ["ring"],
+      "controller_horizons": [1],
+      "workloads": ["affine-reversible", "qft-seeded"],
+      "timing_mode": "zero",
+      "semantic_repetitions": 1,
+      "timing_warmups": 0,
+      "timing_measured_repetitions": 1,
+      "gzip_threshold_bytes": 0
+    },
+    "correctness-small": {
+      "promotable": false,
+      "qubits": [8, 12],
+      "depths": [32, 96],
+      "seeds": [11, 41, 73, 101, 149],
+      "precisions": ["fp64", "fp32"],
+      "block_bits": [4, 6],
+      "virtual_ranks": [2, 4, 8],
+      "topologies": ["uniform"],
+      "controller_horizons": [1, 4],
+      "workloads": [
+        "affine-reversible",
+        "phase-heavy",
+        "monomial-local-mixing-hybrid",
+        "fixed-hamming",
+        "controlled-mixing",
+        "qft-seeded",
+        "hadamard-prefix",
+        "random",
+        "qaoa-ring"
+      ],
+      "timing_mode": "zero",
+      "semantic_repetitions": 1,
+      "timing_warmups": 0,
+      "timing_measured_repetitions": 1
+    },
+    "evidence-primary": {
+      "promotable": true,
+      "qubits": [18],
+      "depths": [256],
+      "seeds": [211, 223, 227, 229, 233],
+      "precisions": ["fp64"],
+      "block_bits": [8],
+      "virtual_ranks": [2, 4, 8],
+      "topologies": ["ring", "two_group_hierarchical"],
+      "controller_horizons": [1, 4, 8],
+      "workloads": [
+        "affine-reversible",
+        "phase-heavy",
+        "monomial-local-mixing-hybrid",
+        "fixed-hamming",
+        "controlled-mixing",
+        "qft-seeded",
+        "hadamard-prefix",
+        "random",
+        "qaoa-ring"
+      ],
+      "timing_mode": "measured",
+      "semantic_repetitions": 1,
+      "timing_warmups": 5,
+      "timing_measured_repetitions": 10,
+      "timing_protocol_scope": "declared_local_kernel_calibration; one canonical semantic trace is retained and replayed for every policy/topology/horizon"
+    },
+    "sensitivity": {
+      "promotable": false,
+      "qubits": [20, 22],
+      "depths": [128, 512],
+      "seeds": [41, 101],
+      "precisions": ["fp32", "fp64"],
+      "block_bits": [8, 12],
+      "virtual_ranks": [2, 4, 8],
+      "topologies": ["ring", "two_group_hierarchical"],
+      "controller_horizons": [4, 8],
+      "workloads": [
+        "affine-reversible",
+        "phase-heavy",
+        "monomial-local-mixing-hybrid",
+        "fixed-hamming",
+        "controlled-mixing",
+        "qft-seeded",
+        "hadamard-prefix",
+        "random",
+        "qaoa-ring"
+      ],
+      "timing_mode": "measured",
+      "semantic_repetitions": 1,
+      "timing_warmups": 5,
+      "timing_measured_repetitions": 10,
+      "timing_protocol_scope": "additive robustness sensitivity; absence is reported as NOT_RUN and does not change the primary go/no-go verdict"
+    }
+  },
+  "decision_rule": {
+    "maximum_traffic_ratio": 0.5,
+    "minimum_passing_sustained_sparse_families": 2,
+    "sustained_sparse_families": [
+      "affine-reversible",
+      "phase-heavy",
+      "monomial-local-mixing-hybrid"
+    ],
+    "fallback_required_families": [
+      "qft-seeded",
+      "hadamard-prefix",
+      "random",
+      "qaoa-ring"
+    ],
+    "required_policies": [
+      "dense_static_range_partition",
+      "static_sparse_owner",
+      "full_replica_sparse",
+      "topology_blind_active_routing",
+      "certified_orbit_ownership",
+      "sparse_to_dense_fallback"
+    ],
+    "required_zero_violation_fields": [
+      "false_zero_violations",
+      "duplicate_kernel_invocations",
+      "double_execution_violations",
+      "accepted_stale_messages",
+      "accepted_wrong_version_messages",
+      "lost_updates",
+      "authoritative_owner_conflicts",
+      "present_without_owner",
+      "unfenced_stale_writes",
+      "partial_epoch_publications",
+      "support_directory_digest_mismatches",
+      "absent_payload_objects",
+      "absent_directory_entries"
+    ]
+  }
+}

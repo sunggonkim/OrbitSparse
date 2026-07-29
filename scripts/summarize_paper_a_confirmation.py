@@ -761,6 +761,7 @@ def summarize(
         pairs.setdefault(pair_id, []).append(record)
 
     ratios_by_family: dict[str, list[tuple[int, int, float]]] = {}
+    elapsed_ratios_by_family: dict[str, list[tuple[int, int, float]]] = {}
     grouped_records: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
     execution_samples: dict[
         tuple[str, str, str], dict[str, Any] | None
@@ -841,6 +842,19 @@ def summarize(
         _require(isinstance(dense_ns, (int, float)) and dense_ns > 0
                  and isinstance(certificate_ns, (int, float)) and certificate_ns > 0,
                  f"{pair_id}: invalid timed-region duration")
+        dense_elapsed_ns = dense_timed.get("elapsed_ns")
+        certificate_elapsed_ns = certificate_timed.get("elapsed_ns")
+        _require(
+            isinstance(dense_elapsed_ns, (int, float))
+            and not isinstance(dense_elapsed_ns, bool)
+            and math.isfinite(float(dense_elapsed_ns))
+            and float(dense_elapsed_ns) > 0.0
+            and isinstance(certificate_elapsed_ns, (int, float))
+            and not isinstance(certificate_elapsed_ns, bool)
+            and math.isfinite(float(certificate_elapsed_ns))
+            and float(certificate_elapsed_ns) > 0.0,
+            f"{pair_id}: invalid complete-circuit elapsed duration",
+        )
         family = dense.get("family")
         block = dense.get("thermal_block")
         instance = dense.get("instance_seed")
@@ -854,6 +868,13 @@ def summarize(
         )
         ratios_by_family.setdefault(family, []).append(
             (block, instance, float(dense_ns) / float(certificate_ns))
+        )
+        elapsed_ratios_by_family.setdefault(family, []).append(
+            (
+                block,
+                instance,
+                float(dense_elapsed_ns) / float(certificate_elapsed_ns),
+            )
         )
         for variant, member in variants.items():
             grouped_records.setdefault((family, str(variant)), []).append(
@@ -986,6 +1007,24 @@ def summarize(
                 hashlib.sha256(family.encode()).digest()[:8], "big"
             ),
         )
+        elapsed_entries = elapsed_ratios_by_family.get(family)
+        _require(
+            isinstance(elapsed_entries, list)
+            and len(elapsed_entries) == len(entries),
+            f"{family}: incomplete complete-circuit elapsed ratios",
+        )
+        elapsed_by_cell: dict[tuple[int, int], list[float]] = {}
+        for block, instance, ratio in elapsed_entries:
+            elapsed_by_cell.setdefault((block, instance), []).append(ratio)
+        elapsed_bootstrap = bootstrap_crossed_median(
+            elapsed_by_cell,
+            seed=int.from_bytes(
+                hashlib.sha256(
+                    f"{family}:complete-circuit-elapsed".encode()
+                ).digest()[:8],
+                "big",
+            ),
+        )
         if len(blocks) < 5:
             promotion_reasons.append(f"{family}: fewer than five thermal blocks")
         if len(instances) < 5:
@@ -1066,6 +1105,29 @@ def summarize(
             "paired_records": len(entries),
             "thermal_blocks": blocks,
             "instance_seeds": instances,
+            "paired_performance": {
+                "complete_circuit_elapsed_ns": {
+                    "dense_over_certificate_median": median(
+                        ratio for _, _, ratio in elapsed_entries
+                    ),
+                    "crossed_bootstrap": elapsed_bootstrap,
+                    "scope": (
+                        "timed.elapsed_ns: complete gate sequence and "
+                        "finalization; parsing, trace collection, export, "
+                        "and correctness replay excluded"
+                    ),
+                },
+                "backend_timed_region_ns": {
+                    "dense_over_certificate_median": median(
+                        ratio for _, _, ratio in entries
+                    ),
+                    "crossed_bootstrap": bootstrap,
+                    "scope": "timed.backend_timed_region_ns",
+                },
+            },
+            # Legacy backend-region fields retained for existing artifact
+            # consumers.  Paper runtime claims must use paired_performance/
+            # complete_circuit_elapsed_ns instead.
             "dense_over_certificate_median": median(
                 ratio for _, _, ratio in entries
             ),

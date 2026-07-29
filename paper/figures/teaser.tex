@@ -1,0 +1,123 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=3 by 1,horizontal sep=13mm},
+      orbit axis,
+      width=0.275\textwidth,
+      height=3.35cm,
+      title style={yshift=1mm},
+      tick label style={font=\footnotesize},
+      label style={font=\footnotesize}
+    ]
+      \nextgroupplot[
+        title={(a) Accuracy},
+        xmode=log,
+        xmin=1e-7,
+        xmax=2e-5,
+        ymin=0.6,
+        ymax=1.4,
+        ytick=\empty,
+        xlabel={Maximum relative \(L_2\) error},
+        xmajorgrids=true,
+        ymajorgrids=false,
+        xtick={1e-7,1e-6,1e-5},
+        xticklabels={\(10^{-7}\),\(10^{-6}\),\(10^{-5}\)}
+      ]
+        \draw[OrbitOrange,densely dashed,line width=1.05pt]
+          (axis cs:\OrbitScaleAccuracyLimit,0.62) --
+          (axis cs:\OrbitScaleAccuracyLimit,1.38);
+        \addplot[orbit automatic,only marks]
+          coordinates {(\OrbitScaleAccuracyMaxRelativeLTwo,1)};
+        \node[anchor=south west,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:\OrbitScaleAccuracyMaxRelativeLTwo,1.04)
+          {\(1.81{\times}10^{-6}\)};
+        \node[anchor=north east,font=\footnotesize,text=OrbitOrange]
+          at (axis cs:\OrbitScaleAccuracyLimit,0.96) {limit};
+
+      \nextgroupplot[
+        title={(b) Runtime},
+        ymin=0,
+        ymax=30,
+        ylabel={Runtime (ms)},
+        symbolic x coords={Rev.,Mixed,QFT,Random},
+        xtick=data,
+        ytick={0,10,20,30},
+        bar width=5.5pt,
+        enlarge x limits=0.18,
+        legend to name=orbit-teaser-legend,
+        legend columns=2
+      ]
+        \addplot[
+          ybar,
+          draw=OrbitBlue,
+          fill=OrbitBlue!72,
+          line width=0.8pt
+        ] coordinates {
+          (Rev.,\OrbitScaleReversibleRuntimeMs)
+          (Mixed,\OrbitScaleMixedRuntimeMs)
+          (QFT,\OrbitScaleQftRuntimeMs)
+          (Random,\OrbitScaleRandomRuntimeMs)
+        };
+        \addlegendentry{Automatic}
+        \addplot[
+          ybar,
+          draw=OrbitGray,
+          fill=white,
+          pattern=north east lines,
+          pattern color=OrbitGray,
+          line width=0.8pt
+        ] coordinates {
+          (Rev.,\OrbitScaleReversibleCuStateVecRuntimeMs)
+          (Mixed,\OrbitScaleMixedCuStateVecRuntimeMs)
+          (QFT,\OrbitScaleQftCuStateVecRuntimeMs)
+          (Random,\OrbitScaleRandomCuStateVecRuntimeMs)
+        };
+        \addlegendentry{cuStateVec}
+
+      \nextgroupplot[
+        title={(c) Throughput},
+        ymin=0,
+        ymax=140,
+        ylabel={Thousand gates/s},
+        symbolic x coords={Rev.,Mixed,QFT,Random},
+        xtick=data,
+        ytick={0,40,80,120},
+        bar width=5.5pt,
+        enlarge x limits=0.18
+      ]
+        \addplot[
+          ybar,
+          draw=OrbitBlue,
+          fill=OrbitBlue!72,
+          line width=0.8pt
+        ] coordinates {
+          (Rev.,\OrbitScaleReversibleThroughput)
+          (Mixed,\OrbitScaleMixedThroughput)
+          (QFT,\OrbitScaleQftThroughput)
+          (Random,\OrbitScaleRandomThroughput)
+        };
+        \addplot[
+          ybar,
+          draw=OrbitGray,
+          fill=white,
+          pattern=north east lines,
+          pattern color=OrbitGray,
+          line width=0.8pt
+        ] coordinates {
+          (Rev.,\OrbitScaleReversibleCuStateVecThroughput)
+          (Mixed,\OrbitScaleMixedCuStateVecThroughput)
+          (QFT,\OrbitScaleQftCuStateVecThroughput)
+          (Random,\OrbitScaleRandomCuStateVecThroughput)
+        };
+    \end{groupplot}
+    \node[anchor=south] at ($(current bounding box.north)+(0,1.5mm)$)
+      {\ref{orbit-teaser-legend}};
+  \end{tikzpicture}
+  \caption{\textbf{The paper answers three questions with direct units.}
+  Across 300 standard replays and 300 nonzero-block recording reruns, the
+  maximum complete-state error remains below the declared limit and no
+  nonzero block is missed.  Runtime and Throughput are medians of 25
+  complete executions per workload and path on Jetson AGX Thor.}
+  \label{fig:teaser}
+\end{figure*}

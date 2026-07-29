@@ -1,0 +1,37 @@
+{
+  "schema_name": "jetson_auto_policy_final_v7_preregistration",
+  "schema_version": 1,
+  "freeze_commit": "88267f504b6199708efc67afadc7459ee0d14473",
+  "seed_derivation": {
+    "algorithm": "sha256-counter-words-masked-positive-int31-v1",
+    "domain": "orbitsparse-final-v7-distributional-heldout-v1:88267f504b6199708efc67afadc7459ee0d14473",
+    "domain_sha256": "6ad2b2fdfcd5b80f22d9ee3b0c23ccd047642084793eb7650885b0525e014fc7",
+    "instance_seeds": [
+      530512062,
+      872284180,
+      1514985209,
+      899483933,
+      83229665
+    ],
+    "campaign_seed": 640567512,
+    "disjoint_from_prior_development_and_v6_heldout_seeds": true
+  },
+  "execution_config": "configs/experiments/jetson-auto-policy-confirmation-final-v7.json",
+  "paper_claim_gate": {
+    "comparison": "automatic_to_selected_fixed_child_distribution_ratio",
+    "aggregation_scope": "per_preregistered_workload_family",
+    "runtime_field": "elapsed_ns_including_transformation_preprocessing",
+    "median_runtime_ratio_limit": 1.05,
+    "p95_runtime_ratio_limit": 1.10,
+    "p95_method": "nearest_rank",
+    "accuracy_relative_l2_limit": 1e-05,
+    "structural_false_zero_limit": 0,
+    "required_runtime_gate_selector_evaluations": 0,
+    "required_representation_conversions": 0
+  },
+  "paired_independent_run_ratio": {
+    "role": "nonblocking_noise_diagnostic",
+    "affects_paper_claim_eligibility": false,
+    "reason": "a percentile of ratios between independent executions measures Jetson run-to-run noise rather than distribution-level child-path equivalence"
+  }
+}

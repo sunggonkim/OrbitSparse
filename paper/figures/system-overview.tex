@@ -1,0 +1,81 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    module/.style={
+      draw=OrbitGray,
+      line width=0.8pt,
+      rounded corners=1.2pt,
+      minimum height=19mm,
+      text width=0.130\textwidth,
+      align=center,
+      inner sep=3.5pt
+    },
+    flow/.style={
+      -{Latex[length=2.0mm,width=1.4mm]},
+      draw=OrbitGray,
+      line width=1.0pt
+    }
+  ]
+    \node[module,fill=OrbitPaleBlue] (circuit) {
+      \textbf{Circuit}\\[-0.5mm]
+      \(X\;\;R_z\;\;\mathrm{CX}\;\;H\;\cdots\)\\[0.8mm]
+      ordered gate list
+    };
+    \node[module,fill=OrbitPaleOrange,right=3.6mm of circuit] (scan) {
+      \textbf{Count once}\\[-0.5mm]
+      \(m\): rearrange or phase\\
+      \(N\): all gates
+    };
+    \node[module,fill=white,right=3.6mm of scan] (choose) {
+      \textbf{Fixed rule}\\[-0.5mm]
+      \(m/N>1/2\): sparse\\
+      otherwise: cuStateVec
+    };
+    \node[module,fill=OrbitPaleBlue,right=3.6mm of choose] (state) {
+      \textbf{Allocate one state}\\[-0.5mm]
+      packed nonzero blocks\\
+      \emph{or} full state vector
+    };
+    \node[module,fill=OrbitPaleBlue,right=3.6mm of state] (execute) {
+      \textbf{Execute}\\[-0.5mm]
+      apply every gate\\
+      complete the selected path
+    };
+    \node[module,fill=white,right=3.6mm of execute] (output) {
+      \textbf{Output}\\[-0.5mm]
+      complete state\\
+      check nonzero blocks
+    };
+
+    \draw[flow] (circuit) -- (scan);
+    \draw[flow] (scan) -- (choose);
+    \draw[flow] (choose) -- (state);
+    \draw[flow] (state) -- (execute);
+    \draw[flow] (execute) -- (output);
+
+    \draw[OrbitBlue,line width=1.25pt]
+      ($(scan.south west)+(0,-5.4mm)$) --
+      ($(execute.south east)+(0,-5.4mm)$);
+    \draw[OrbitBlue,line width=1.25pt]
+      ($(scan.south west)+(0,-4.1mm)$) --
+      ($(scan.south west)+(0,-6.7mm)$);
+    \draw[OrbitBlue,line width=1.25pt]
+      ($(execute.south east)+(0,-4.1mm)$) --
+      ($(execute.south east)+(0,-6.7mm)$);
+    \node[anchor=north,font=\footnotesize\bfseries,text=OrbitBlue]
+      at ($(scan.south west)!0.5!(execute.south east)+(0,-6.1mm)$)
+      {Runtime: choice + selected-path setup + all gates + completion};
+
+    \node[anchor=north,font=\footnotesize,text=OrbitGray]
+      at ($(circuit.south)+(0,-4.7mm)$) {parse outside timer};
+    \node[anchor=north,font=\footnotesize,text=OrbitGray]
+      at ($(output.south)+(0,-4.7mm)$) {check outside timer};
+  \end{tikzpicture}
+  \caption{\textbf{\system makes one pre-run choice and allocates only the
+  selected representation.}  The gate list is scanned before either GPU path
+  is initialized.  Accuracy is independent of the choice: both paths must
+  produce the complete final state, and all checking remains outside the
+  performance timer.}
+  \label{fig:system-overview}
+\end{figure*}

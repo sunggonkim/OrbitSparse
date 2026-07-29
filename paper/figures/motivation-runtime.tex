@@ -1,0 +1,83 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{semilogxaxis}[
+      orbit axis,
+      width=0.895\textwidth,
+      height=5.15cm,
+      xmin=1.5,
+      xmax=210,
+      log basis x=10,
+      ymin=0.5,
+      ymax=4.5,
+      xlabel={Median direct-path Runtime (ms; log scale)},
+      ytick={1,2,3,4},
+      yticklabels={Random,QFT,Mixed,Reversible},
+      xmajorgrids=true,
+      ymajorgrids=false,
+      xtick={2,5,10,20,50,100,200},
+      xticklabels={2,5,10,20,50,100,200},
+      legend style={at={(0.5,1.03)},anchor=south,legend columns=2},
+      clip=false
+    ]
+      \addplot[OrbitLightGray,line width=1.0pt] coordinates
+        {(\FinalVSevenRandomSparseRuntimeMedianMs,1)
+         (\OrbitScaleRandomCuStateVecRuntimeMs,1)};
+      \addplot[OrbitLightGray,line width=1.0pt] coordinates
+        {(\FinalVSevenQFTSparseRuntimeMedianMs,2)
+         (\OrbitScaleQftCuStateVecRuntimeMs,2)};
+      \addplot[OrbitLightGray,line width=1.0pt] coordinates
+        {(\FinalVSevenMixedSparseRuntimeMedianMs,3)
+         (\OrbitScaleMixedCuStateVecRuntimeMs,3)};
+      \addplot[OrbitLightGray,line width=1.0pt] coordinates
+        {(\FinalVSevenReversibleSparseRuntimeMedianMs,4)
+         (\OrbitScaleReversibleCuStateVecRuntimeMs,4)};
+
+      \addplot[orbit sparse,only marks] coordinates {
+        (\FinalVSevenRandomSparseRuntimeMedianMs,1)
+        (\FinalVSevenQFTSparseRuntimeMedianMs,2)
+        (\FinalVSevenMixedSparseRuntimeMedianMs,3)
+        (\FinalVSevenReversibleSparseRuntimeMedianMs,4)
+      };
+      \addlegendentry{Sparse path}
+      \addplot[orbit dense,only marks] coordinates {
+        (\OrbitScaleRandomCuStateVecRuntimeMs,1)
+        (\OrbitScaleQftCuStateVecRuntimeMs,2)
+        (\OrbitScaleMixedCuStateVecRuntimeMs,3)
+        (\OrbitScaleReversibleCuStateVecRuntimeMs,4)
+      };
+      \addlegendentry{cuStateVec}
+
+      \node[anchor=west,font=\footnotesize,text=OrbitOrange]
+        at (axis cs:\FinalVSevenReversibleSparseRuntimeMedianMs,4.12)
+        {2.47};
+      \node[anchor=west,font=\footnotesize,text=OrbitGray]
+        at (axis cs:\OrbitScaleReversibleCuStateVecRuntimeMs,3.88)
+        {6.92};
+      \node[anchor=east,font=\footnotesize,text=OrbitOrange]
+        at (axis cs:\FinalVSevenMixedSparseRuntimeMedianMs,3.12)
+        {6.61};
+      \node[anchor=west,font=\footnotesize,text=OrbitGray]
+        at (axis cs:\OrbitScaleMixedCuStateVecRuntimeMs,2.88)
+        {6.99};
+      \node[anchor=east,font=\footnotesize,text=OrbitGray]
+        at (axis cs:\OrbitScaleQftCuStateVecRuntimeMs,2.12)
+        {5.59};
+      \node[anchor=west,font=\footnotesize,text=OrbitOrange]
+        at (axis cs:\FinalVSevenQFTSparseRuntimeMedianMs,1.88)
+        {13.92};
+      \node[anchor=east,font=\footnotesize,text=OrbitGray]
+        at (axis cs:\OrbitScaleRandomCuStateVecRuntimeMs,1.12)
+        {26.24};
+      \node[anchor=west,font=\footnotesize,text=OrbitOrange]
+        at (axis cs:\FinalVSevenRandomSparseRuntimeMedianMs,0.88)
+        {152.09};
+    \end{semilogxaxis}
+  \end{tikzpicture}
+  \caption{\textbf{Neither direct GPU path has the lower median Runtime for
+  all four workloads.}  Each pair shows the median of 25 complete executions
+  of the same circuits.  Sparse is lower for Reversible and Mixed; cuStateVec
+  is lower for QFT and Random.  This measured crossover motivates choosing a
+  path rather than replacing one path with the other.}
+  \label{fig:motivation-runtime}
+\end{figure*}

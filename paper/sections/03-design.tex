@@ -1,101 +1,75 @@
+\long\def\OrbitScaleLegacyDesign{%
+\input{figures/strategy-overview}
+
 \section{Design}
 \label{sec:design}
 
 \paragraph{Overview.}
-Figure~\ref{fig:strategy-overview} follows the four-panel organization of
-the section: (A) bind accuracy to a sparse state representation, (B) expose
-legal semantic transformations, (C) execute the cheapest authorized sparse
-path, and (D) select among fully charged alternatives.  Solid arrows carry
-candidate state; dashed arrows carry proof, receipts, or control.  The key
-separation is invariant across all four panels: certificates and measured
-mass authorize omission, whereas density predictors only rank authorized
-paths.
+\system follows three numbered actions: read the nonzero blocks, run the next
+gate completely, and compare the total cost of the sparse and dense paths.
+Figure~\ref{fig:strategy-overview} then shows one of two outcomes: keep the
+state sparse or switch once to cuStateVec.  Either outcome replaces the state
+only after the new representation is complete.
 
-\input{figures/strategy-overview}
-
-\subsection{Accuracy contract and sparse state}
+\subsection{Sparse state}
 \label{sec:design-state}
 
-Every run has an immutable contract ID.  \code{exact} permits structural or
-observed exact-zero omission; implemented \code{f9999}, \code{f99},
-\code{f95}, and \code{f90} additionally carry $F_{\min}$, consumed
-Eq.~\ref{eq:error-ledger} budget, receipts, and achieved-fidelity checkpoints.
-Exact and approximate traces are disjoint, so no predictor or format change
-can silently change the contract.
+For \(n\) qubits and \(B=2^b\), the logical state contains
+\(L=2^{n-b}\) blocks.  The physical sparse state packs the IDs and values of
+only the \(A\) nonzero blocks.  A sorted list supports deterministic lookup.
+A block absent from this checked list is zero; a listed block without its
+values is an error.
 
-Figure~\ref{fig:state-layout} expands panel A.  The logical state remains a
-complete block address space, but physical ownership is proportional to
-active support.  Planner-on stores only sorted active IDs; its sparse inverse
-maps a present logical ID to a packed slot, while an absent lookup result has
-neither a payload address nor reserved capacity.  The planner-off ablation,
-not planner-on, keeps a dense logical directory.
+The first numbered box in Figure~\ref{fig:state-layout} lists the nonzero IDs and
+values and states that a missing block means zero.
 
 \input{figures/state-layout}
 
-Exact state holds immutable payload slots, sorted active IDs, phase tags, a
-validated sparse inverse, and a versioned transform.  An absent ID owns no
-payload.  Under block transform $P_e$, logical $h$ resolves through
-$P_e^{-1}(h)$, avoiding scans of $L=2^{n-b}$.  Affine maps use a compact
-descriptor; other block-uniform permutations use a bounded reversible
-program.  At its limit, \system applies the program once to $A$ IDs, sorts and
-validates the inverse, and leaves payload stationary.  Only planner-off keeps
-a dense directory.
+\newcommand{\OrbitSparseApproximationDesignAccuracy}{%
+\paragraph{Accuracy rule.}
+Every reported path is exact: a nonzero amplitude is never deliberately
+removed.  The optional, unevaluated API measures approximation using
+Eq.~\ref{eq:fidelity} and accepts a removal only within
+Eq.~\ref{eq:error-ledger}.  Its cumulative bound remains
+Eq.~\ref{eq:error-ledger}; no performance predictor can turn that budget into
+an exact-zero proof.
+}
 
-The ledger advances independently of sparse-index generations.  It validates
-a proposal and prepares an immutable receipt before state, renormalization,
-and receipt commit together.  A stale generation, nonfinite mass, exhausted
-budget, or publication failure retains the exact candidate or poisons the
-wrapper before ambiguous state can be used.
-
-Data motion increases from a wire map, through active-ID and phase updates,
-to payload permutation and complete-orbit candidate generation.  A
-sub-block mask would sit between block metadata and payload motion, but is
-not implemented.  Each level competes with the best sound lower-motion path;
-calling an operation ``metadata-only'' is not itself a performance claim.
-
-\subsection{Gate-semantic transformation planner}
+\subsection{Gate execution}
 \label{sec:design-transform}
 
-Quantum-specific reordering places frequently mixing qubits inside blocks,
-commutes gates only by exact dependency proof, tracks SWAPs as wire maps, and
-reorders block IDs without payload motion.  Tensor transposes and final
-inverse maps are charged.  A complete tracked basis rotation can be exact
-when later gates and outputs are conjugated; truncation requires an
-approximate contract.  Each transform competes with original order after
-planning, conversion, materialization, and restoration.
-
-Figure~\ref{fig:reordering} expands panel B.  The implemented planner may
-change the wire map or select an exactly dependency-equivalent schedule.
-Physical-slot reordering and basis rotation/truncation are explicitly future
-schemes: neither may contribute to an implemented speedup claim.  All four
-branches enter the same charged comparison, which includes restoring the
-user-visible circuit order and state coordinates.
+Each gate follows the second action in Figure~\ref{fig:reordering}: skip the
+work only when every affected input is zero, and otherwise process every input
+block.  Within that exact rule, a permutation or phase-only gate may update
+block IDs and phases without moving values, while a mixing gate gathers and
+executes on all one to four affected blocks.
 
 \input{figures/reordering}
 
-\subsubsection{Block-monomial certificate}
+\paragraph{Gates that do not move values.}
+Phase and permutation gates can often update block IDs or phases without
+copying amplitudes.  \system combines compatible updates until the next
+mixing gate, then applies them before processing that gate's complete input
+set.  This optimization changes where values are found; it never permits
+skipping a possibly nonzero input.
 
-Write an index as block ID $h$ and intra-block offset $\ell$.  A
-signed-monomial gate acts as
+\newcommand{\OrbitSparseValueMovementDetails}{%
+\subsubsection{Gates that do not move values}
+
+Write an amplitude index as block ID \(h\) and position \(\ell\) within that
+block.  A gate can avoid value movement only if
 \begin{equation}
   G\lvert h,\ell\rangle =
   \omega(h,\ell)
-  \lvert F_H(h,\ell),F_L(h,\ell)\rangle .
+  \lvert F_H(h,\ell),F_L(h,\ell)\rangle ,
   \label{eq:block-monomial}
 \end{equation}
-A whole-block certificate requires bijective $F_H(h,\ell)=f(h)$ for every
-$\ell$; payload is stationary if $F_L(h,\ell)=\ell$.  Lazy phase further
-requires $\omega(h,\ell)=\phi(h)\in\{1,-1,i,-i\}$, stored in two bits and
-applied by exact sign/component swaps.  V1 certifies external X/Y/Z/S,
-uniform controlled variants, and all-external SWAP, but rejects internal
-targets, internal controls over external targets, and mixed SWAP.
+where \(F_H(h,\ell)=f(h)\) is one-to-one and independent of \(\ell\).
+If \(F_L(h,\ell)=\ell\), values remain in place and
+\(\omega(h,\ell)\) records an exact sign or phase.  X/Y/Z/S and some SWAP
+placements meet these conditions; unknown cases execute the full gate group.
 
-\subsubsection{Payload-stationary epochs}
-
-After structure, locality, control, finiteness, bijectivity, and phase checks,
-consecutive certificates form a monomial epoch.  Ordered reversible actions
-handle the general case; the closed all-external monomial-Clifford subset
-compiles to
+Compatible ID and phase changes are combined as
 \begin{equation}
   \begin{aligned}
     \lvert x\rangle &\mapsto i^{p(x)}\lvert Mx\oplus c\rangle,\\
@@ -104,163 +78,252 @@ compiles to
   \end{aligned}
   \label{eq:affine-phase}
 \end{equation}
-where $M$ is invertible over $\mathrm{GF}(2)$ and
-$x\in\{0,1\}^{m}$ for $m=n-b\leq62$.  It admits CNOT, CZ, SWAP, signed
-single-target gates, and unnamed affine signed monomials, while rejecting
-controlled-S and Fredkin.  The descriptor is independent of epoch length.
+where \(M\) is invertible over \(\mathrm{GF}(2)\) and
+\(x\in\{0,1\}^{m}\).  Applying \(E\le1024\) changes separately costs
+\(O(AE)\); the combined form costs \(O(Am)\) after \(O(Em^2)\) setup and
+\(O(m^2)\) storage.  Equation~\ref{eq:affine-phase} is a data-movement
+optimization, not permission to skip a mixing gate.
+}
 
-Payload-stationary epochs launch no payload kernel.  The ordered boundary
-costs $O(AE)$ for $E\le B=1024$ actions; the compiled boundary evaluates
-Eq.~\ref{eq:affine-phase} in $O(Am)$ and $O(m^2)$ space, after up to
-$O(Em^2)$ host compilation.  We claim payload-byte avoidance, not
-$O(A+E)$ total-run latency or a new normal form.  The charged gate-path scope
-ends at \code{Backend::Finalize}; initialization, canonical export, and record
-I/O are separate.
+\paragraph{All affected blocks.}
+For any gate that may mix values, the runtime enumerates every block it may
+read or write.  It skips work only under Eq.~\ref{eq:orbit-zero}; otherwise the
+CUDA kernel computes all outputs and reclassifies exact zeros after the gate.
 
-\subsubsection{Sound materialization}
-
-Internal controls/targets, mixed SWAPs, offset-dependent phases, non-monomial
-or unknown matrices, stale/overflowed proofs, export, checkpoint, sampling,
-and dense conversion end an epoch.  Missing proof widens execution.  Internal
-signed permutations retain the index; mixed operations use complete
-candidate orbits because subtile certificates are not implemented.
-
-A block-global signed-unit phase commutes through block-local gates, so its
-tag follows the slot.  External/mixed kernels reconcile relative tags and
-preserve an output anchor through compaction; the ablation instead performs a
-separate full-payload materialization.
-
-\subsection{Sparse execution portfolio}
+\subsection{Saving the next state}
 \label{sec:design-execution}
 
-Figure~\ref{fig:overview} expands panel C.  The exact lane first attempts a
-proved metadata path; a missing certificate widens to complete candidate
-orbits rather than speculating from the current block.  Sorting, exact-zero
-witnessing, compaction, inverse validation, and publication form one
-transactional dataflow.
+The sparse CUDA path builds the next ID list and values in temporary storage,
+checks finiteness and exact zeros, and replaces the state only when both are
+complete.  A failure discards the temporary result and preserves the previous state.
+The two outcome boxes in Figure~\ref{fig:overview} show this all-or-nothing
+boundary for staying sparse and for switching to cuStateVec.
 
 \input{figures/architecture}
 
-\subsubsection{Exact orbit execution}
+\newcommand{\OrbitSparseEmulatorDesign}{The logical-rank emulator adds one deterministic owner per gate group solely to
+stress this boundary under repeated, stale, missing, or corrupt messages.  It
+does not change the local GPU algorithm and supplies no runtime or network
+result.}
 
-For internal targets, one CUDA item owns a complete two-/four-amplitude orbit.
-An exact scan publishes directly if all blocks survive or selects compaction;
-cancellation or underflow can create exact zero.  Certified signed
-permutations instead update disjoint orbits in place.
-
-For external targets, the planner joins the pending frame and sparse inverse,
-emitting a descriptor when any two-/four-input partner is active.  Only an
-all-absent orbit is skipped, implementing Eq.~\ref{eq:orbit-zero}.  External
-and mixed candidates are radix-sorted by logical ID, exact-marked, scanned,
-and scattered deterministically before validated inverse publication.
-Pre-publication failure preserves prior state; later asynchronous failure
-poisons the backend.  All candidate and workspace storage counts toward peak.
-
-\subsubsection{Accuracy-budgeted candidates}
-
-At a configured retained-mass opportunity, the GPU computes scaled block
-norms, stable-sorts equal mass by logical ID, and retains enough blocks for
-the projection floor and ledger.  Compaction/renormalization stay on device;
-bounded scalars prepare the host receipt.  A CPU wrapper is a correctness
-oracle.  Between opportunities, a proved signed-monomial map bypasses
-norm/sort/compaction when it cannot split an input block.
-
-Before publication, the kernel measures removed squared mass $\delta_i$ and
-proceeds only if
-$\sum_j\sqrt{\delta_j}+\sqrt{\delta_i}\leq\sqrt{1-F_{\min}}$; otherwise it
-retains the exact candidate.  Jetson dense-oracle checkpoints
-record achieved Eq.~\ref{eq:fidelity}; rollback restores state and ledger.
-
-Amplitude top-$k$, basis truncation, and lossy coding remain dashed.  Their
-controller must charge selection, collision reduction, support, conjugation,
-codec, and conversion; codecs can save bytes without arithmetic, requiring
-both iso-fidelity and iso-memory frontiers.
-
-For causal evaluation, A0/A1 are vendor/separate-sparse exact engines; A2 is
-the budgeted engine in exact mode, A3 decides then restores, and A4 deletes.
-Thus A1--A2 is whole-engine; A2--A3 is a charged decision/restore proxy, not a
-bound; A3--A4 joins only the pre-admission correctness prefix and first
-receipt/selected-ID set.
-
-\subsection{Density- and accuracy-aware controller}
+\subsection{Choosing sparse or dense}
 \label{sec:design-controller}
 
-The controller consumes block/intra-block density, gate algebra and
-locality, certificate coverage, candidate expansion, frame depth, recent
-compaction/conversion cost, remaining budget, and calibration.  It chooses
-metadata-only exact, compact exact orbit, one approximate mechanism, or dense.
-Prediction may prefetch or rank; only certificates omit exact work and only
-measured removed mass debits budget.
-
-\paragraph{Density--accuracy bridge.}
-Let the post-layout physical-block masses be
-\(\mu_{(1)}\geq\cdots\geq\mu_{(L)}\).  We report the retained-support curve
-\[
-  K_F^{(b)}(\psi)=
-  \min\{K:\textstyle\sum_{j=1}^{K}\mu_{(j)}\geq F\},
-  \qquad \kappa_F^{(b)}=K_F^{(b)}/L .
-\]
-Thus \(\kappa_F^{(b)}\leq\rho_b\), with a strict gap exposing block-mass
-concentration.  Amplitude-level \(k_F\) is a different, currently unreported
-curve.  Our timer-external trace computes each point independently from the
-exact post-gate reference state; its gate AUC is one-step oracle headroom, not
-a realized approximate trajectory.  It is neither deletion authority nor a
-runtime forecast: proposals still measure mass, spend
-Eq.~\ref{eq:error-ledger}, and repay selection and future-orbit costs
-(Table~\ref{tab:density-strategy}).
+Correctness first limits the legal paths.  Cost then chooses between exact
+sparse execution and cuStateVec over the same upcoming gates.  Both choices must
+preserve every nonzero amplitude.
+\newcommand{\OrbitSparseApproximationDesignFallback}{Approximation
+budget in Eq.~\ref{eq:error-ledger} cannot authorize either a skipped nonzero
+amplitude or an
+illegal conversion (Table~\ref{tab:density-strategy}).}
 
 \input{figures/accuracy-controller}
 
-Figure~\ref{fig:accuracy-controller} expands panel D.  An exact rational
-target and directed mass interval determine the proof/receipt-authorized
-set.  Density, locality, and calibration then rank that set by charged cost;
-they never enlarge it.  Publication commits state and receipt atomically,
-while stale generations, nonfinite mass, exhausted budget, or publication
-failure veto approximation and retain the exact candidate.
+The third numbered box and two outcomes in
+Figure~\ref{fig:accuracy-controller} show the decision.  The system first
+compares requested bytes,
+\[
+  \begin{aligned}
+    M_s &= A\,M_{\mathrm{block}}+M_{\mathrm{metadata}}(A),\\
+    M_d &= L\,M_{\mathrm{block}} .
+  \end{aligned}
+\]
+If \(M_s\ge M_d\), it switches once to dense and includes both
+representations in the memory total.  Otherwise it compares the same
+\(\min(h,\text{remaining gates})+1\) gate interval, where \(h\) is the fixed
+number of upcoming gates considered.  The comparison includes planning,
+conversion, and finalization, and switches only when the predicted saving
+exceeds the conversion cost.
 
 \input{tables/density-strategy}
 
-\paragraph{Analytic projection controller.}
-The implemented planner classifies each gate as preserving, permuting, or
-invalidating block mass.  It schedules at most one projection per stable
-epoch and binds the ordered gate digests to the policy.  At an opportunity,
-\(LH\le\tau_{\mathrm{ROI}}\) vetoes before mass materialization, where \(L\)
-is logical blocks and \(H\) a conservative count of future payload gates.
-Otherwise the GPU measures candidate mass; deletion proceeds only when the
-actual proposed blocks \(D\) satisfy \(DH>\tau_{\mathrm{ROI}}\) and the
-ledger admits the debit.  A digest mismatch disables subsequent deliberate
-projection but continues exact execution.  This controller can veto work; it
-cannot expand deletion authority.
+\paragraph{Safe automatic choice.}
+Each timing estimate is valid only for the same gate type, precision, block
+size, device, and build.  If an estimate is missing or does not match, the
+system stays on the sparse path.  When it selects the dense path, it clears,
+fills, and checks the new state before releasing the old one; a failed
+conversion therefore leaves the sparse state valid.  The final evaluation runs
+this automatic choice on separate circuits and reports accuracy, runtime, and
+throughput directly.
+}
 
-\code{TinyZeroEstimator} predicts candidate zero-block ratio from exact
-candidate/survivor counts, distinct from traced global density; it remains
-\code{cost\_only}.  A generation-bound payload witness instead counts every
-structural-zero decision and vetoes a hidden nonzero, including under fault
-injection.  It is correctness authority.  Selector overhead and
-family-disjoint offline-oracle regret remain required results.
+\section{Design}
+\label{sec:design}
 
-\paragraph{Dense fallback.}
-The exact portfolio binds per-semantic-digest density curves, planned digest
-sequence, platform/build policy, and measured host-staged conversion.  After
-each commit it compares the remaining sparse suffix with one-way cuStateVec
-residency; a dense-win streak and amortization test gate conversion.  Any
-signature, schedule, density, or horizon mismatch is OOD and stays sparse.
-Calibration also binds finiteness authority.  A curve marked
-\code{known\_finite\_certificate} matches only while that certificate remains
-valid; \code{runtime\_scan\_included} instead prices the mandatory device scan
-inside the gate time.  These curves never cross-match, so a fresh-state
-diagonal measurement cannot price a steady-state suffix whose certificate
-was invalidated.
-Approximate multi-scheme selection remains a checkpoint.
+\subsection{Overview}
 
-\paragraph{Implementation boundary.}
-Complete-orbit execution, compaction, certified permutations, affine--phase
-epochs, phase-aware mixing, sparse inverse, accuracy contracts/receipts,
-CPU/GPU retained-mass projection, false-zero witness, cuStateVec, and the
-multi-signature exact portfolio plus analytic mass-epoch ROI control are
-implemented.  Amplitude/subtile GPU top-$k$, basis truncation, coding,
-collision-verified payload sharing, and calibrated/learned joint selection
-are not.  Planner-on is implemented,
-but \code{active\_id\_orbit\_planner=false} is the CLI default: historical
-and current C8 qualified records are planner-off, while the planner-on smoke
-lacks production replication.
+Figure~\ref{fig:system-overview} shows the complete data path.  \system
+receives an ordered circuit, performs one host-side scan, applies a fixed
+rule, and initializes exactly one GPU representation.  The selected path then
+executes every gate and completes the final state.  State export and checking
+occur afterward.  There is no sparse-to-dense copy in the evaluated design:
+the selected representation exists from setup through completion.
+
+\input{figures/system-overview}
+
+This structure has two useful consequences.  First, the choice cannot observe
+the measured behavior of either path, because it precedes allocation and GPU
+execution.  Second, the Runtime boundary is simple: it includes every
+operation introduced by Automatic that lies on the execution path.
+
+\subsection{Input and gate classification}
+\label{sec:design-input}
+
+The input is a validated list of one- and two-qubit gates in execution order.
+Each gate record contains its kind, target qubit or qubits, optional controls,
+and numeric parameters.  Validation rejects an out-of-range qubit, repeated
+target, malformed control, non-finite parameter, or unsupported gate before a
+GPU state is created.
+
+For the pre-run rule, \system places each supported gate into one of two
+plain categories.
+
+\begin{itemize}
+  \item A \emph{rearrange-or-phase} gate maps every input amplitude to one
+        output position with a possible unit-magnitude phase.  Examples in
+        the evaluated circuits include \(X\), controlled-\(X\), swap, \(Z\),
+        and \(R_z\).  Such a gate can change addresses or phases but cannot
+        turn one nonzero amplitude into two.
+  \item A \emph{mixing} gate forms an output from multiple input amplitudes.
+        Hadamard and general one- or two-qubit matrices fall in this category
+        because they can broaden the set of nonzero values.
+\end{itemize}
+
+This classification is semantic rather than empirical.  It does not query
+the GPU, inspect intermediate state values, or predict a gate's nanosecond
+cost.  A linear scan produces two integers: \(m\), the number of
+rearrange-or-phase gates, and \(N\), the total number of gates.  Its memory
+cost is constant beyond the validated circuit.
+
+\subsection{One fixed choice}
+\label{sec:design-choice}
+
+The evaluated rule is
+\begin{equation}
+  \operatorname{path}(C)=
+  \begin{cases}
+    \text{sparse path}, & m/N>1/2,\\
+    \text{cuStateVec}, & m/N\leq1/2.
+  \end{cases}
+  \label{eq:choice-rule}
+\end{equation}
+The strict inequality gives a deterministic tie rule.  A circuit and build
+therefore produce the same choice independent of GPU temperature, competing
+load, or run order.  The rule has no fitted coefficients and no hardware
+profile to invalidate when the software is rebuilt.
+
+\input{figures/selection-rule}
+
+Figure~\ref{fig:selection-rule} places the final workloads against the fixed
+boundary.  Reversible and Mixed lie well above 50\% and select sparse;
+QFT and Random lie well below it and select cuStateVec.  These points explain
+the observed choices, not a universal claim that 50\% is optimal.  A new
+circuit near the boundary could favor either direct path.  Section
+~\ref{sec:evaluation} therefore reports both the cost of choosing and the
+direct-path result.
+
+The choice is made before either representation is initialized.  If sparse is
+selected, the system creates a packed nonzero-block state.  If cuStateVec is
+selected, it directly allocates the full vector.  It does not first create a
+sparse state and then copy it.  This avoids an unreported setup advantage for
+either side and matches the measured zero representation-change count.
+
+\subsection{Sparse state representation}
+\label{sec:design-sparse-state}
+
+The sparse path uses two primary device arrays: sorted block IDs and packed
+block values.  IDs are strictly increasing, so a lookup either finds one
+packed position or establishes that the logical block is zero.  Values for a
+stored block remain contiguous; operations inside a block therefore retain
+coalesced access even though the set of logical blocks is sparse.
+
+The current state also owns reusable temporary storage for the next gate:
+candidate IDs, output values, per-block nonzero flags, and compaction
+indices.  Temporary capacity is established before a kernel may alter the
+current representation.  If growth fails, execution reports the allocation
+error and keeps the current state intact.  This is important for production
+correctness but does not add a second semantic state after a successful
+gate.
+
+\input{figures/sparse-path}
+
+The block size balances two costs.  Larger blocks reduce ID and lookup
+overhead but force a gate to process more zero values inside a stored block.
+Smaller blocks expose zero regions more precisely but increase metadata,
+searches, and compaction work.  The final-v7 build fixes the block size before
+the held-out circuits run; Automatic does not tune it per workload.
+
+\subsection{Applying a gate on the sparse path}
+\label{sec:design-sparse-gates}
+
+For each gate, the path processes independent groups of amplitudes.  A
+one-qubit gate on target \(t\) applies
+\begin{equation}
+  \begin{bmatrix}
+    \alpha_i'\\
+    \alpha_{i\oplus2^t}'
+  \end{bmatrix}
+  =
+  U
+  \begin{bmatrix}
+    \alpha_i\\
+    \alpha_{i\oplus2^t}
+  \end{bmatrix}
+  \label{eq:one-qubit-update}
+\end{equation}
+for each index \(i\) whose target bit is zero.  A two-qubit gate analogously
+updates a four-amplitude group.  Block boundaries determine whether the
+members reside together or in partner blocks, but they do not change which
+members are required.
+
+The implementation obtains all groups from stored inputs and canonicalizes a
+group key so that the same group is computed once even when several of its
+inputs are stored.  It derives every partner block number, looks each one up,
+and supplies a zero block only for a confirmed miss.  It then follows
+Eq.~\ref{eq:skip-rule}.  If all inputs are zero, linearity guarantees all
+outputs are zero and no output block is emitted.  Otherwise, a CUDA kernel
+computes the complete group.
+
+Output processing is also exact.  A kernel marks a block nonzero if any real
+or imaginary component compares unequal to zero; signed zero counts as zero,
+whereas a non-finite value makes the run fail rather than disappear.  A
+prefix sum assigns packed output positions, the IDs and values are copied,
+and the ID array is sorted or emitted in canonical order.  Only then does the
+next state replace the current state.
+
+Controlled gates use the same rule.  A group for which the control predicate
+is false copies the corresponding input values unchanged.  A true predicate
+applies the target operation.  The control does not permit the path to skip a
+stored value, and an absent partner is considered zero only after the ID
+lookup completes.
+
+\subsection{cuStateVec path}
+\label{sec:design-dense}
+
+The dense path allocates \(2^n\) complex values, initializes
+\(\lvert0\cdots0\rangle\), and applies the same validated gate order through
+cuStateVec.  Gate parameters and controls are translated directly to the
+library API.  A device synchronization completes the final gate before the
+timer stops.  No sparse metadata, gate-group lookup, or output compaction is
+performed on this path.
+
+The direct cuStateVec baseline invokes this same path without the preceding
+gate-count scan.  Automatic/cuStateVec comparisons therefore isolate the cost
+and benefit of choosing while sharing the dense implementation, gate list,
+precision, completion point, and host-side exclusions.
+
+\subsection{Completion and failure behavior}
+\label{sec:design-failure}
+
+After the last gate, the selected path completes outstanding GPU work and
+exposes a final-state export interface.  Export is outside Runtime because
+both paths use it only for experimental Accuracy checks.  The sparse export
+materializes zeros for absent blocks; the dense export copies the contiguous
+vector.  The same checker then compares either result with the dense CUDA
+reference.
+
+Unsupported input, allocation failure, kernel failure, cuStateVec failure,
+or a non-finite state returns a structured error.  No error is converted into
+a path change, because retrying another path would add an unmeasured trial and
+make failure behavior dependent on partial execution.  Accuracy checking can
+reject a completed record but cannot alter its choice or Runtime.

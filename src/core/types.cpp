@@ -59,59 +59,6 @@ void HashDouble(std::uint64_t& hash, double value) {
          value == std::complex<double>{0.0, -1.0};
 }
 
-[[nodiscard]] bool IsMonomial(const Gate& gate,
-                              bool require_signed_unit) noexcept {
-  if (gate.targets.empty() || gate.targets.size() > 2U) {
-    return false;
-  }
-  const std::size_t dimension = std::size_t{1} << gate.targets.size();
-  if (gate.matrix.size() != dimension * dimension) {
-    return false;
-  }
-  std::array<bool, 4U> occupied_rows{};
-  for (std::size_t column = 0U; column < dimension; ++column) {
-    std::size_t nonzero_count = 0U;
-    std::size_t nonzero_row = 0U;
-    for (std::size_t row = 0U; row < dimension; ++row) {
-      const std::complex<double> value =
-          gate.matrix[row * dimension + column];
-      if (value == std::complex<double>{0.0, 0.0}) {
-        continue;
-      }
-      if (require_signed_unit && !IsSignedUnit(value)) {
-        return false;
-      }
-      ++nonzero_count;
-      nonzero_row = row;
-    }
-    if (nonzero_count != 1U || occupied_rows[nonzero_row]) {
-      return false;
-    }
-    occupied_rows[nonzero_row] = true;
-  }
-  return true;
-}
-
-[[nodiscard]] bool IsDiagonal(const Gate& gate) noexcept {
-  if (gate.targets.empty() || gate.targets.size() > 2U) {
-    return false;
-  }
-  const std::size_t dimension = std::size_t{1} << gate.targets.size();
-  if (gate.matrix.size() != dimension * dimension) {
-    return false;
-  }
-  for (std::size_t row = 0U; row < dimension; ++row) {
-    for (std::size_t column = 0U; column < dimension; ++column) {
-      if (row != column &&
-          gate.matrix[row * dimension + column] !=
-              std::complex<double>{0.0, 0.0}) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 }  // namespace
 
 void Gate::Validate(std::uint32_t num_qubits) const {
@@ -210,21 +157,86 @@ std::string GateControlSignature(const Gate& gate) {
   return signature;
 }
 
+GateSemanticTraits AnalyzeGateSemantics(const Gate& gate) noexcept {
+  GateSemanticTraits traits;
+  if (gate.targets.empty() || gate.targets.size() > 2U) {
+    return traits;
+  }
+  const std::size_t dimension = std::size_t{1} << gate.targets.size();
+  if (gate.matrix.size() != dimension * dimension) {
+    return traits;
+  }
+
+  bool all_finite = true;
+  bool exactly_diagonal = true;
+  bool monomial = true;
+  bool signed_unit_entries = true;
+  std::array<bool, 4U> occupied_rows{};
+  for (std::size_t column = 0U; column < dimension; ++column) {
+    std::size_t nonzero_count = 0U;
+    std::size_t nonzero_row = 0U;
+    for (std::size_t row = 0U; row < dimension; ++row) {
+      const std::complex<double> value =
+          gate.matrix[row * dimension + column];
+      all_finite =
+          all_finite && std::isfinite(value.real()) &&
+          std::isfinite(value.imag());
+      if (row != column &&
+          value != std::complex<double>{0.0, 0.0}) {
+        exactly_diagonal = false;
+      }
+      if (value == std::complex<double>{0.0, 0.0}) {
+        continue;
+      }
+      ++nonzero_count;
+      nonzero_row = row;
+      signed_unit_entries =
+          signed_unit_entries && IsSignedUnit(value);
+    }
+    if (nonzero_count != 1U || occupied_rows[nonzero_row]) {
+      monomial = false;
+    } else {
+      occupied_rows[nonzero_row] = true;
+    }
+  }
+
+  traits.exactly_diagonal = exactly_diagonal;
+  traits.monomial = monomial;
+  traits.signed_unit_monomial =
+      monomial && signed_unit_entries;
+  if (!all_finite) {
+    return traits;
+  }
+  if (exactly_diagonal) {
+    traits.primary_class = GateSemanticClass::kDiagonal;
+  } else if (monomial) {
+    traits.primary_class = GateSemanticClass::kMonomial;
+  } else {
+    traits.primary_class = GateSemanticClass::kMixing;
+  }
+  return traits;
+}
+
+GateSemanticClass ClassifyGateSemantic(const Gate& gate) noexcept {
+  return AnalyzeGateSemantics(gate).primary_class;
+}
+
 std::string_view GateAlgebraClass(const Gate& gate) noexcept {
-  if (IsMonomial(gate, true)) {
+  const GateSemanticTraits traits = AnalyzeGateSemantics(gate);
+  if (traits.signed_unit_monomial) {
     return "signed_monomial";
   }
-  if (IsDiagonal(gate)) {
+  if (traits.exactly_diagonal) {
     return "general_diagonal";
   }
-  if (IsMonomial(gate, false)) {
+  if (traits.monomial) {
     return "general_monomial";
   }
   return "mixing";
 }
 
 bool GateIsExactlyDiagonal(const Gate& gate) noexcept {
-  return IsDiagonal(gate);
+  return AnalyzeGateSemantics(gate).exactly_diagonal;
 }
 
 std::string GateSemanticDigest(const Gate& gate) {
@@ -257,8 +269,9 @@ std::string GateSemanticDigest(const Gate& gate) {
 bool GateRequiresFiniteCertificateForExternalDiagonal(
     const Gate& gate, const BackendConfig& config,
     std::uint32_t effective_block_bits) noexcept {
+  const GateSemanticTraits traits = AnalyzeGateSemantics(gate);
   if (!config.enable_external_diagonal_support_fast_path ||
-      !GateIsExactlyDiagonal(gate)) {
+      !traits.exactly_diagonal) {
     return false;
   }
   const bool targets_are_internal =
@@ -271,7 +284,7 @@ bool GateRequiresFiniteCertificateForExternalDiagonal(
   }
   const bool certified_external_monomial =
       config.enable_certified_support_fast_path &&
-      IsMonomial(gate, true) &&
+      traits.signed_unit_monomial &&
       std::all_of(gate.targets.begin(), gate.targets.end(),
                   [effective_block_bits](std::uint32_t target) {
                     return target >= effective_block_bits;
@@ -296,6 +309,20 @@ const char* ToString(Precision precision) noexcept {
       return "fp32";
     case Precision::kFp64:
       return "fp64";
+  }
+  return "unknown";
+}
+
+const char* ToString(GateSemanticClass semantic_class) noexcept {
+  switch (semantic_class) {
+    case GateSemanticClass::kDiagonal:
+      return "diagonal";
+    case GateSemanticClass::kMonomial:
+      return "monomial";
+    case GateSemanticClass::kMixing:
+      return "mixing";
+    case GateSemanticClass::kGenericFallback:
+      return "generic_fallback";
   }
   return "unknown";
 }

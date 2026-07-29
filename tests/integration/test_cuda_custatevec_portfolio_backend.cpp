@@ -243,7 +243,8 @@ struct CurveSpec {
   domain.cuda_driver_version =
       static_cast<std::uint32_t>(driver_version);
   domain.power_profile = PowerProfile();
-  domain.timing_scope = "host_wall_Backend::ApplyGate";
+  domain.timing_scope =
+      "host_wall_Backend::ApplyGate_plus_Backend::Finalize";
   domain.git_sha = SPARSEQ_GIT_SHA;
   domain.version = SPARSEQ_VERSION;
   domain.compiler = __VERSION__;
@@ -273,6 +274,7 @@ struct CurveSpec {
       config.enable_active_id_orbit_planner;
   domain.sorted_inverse_publication_fast_path =
       config.enable_sorted_inverse_publication_fast_path;
+  domain.gate_scratch_reuse = config.enable_gate_scratch_reuse;
   domain.zero_estimator_shadow = config.enable_zero_estimator_shadow;
   domain.max_deferred_monomial_actions =
       config.max_deferred_monomial_actions;
@@ -289,12 +291,37 @@ struct CurveSpec {
   for (const CurveSpec& specification : specifications) {
     AutoCalibrationModel model =
         CompleteModel(config, num_qubits, specification);
-    result.curves.insert_or_assign(
-        model.domain->gate_semantic_digest, std::move(model));
+    const std::string cost_class =
+        sparseq::PortfolioCostClassKey(*model.domain);
+    const auto existing = result.curves.find(cost_class);
+    if (existing == result.curves.end()) {
+      result.curves.emplace(cost_class, std::move(model));
+    } else {
+      const auto& current = existing->second;
+      if (current.points.size() != model.points.size() ||
+          !std::equal(
+              current.points.begin(), current.points.end(),
+              model.points.begin(),
+              [](const CalibrationPoint& left,
+                 const CalibrationPoint& right) {
+                return left.active_block_ratio ==
+                           right.active_block_ratio &&
+                       left.sparse_gate_ns == right.sparse_gate_ns &&
+                       left.dense_gate_ns == right.dense_gate_ns;
+              }) ||
+          current.domain->finiteness_precondition !=
+              model.domain->finiteness_precondition) {
+        throw std::invalid_argument(
+            "test portfolio has conflicting curves for one cost class");
+      }
+    }
   }
   for (const Gate& gate : planned_gates) {
     result.planned_gate_semantic_digests.push_back(
         sparseq::GateSemanticDigest(gate));
+    result.planned_gate_cost_class_keys.push_back(
+        sparseq::PortfolioCostClassKey(
+            gate, std::min(config.block_bits, num_qubits)));
   }
   if (result.curves.empty()) {
     throw std::invalid_argument(
@@ -347,7 +374,7 @@ void TestMixedSignatureDifferential(Precision precision) {
   constexpr std::uint32_t qubits = 6U;
   BackendConfig config = Config(precision);
   const std::vector<Gate> gates = {
-      X(5U), Identity(0U), Rz(3U, 0.371), X(2U),
+      X(5U), Identity(0U), Rz(3U, 0.371), X(1U),
       Swap(0U, 5U), ControlledX(4U, 1U, true),
       H(1U), Rz(4U, -0.217),
   };
@@ -386,7 +413,7 @@ void TestMixedSignatureDifferential(Precision precision) {
             selector.decisions[3U].reason ==
                 PortfolioDecisionReason::kConverted &&
             selector.decisions[3U].conversion_triggered,
-        "dense-win streak spans distinct exact gate signatures");
+        "dense-win streak spans distinct cost classes");
   Check(selector.decisions[3U].
                 predicted_remaining_fixed_sparse_ns == 80.0 &&
             selector.decisions[3U].
@@ -435,8 +462,11 @@ void TestUnmatchedAndDensityOodReset() {
       {bit_flip, 20.0, 1.0}, {second_identity, 20.0, 1.0},
       {swap, 20.0, 1.0},
   };
+  std::vector<Gate> planned = gates;
+  planned[2U] = rotation;
   CudaCuStateVecPortfolioBackend automatic(
-      config, MakePortfolio(config, qubits, specifications, gates, 5.0));
+      config, MakePortfolio(
+                  config, qubits, specifications, planned, 5.0));
   automatic.Initialize(qubits);
   for (const Gate& gate : gates) {
     automatic.ApplyGate(gate);
@@ -519,10 +549,11 @@ void TestExternalDiagonalFinitenessIsolation() {
   CudaCuStateVecPortfolioCalibration scan_inclusive_calibration =
       MakePortfolio(config, qubits, scan_inclusive_specifications,
                     planned, 1.0);
-  const std::string rotation_digest =
-      sparseq::GateSemanticDigest(rotation);
+  const std::string rotation_cost_class =
+      sparseq::PortfolioCostClassKey(
+          rotation, std::min(config.block_bits, qubits));
   auto rotation_curve =
-      scan_inclusive_calibration.curves.find(rotation_digest);
+      scan_inclusive_calibration.curves.find(rotation_cost_class);
   Check(rotation_curve != scan_inclusive_calibration.curves.end(),
         "scan-inclusive portfolio contains the diagonal curve");
   rotation_curve->second.domain->finiteness_precondition =
@@ -550,6 +581,67 @@ void TestExternalDiagonalFinitenessIsolation() {
                      trace.external_diagonal_support_fast_path_commits == 1U;
             }),
         "scan-inclusive portfolio execution retains exact scan evidence");
+}
+
+void TestCostClassReuseKeepsExactScheduleBinding() {
+  constexpr std::uint32_t qubits = 6U;
+  BackendConfig config = Config(Precision::kFp64);
+  const Gate representative = Rz(0U, 0.71);
+  const std::vector<Gate> planned = {
+      Rz(0U, 0.11), Rz(1U, -0.22), Rz(0U, 0.37),
+  };
+  const std::vector<CurveSpec> specifications = {
+      {representative, 1.0, 20.0},
+  };
+  CudaCuStateVecPortfolioCalibration calibration =
+      MakePortfolio(config, qubits, specifications, planned, 1.0);
+  Check(calibration.curves.size() == 1U &&
+            calibration.curves.begin()->first ==
+                "sparseq-cost-class-v1:b=2|a=general_diagonal"
+                "|r=1|t=I|c=0|u=none" &&
+            sparseq::GateSemanticDigest(representative) !=
+                sparseq::GateSemanticDigest(planned.front()) &&
+            std::all_of(
+                calibration.planned_gate_cost_class_keys.begin(),
+                calibration.planned_gate_cost_class_keys.end(),
+                [&calibration](const std::string& key) {
+                  return key == calibration.curves.begin()->first;
+                }),
+        "angles and internal target numbers share one deterministic cost "
+        "class");
+
+  CudaCuStateVecPortfolioBackend reusable(
+      config, std::move(calibration));
+  reusable.Initialize(qubits);
+  for (const Gate& gate : planned) {
+    reusable.ApplyGate(gate);
+  }
+  const auto& reusable_telemetry =
+      reusable.selector_telemetry();
+  Check(reusable_telemetry.matched_signature_gates == planned.size() &&
+            reusable_telemetry.schedule_ood_gates == 0U &&
+            std::all_of(
+                reusable_telemetry.decisions.begin(),
+                reusable_telemetry.decisions.end(),
+                [](const auto& decision) {
+                  return decision.curve_matched &&
+                         decision.schedule_matched &&
+                         !decision.cost_class_key.empty();
+                }),
+        "one cost curve covers multiple exact gates in the bound schedule");
+
+  CudaCuStateVecPortfolioBackend exact_guard(
+      config, MakePortfolio(
+                  config, qubits, specifications, planned, 1.0));
+  exact_guard.Initialize(qubits);
+  const Gate same_class_wrong_schedule = Rz(1U, -0.91);
+  exact_guard.ApplyGate(same_class_wrong_schedule);
+  const auto& guarded =
+      exact_guard.selector_telemetry().decisions.front();
+  Check(guarded.curve_matched && !guarded.schedule_matched &&
+            guarded.reason ==
+                PortfolioDecisionReason::kScheduleOutOfDomain,
+        "cost-class reuse never relaxes exact semantic schedule binding");
 }
 
 void TestScheduleAndHorizonOod() {
@@ -587,8 +679,11 @@ void TestScheduleAndHorizonOod() {
   const std::vector<Gate> horizon_plan = {
       identity, rotation, bit_flip, unknown_suffix,
   };
+  std::vector<CurveSpec> horizon_specifications = specifications;
+  horizon_specifications.push_back(
+      {unknown_suffix, 20.0, 1.0, 0.5, 1.0});
   CudaCuStateVecPortfolioBackend horizon_ood(
-      config, MakePortfolio(config, qubits, specifications,
+      config, MakePortfolio(config, qubits, horizon_specifications,
                             horizon_plan, 1.0));
   horizon_ood.Initialize(qubits);
   for (const Gate& gate : horizon_plan) {
@@ -601,7 +696,7 @@ void TestScheduleAndHorizonOod() {
                 PortfolioDecisionReason::kHorizonOutOfDomain &&
             horizon_ood.selector_telemetry().decisions[2U].
                     horizon_covered_gates == 0U,
-        "uncovered remaining signature prevents conversion");
+        "out-of-density remaining cost class prevents conversion");
 }
 
 void TestBreakEvenAndExportCap() {
@@ -716,7 +811,7 @@ void TestValidation() {
   CudaCuStateVecPortfolioCalibration bad_key =
       MakePortfolio(config, qubits, specs, plan, 1.0);
   auto node = bad_key.curves.extract(bad_key.curves.begin());
-  node.key() = "different-digest";
+  node.key() = "different-cost-class";
   bad_key.curves.insert(std::move(node));
   CheckThrows<std::invalid_argument>(
       [&config, &bad_key] {
@@ -724,7 +819,67 @@ void TestValidation() {
                                                std::move(bad_key));
         static_cast<void>(invalid);
       },
-      "map key must bind the exact gate semantic digest");
+      "map key must bind the deterministic cost class");
+
+  CudaCuStateVecPortfolioCalibration mismatched_horizons =
+      MakePortfolio(config, qubits, specs, plan, 1.0);
+  mismatched_horizons.planned_gate_cost_class_keys.pop_back();
+  CheckThrows<std::invalid_argument>(
+      [&config, &mismatched_horizons] {
+        CudaCuStateVecPortfolioBackend invalid(
+            config, std::move(mismatched_horizons));
+        static_cast<void>(invalid);
+      },
+      "semantic and cost-class horizons must remain parallel");
+
+  CudaCuStateVecPortfolioCalibration duplicate_targets =
+      MakePortfolio(config, qubits, specs, plan, 1.0);
+  auto& duplicate_target_domain =
+      *duplicate_targets.curves.begin()->second.domain;
+  duplicate_target_domain.gate_arity = 2U;
+  duplicate_target_domain.target_signature =
+      std::to_string(duplicate_target_domain.target) + "," +
+      std::to_string(duplicate_target_domain.target);
+  CheckThrows<std::invalid_argument>(
+      [&config, &duplicate_targets] {
+        CudaCuStateVecPortfolioBackend invalid(
+            config, std::move(duplicate_targets));
+        static_cast<void>(invalid);
+      },
+      "duplicate calibration targets are rejected");
+
+  CudaCuStateVecPortfolioCalibration duplicate_controls =
+      MakePortfolio(config, qubits, specs, plan, 1.0);
+  auto& duplicate_control_domain =
+      *duplicate_controls.curves.begin()->second.domain;
+  const std::uint32_t distinct_control =
+      duplicate_control_domain.target == 0U ? 1U : 0U;
+  duplicate_control_domain.control_count = 2U;
+  duplicate_control_domain.control_signature =
+      std::to_string(distinct_control) + "=1," +
+      std::to_string(distinct_control) + "=0";
+  CheckThrows<std::invalid_argument>(
+      [&config, &duplicate_controls] {
+        CudaCuStateVecPortfolioBackend invalid(
+            config, std::move(duplicate_controls));
+        static_cast<void>(invalid);
+      },
+      "duplicate calibration controls are rejected");
+
+  CudaCuStateVecPortfolioCalibration overlapping_control =
+      MakePortfolio(config, qubits, specs, plan, 1.0);
+  auto& overlapping_domain =
+      *overlapping_control.curves.begin()->second.domain;
+  overlapping_domain.control_count = 1U;
+  overlapping_domain.control_signature =
+      std::to_string(overlapping_domain.target) + "=1";
+  CheckThrows<std::invalid_argument>(
+      [&config, &overlapping_control] {
+        CudaCuStateVecPortfolioBackend invalid(
+            config, std::move(overlapping_control));
+        static_cast<void>(invalid);
+      },
+      "target-control overlap is rejected");
 
   CudaCuStateVecPortfolioCalibration mixed_policy =
       MakePortfolio(config, qubits, specs, plan, 1.0);
@@ -861,6 +1016,7 @@ int main() {
     TestMixedSignatureDifferential(Precision::kFp32);
     TestUnmatchedAndDensityOodReset();
     TestExternalDiagonalFinitenessIsolation();
+    TestCostClassReuseKeepsExactScheduleBinding();
     TestScheduleAndHorizonOod();
     TestBreakEvenAndExportCap();
     TestConversionFailureIsExact();

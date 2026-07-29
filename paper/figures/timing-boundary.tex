@@ -1,0 +1,50 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    phase/.style={
+      draw=OrbitGray,
+      line width=0.75pt,
+      minimum height=11mm,
+      align=center,
+      inner sep=3pt
+    }
+  ]
+    \node[phase,fill=OrbitLightGray!20,text width=0.12\textwidth] (parse)
+      {Parse circuit};
+    \node[phase,fill=OrbitPaleBlue,text width=0.12\textwidth,
+      right=0pt of parse] (choice) {Automatic\\choice};
+    \node[phase,fill=OrbitPaleBlue,text width=0.17\textwidth,
+      right=0pt of choice] (setup) {Selected-path\\allocation and setup};
+    \node[phase,fill=OrbitBlue!15,text width=0.22\textwidth,
+      right=0pt of setup] (gates) {Apply every circuit gate};
+    \node[phase,fill=OrbitPaleBlue,text width=0.14\textwidth,
+      right=0pt of gates] (finish) {Synchronize\\and complete};
+    \node[phase,fill=OrbitLightGray!20,text width=0.15\textwidth,
+      right=0pt of finish] (check) {Export and\\check state};
+
+    \draw[OrbitBlue,line width=1.3pt]
+      ($(choice.south west)+(0,-4.5mm)$) --
+      ($(finish.south east)+(0,-4.5mm)$);
+    \draw[OrbitBlue,line width=1.3pt]
+      ($(choice.south west)+(0,-3.1mm)$) --
+      ($(choice.south west)+(0,-5.9mm)$);
+    \draw[OrbitBlue,line width=1.3pt]
+      ($(finish.south east)+(0,-3.1mm)$) --
+      ($(finish.south east)+(0,-5.9mm)$);
+    \node[anchor=north,font=\footnotesize\bfseries,text=OrbitBlue]
+      at ($(choice.south west)!0.5!(finish.south east)+(0,-5.4mm)$)
+      {included in Runtime and Throughput};
+
+    \node[anchor=north,font=\footnotesize,text=OrbitGray]
+      at ($(parse.south)+(0,-4.1mm)$) {excluded equally};
+    \node[anchor=north,font=\footnotesize,text=OrbitGray]
+      at ($(check.south)+(0,-4.1mm)$) {excluded equally};
+  \end{tikzpicture}
+  \caption{\textbf{Both systems use the same complete-circuit timing
+  boundary.}  Automatic includes the choice and only the setup of its
+  selected path.  Circuit parsing, state export, and Accuracy checks are
+  excluded from every performance measurement.  Throughput divides gate
+  count by this exact Runtime interval.}
+  \label{fig:timing-boundary}
+\end{figure*}
