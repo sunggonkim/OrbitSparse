@@ -1,20 +1,108 @@
 \section{Discussion and Limitations}
 \label{sec:limitations}
 
-Qualified C8 isolates a planner-off external-diagonal path.  Other campaigns
-are clock-unqualified, planner-/trace-off, or one-seed unlocked-clock studies;
-none validates Figure~\ref{fig:overview} or planner-on speedup.
+\paragraph{What the exact claim means.}
+\system never deliberately drops a nonzero amplitude.  Exactness here refers
+to omission semantics: absent blocks represent mathematical zeros, and every
+nonzero output discovered by the FP kernel is retained.  Different FP32
+kernels may round in different orders, so we report relative \(L_2\) error and
+support agreement rather than bitwise equality between sparse and cuStateVec.
+The proof covers the supported one- and two-target gate contract; each new
+specialized kernel must still satisfy the complete-orbit and payload-witness
+obligations.
 
-Implemented paths include sorted inverse, affine--phase epochs, transactional
-publication, receipts, retained mass, signed monomials, analytic ROI control,
-CPU top-\(k\), and fallback.  GPU amplitude/subtile, basis, codecs, sharing,
-allocator-complete peaks, and learned selection remain open.  Legacy tiers
-pass but are not trace-v2 evidence; adverse cells regress, and isolated
-mechanisms are not system speedups.  BASS motivates the unimplemented basis
-candidate~\cite{bass2026}; truncation must debit the ledger.
+\paragraph{Path isolation versus a complete system.}
+The strongest time and memory result is intentionally narrow: one external
+\(R_z\) at \(q=22\), \(b=12\), FP32, with the active-ID planner disabled.
+It includes the runtime scan and sparse kernel path but excludes circuit
+parsing, planner overhead, conversion, and multi-gate amortization.  We call it
+a qualified path isolation, not planner-on system performance.  The q=18
+experiments execute complete generated circuits and include finalization, but
+they are direct fixed-path comparisons rather than a validated online policy.
+The two artifacts answer different questions and are never pooled into one
+speedup.
 
-Promotion still requires 1.5\(\times\) favorable geometric-mean speedup,
-\(\le10\%\) adverse auto overhead, and zero false zeros across instances and
-thermal blocks.  QASMBench/SupermarQ supply both families
-~\cite{qasmbench2023,supermarq2022}; storage compares zero suppression with
-dense/LZ4~\cite{snuqs2022,bmqsim2025}.  Only then may scaling begin.
+\paragraph{Reading the crossover.}
+The two experiments expose different coordinates of the same cost surface.
+The density sweep fixes the gate and block geometry while varying
+\(d_g=|S_g|/L\); it therefore isolates how packed payload and metadata scale
+with occupancy.  The circuit experiment varies gate semantics and the support
+trajectory.  Its apparently counterintuitive pair---Mixed wins at 24.63\%
+mean density while Reversible loses at 0.39\%---is not a contradiction.
+The qualified diagonal path performs little control work per active block,
+whereas the evaluated reversible path repeatedly pays lookup and payload-path
+overhead.  QFT and Random add a third effect: output support and candidate
+storage approach the dense state.  A useful policy must therefore consider at
+least current density, gate class, candidate expansion, and the horizon over
+which setup can be amortized.  These features estimate cost only; complete
+orbits and output witnesses remain the sole authority for state omission.
+
+\paragraph{Acceptance criteria for an end-to-end claim.}
+A planner-on result should replay the same serialized circuit and seed through
+direct sparse, direct cuStateVec, and automatic modes.  The timer must include
+planning, all gate execution, every representation transition, and completion;
+memory must include simultaneous source and destination states.  Each run
+must export a complete final state, compare relative \(L_2\) error and support,
+and record any false-zero veto.  Natural circuits, held-out selection, several
+qubit counts and block sizes, and an offline best-path denominator are also
+needed.  We use this checklist to separate the current mechanism evidence
+from the broader system experiment that remains to be run.
+
+\paragraph{Missing natural workloads.}
+Mixed, Reversible, QFT, and Random were generated to stress distinct support
+trajectories.  They expose a useful negative result---0.39\% mean block density
+does not guarantee a win---but do not establish the frequency or duration of
+sparsity in chemistry, error correction, optimization, or application suites.
+A submission-strength application claim needs imported circuits, per-gate
+support traces, fixed qubit and block-size sweeps, and the same complete-state
+checking.  Until then, the paper claims a mechanism and crossover, not broad
+workload prevalence.
+
+\paragraph{Phase-frame scope.}
+The block phase path is active in the qualified external-\(R_z\) experiment,
+and signed-unit/affine operations have local semantic tests.  The standalone
+epoch builder is not consumed by the production runner.  We therefore do not
+claim that arbitrary sequences remain payload-stationary, that the frame
+improves complete-circuit runtime, or that its fixed capacity is optimal.
+These claims require an eager-materialization baseline and an end-to-end
+payload-traffic ablation at each reconciliation boundary.
+
+\paragraph{Profitability policy.}
+The authority split remains valid for any cost model because the model cannot
+publish zeros.  Performance quality is a separate empirical question.  The
+repository contains rule-based and experimental controller machinery, but the
+available held-out evidence does not establish low regret across applications,
+qubit counts, block sizes, or devices.  We therefore report direct paths and
+measured crossovers.  A future selector should be compared with the best fixed
+path and an offline oracle, charge all conversions, and report held-out median
+and tail regret.
+
+\paragraph{Memory interpretation.}
+The reported current and transactional peak values are requested backend
+allocations.  They correctly count payload, metadata, scratch, candidates,
+and simultaneous sparse/dense states when present.  They do not capture CUDA
+context memory, allocator-pool reservation, unified-memory pressure, or
+process-level high-water marks.  The result therefore supports a logical
+allocation claim, not a physical VRAM-availability claim.  Independent
+\code{cudaMemGetInfo}, allocator, and process telemetry are required before
+making the latter.
+
+\paragraph{Baselines and novelty.}
+Sparse quantum simulation, GPU zero pruning, queued phase/permutation
+execution, affine support analysis, and automatic backend selection all have
+prior art.  Our bounded position is their conjunction with physically absent
+GPU blocks, complete-orbit omission authority, exact post-gate publication,
+and charged dense fallback.  The current artifact directly compares with
+cuStateVec, but does not contain same-device runnable qblaze, Q-GPU, Hyperion,
+or GraFeyn performance baselines under a common serialized circuit contract.
+This limits comparative performance claims even though their mechanism
+differences can be stated from primary sources.
+
+\paragraph{Scale and approximation.}
+All reported GPU performance comes from one Jetson.  We provide no physical
+multi-GPU, network, NVMe, or distributed ownership result.  The repository's
+virtual-rank protocols are correctness experiments, not measured transport.
+Likewise, approximate ledgers and fidelity tiers are outside this paper: they
+do not appear in the title, abstract, contributions, or conclusion.  Exact
+and approximate results require different acceptance contracts and must not
+be combined to make the exact substrate appear faster.

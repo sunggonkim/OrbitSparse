@@ -41,6 +41,7 @@
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <map>
 #include <memory>
 #include <optional>
 #include <numeric>
@@ -66,6 +67,15 @@
 #endif
 
 namespace {
+
+constexpr std::string_view kPlanMajorityController{
+    "pre_run_registered_gate_mix_v1"};
+
+struct AutoPlanDecision {
+  std::uint64_t gate_count{};
+  std::uint64_t signed_monomial_gate_count{};
+  bool selected_sparse{};
+};
 
 struct Options {
   std::filesystem::path circuit_path;
@@ -102,10 +112,15 @@ struct Options {
   bool final_state_evidence{false};
   bool per_gate_state_digest_trace{false};
   bool approximation_selection_witness{false};
+  bool plan_only{false};
   std::string numerical_contract{"strict"};
   sparseq::GateScheduleMode gate_schedule{
       sparseq::GateScheduleMode::kIdentity};
   std::string wire_layout{"identity"};
+  std::string requested_wire_layout{"identity"};
+  std::optional<AutoPlanDecision> auto_plan_decision;
+  std::string auto_plan_schedule_semantic_digest;
+  double auto_plan_selector_elapsed_ns{};
   sparseq::AccuracyContractId accuracy_contract{
       sparseq::AccuracyContractId::kExact};
   sparseq::BudgetedBlockPolicyKind approximation_policy{
@@ -132,6 +147,9 @@ struct Options {
   // Filled only after proof-valid scheduling and wire layout. Portfolio
   // calibration is bound to this exact finite execution horizon.
   std::vector<std::string> planned_gate_semantic_digests;
+#ifdef SPARSEQ_HAS_CUQUANTUM
+  std::vector<std::string> planned_gate_cost_class_keys;
+#endif
   std::vector<sparseq::ProjectionOpportunityHint>
       planned_projection_opportunities;
 };
@@ -247,6 +265,48 @@ struct NumericalBudget {
     std::string_view backend) noexcept {
   return backend == "block_sparse_budgeted" ||
          backend == "block_sparse_budgeted_cuda";
+}
+
+[[nodiscard]] AutoPlanDecision MakeAutoPlanDecision(
+    const sparseq::Circuit& scheduled_circuit,
+    const Options& options) {
+  if (scheduled_circuit.gates.empty() ||
+      scheduled_circuit.gates.size() >
+          std::numeric_limits<std::uint64_t>::max()) {
+    throw std::invalid_argument(
+        "pre-run automatic backend selection requires a non-empty, "
+        "representable gate horizon");
+  }
+  AutoPlanDecision decision;
+  decision.gate_count =
+      static_cast<std::uint64_t>(scheduled_circuit.gates.size());
+  for (const sparseq::Gate& gate : scheduled_circuit.gates) {
+    if (sparseq::GateAlgebraClass(gate) == "signed_monomial") {
+      ++decision.signed_monomial_gate_count;
+    }
+  }
+  const std::uint64_t other_gate_count =
+      decision.gate_count - decision.signed_monomial_gate_count;
+  // This registered-workload rule is deliberately coarse and fail-closed.
+  // It uses gate algebra only; it does not claim that every counted gate will
+  // take the external-target deferred fast path after layout. Ties and
+  // unsupported sparse execution policies select the dense backend.
+  decision.selected_sparse =
+      options.deferred_monomial_epoch &&
+      options.affine_phase_compiler &&
+      decision.signed_monomial_gate_count > other_gate_count;
+  return decision;
+}
+
+[[nodiscard]] std::string_view AutoPlanSelectedBackend(
+    const AutoPlanDecision& decision) noexcept {
+  return decision.selected_sparse ? "block_sparse_cuda"
+                                  : "dense_cuquantum";
+}
+
+[[nodiscard]] std::string_view AutoPlanSelectedWireLayout(
+    const AutoPlanDecision& decision) noexcept {
+  return decision.selected_sparse ? "planned" : "identity";
 }
 
 void ValidateMeasuredAccuracy(std::string_view phase,
@@ -944,6 +1004,28 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   hash.UpdateUint64(options.block_bits);
   HashDomain(hash, "wire-layout");
   HashDomain(hash, options.wire_layout);
+  if (options.backend == "auto_cuda_cuquantum_plan") {
+    if (!options.auto_plan_decision.has_value() ||
+        options.auto_plan_schedule_semantic_digest.empty()) {
+      throw std::logic_error(
+          "pre-run automatic policy identity is incomplete");
+    }
+    const AutoPlanDecision& decision =
+        *options.auto_plan_decision;
+    HashDomain(hash, "auto-plan-policy");
+    HashDomain(hash, kPlanMajorityController);
+    HashDomain(hash, "auto-plan-requested-wire-layout");
+    HashDomain(hash, options.requested_wire_layout);
+    HashDomain(hash, "auto-plan-gate-count");
+    hash.UpdateUint64(decision.gate_count);
+    HashDomain(hash, "auto-plan-signed-monomial-gate-count");
+    hash.UpdateUint64(decision.signed_monomial_gate_count);
+    HashDomain(hash, "auto-plan-selected-backend");
+    HashDomain(hash, AutoPlanSelectedBackend(decision));
+    HashDomain(hash, "auto-plan-scheduled-semantic-digest");
+    HashDomain(
+        hash, options.auto_plan_schedule_semantic_digest);
+  }
   HashDomain(hash, "numerical-contract");
   HashDomain(hash, options.numerical_contract);
 
@@ -1007,6 +1089,28 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   HashDomain(hash, sparseq::ToString(options.gate_schedule));
   HashDomain(hash, "wire-layout");
   HashDomain(hash, options.wire_layout);
+  if (options.backend == "auto_cuda_cuquantum_plan") {
+    if (!options.auto_plan_decision.has_value() ||
+        options.auto_plan_schedule_semantic_digest.empty()) {
+      throw std::logic_error(
+          "pre-run automatic execution policy identity is incomplete");
+    }
+    const AutoPlanDecision& decision =
+        *options.auto_plan_decision;
+    HashDomain(hash, "auto-plan-policy");
+    HashDomain(hash, kPlanMajorityController);
+    HashDomain(hash, "auto-plan-requested-wire-layout");
+    HashDomain(hash, options.requested_wire_layout);
+    HashDomain(hash, "auto-plan-gate-count");
+    hash.UpdateUint64(decision.gate_count);
+    HashDomain(hash, "auto-plan-signed-monomial-gate-count");
+    hash.UpdateUint64(decision.signed_monomial_gate_count);
+    HashDomain(hash, "auto-plan-selected-backend");
+    HashDomain(hash, AutoPlanSelectedBackend(decision));
+    HashDomain(hash, "auto-plan-scheduled-semantic-digest");
+    HashDomain(
+        hash, options.auto_plan_schedule_semantic_digest);
+  }
   HashDomain(hash, "numerical-contract");
   HashDomain(hash, options.numerical_contract);
   HashDomain(hash, "accuracy-contract");
@@ -1413,6 +1517,8 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
       options.platform_path = require_value();
     } else if (argument == "--output") {
       options.output_path = require_value();
+    } else if (argument == "--plan-only") {
+      options.plan_only = true;
     } else if (argument == "--verify-each-gate") {
       options.verify_each_gate = true;
     } else if (argument == "--no-verify-each-gate") {
@@ -1565,10 +1671,12 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
       }
     } else if (argument == "--wire-layout") {
       options.wire_layout = require_value();
+      options.requested_wire_layout = options.wire_layout;
       if (options.wire_layout != "identity" &&
-          options.wire_layout != "planned") {
+          options.wire_layout != "planned" &&
+          options.wire_layout != "automatic") {
         throw std::invalid_argument(
-            "--wire-layout must be identity or planned");
+            "--wire-layout must be identity, planned, or automatic");
       }
     } else if (argument == "--help" || argument == "-h") {
       std::cout
@@ -1578,7 +1686,7 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
              "block_sparse_budgeted|block_sparse_budgeted_cuda|"
              "block_sparse_cuda|auto_cuda|"
              "auto_cuda_cuquantum|auto_cuda_cuquantum_portfolio|"
-             "dense_cuquantum] "
+             "auto_cuda_cuquantum_plan|dense_cuquantum] "
              "[--precision fp32|fp64] "
              "[--block-bits N] "
              "[--max-deferred-actions N] "
@@ -1620,7 +1728,8 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
              "[--budgeted-support-only-fast-path|"
              "--no-budgeted-support-only-fast-path] "
              "[--gate-schedule identity|greedy-locality] "
-             "[--wire-layout identity|planned] "
+             "[--wire-layout identity|planned|automatic] "
+             "[--plan-only] "
              "[--output FILE|-]\n"
              "builtins: ghz, qft, qaoa-ring, fixed-hamming, reversible, affine-reversible, "
              "hadamard-prefix, phase-heavy, controlled-mixing, "
@@ -1630,6 +1739,20 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
     } else {
       throw std::invalid_argument("unknown argument: " + argument);
     }
+  }
+  if (options.backend == "auto_cuda_cuquantum_plan") {
+    if (options.wire_layout != "automatic") {
+      throw std::invalid_argument(
+          "auto_cuda_cuquantum_plan requires --wire-layout automatic");
+    }
+    if (!options.calibration_path.empty()) {
+      throw std::invalid_argument(
+          "auto_cuda_cuquantum_plan is calibration-free");
+    }
+  } else if (options.wire_layout == "automatic") {
+    throw std::invalid_argument(
+        "--wire-layout automatic is reserved for "
+        "auto_cuda_cuquantum_plan");
   }
   ValidateApproximationOptions(options);
   return options;
@@ -1803,6 +1926,8 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
   calibration_domain.sorted_inverse_publication_fast_path =
       OptionalJsonBool(
           domain, "sorted_inverse_publication_fast_path");
+  calibration_domain.gate_scratch_reuse =
+      OptionalJsonBool(domain, "gate_scratch_reuse");
   calibration_domain.zero_estimator_shadow =
       OptionalJsonBool(domain, "zero_estimator_shadow");
   calibration_domain.max_deferred_monomial_actions =
@@ -1904,7 +2029,8 @@ void HashDoubleBits(Sha256& digest, double value, bool canonical_zero) {
 [[nodiscard]] sparseq::CudaCuStateVecPortfolioCalibration
 LoadPortfolioCalibration(
     const std::filesystem::path& path,
-    std::span<const std::string> planned_gate_semantic_digests) {
+    std::span<const std::string> planned_gate_semantic_digests,
+    std::span<const std::string> planned_gate_cost_class_keys) {
   if (path.empty()) {
     throw std::invalid_argument(
         "portfolio backend requires --calibration FILE");
@@ -1915,8 +2041,13 @@ LoadPortfolioCalibration(
         "cannot parse portfolio calibration file: " + path.string());
   }
   JsonOwner root(parsed);
-  if (!json_object_is_type(root.get(), json_type_object) ||
-      RequireJsonUint32(root.get(), "schema_version") != 1U ||
+  if (!json_object_is_type(root.get(), json_type_object)) {
+    throw std::invalid_argument(
+        "portfolio calibration root must be an object");
+  }
+  const std::uint32_t schema_version =
+      RequireJsonUint32(root.get(), "schema_version");
+  if ((schema_version != 1U && schema_version != 2U) ||
       RequireJsonString(root.get(), "kind") !=
           "sparseq.auto-calibration-portfolio") {
     throw std::invalid_argument(
@@ -1939,12 +2070,15 @@ LoadPortfolioCalibration(
         "portfolio calibration requires a non-empty curves array");
   }
   sparseq::CudaCuStateVecPortfolioCalibration portfolio;
+  std::map<std::string, std::string, std::less<>>
+      legacy_digest_to_cost_class;
   const std::size_t curve_count =
       json_object_array_length(curves);
   for (std::size_t index = 0U; index < curve_count; ++index) {
+    json_object* curve_object =
+        json_object_array_get_idx(curves, index);
     sparseq::AutoCalibrationModel curve =
-        ParseCalibrationObject(
-            json_object_array_get_idx(curves, index));
+        ParseCalibrationObject(curve_object);
     if (!curve.domain.has_value() ||
         curve.domain->sparse_backend != sparse_backend ||
         curve.domain->dense_backend != dense_backend) {
@@ -1953,12 +2087,28 @@ LoadPortfolioCalibration(
     }
     const std::string digest =
         curve.domain->gate_semantic_digest;
+    const std::string derived_cost_class =
+        sparseq::PortfolioCostClassKey(*curve.domain);
+    const std::string cost_class =
+        schema_version == 2U
+            ? RequireJsonString(curve_object, "cost_class_key")
+            : derived_cost_class;
+    if (cost_class != derived_cost_class) {
+      throw std::invalid_argument(
+          "portfolio curve cost_class_key does not match its domain");
+    }
     const auto [iterator, inserted] =
-        portfolio.curves.emplace(digest, std::move(curve));
+        portfolio.curves.emplace(cost_class, std::move(curve));
     static_cast<void>(iterator);
     if (!inserted) {
       throw std::invalid_argument(
-          "portfolio calibration contains a duplicate gate digest");
+          schema_version == 1U
+              ? "legacy portfolio collapses multiple exact curves into one "
+                "cost class; regenerate schema_version 2"
+              : "portfolio calibration contains a duplicate cost class");
+    }
+    if (schema_version == 1U) {
+      legacy_digest_to_cost_class.emplace(digest, cost_class);
     }
   }
 
@@ -1988,7 +2138,22 @@ LoadPortfolioCalibration(
     throw std::invalid_argument(
         "portfolio planned horizon length differs from execution circuit");
   }
+  if (planned_gate_cost_class_keys.size() != planned_count) {
+    throw std::invalid_argument(
+        "runtime semantic and cost-class horizons differ in length");
+  }
   portfolio.planned_gate_semantic_digests.reserve(planned_count);
+  portfolio.planned_gate_cost_class_keys.reserve(planned_count);
+  json_object* planned_cost_classes = nullptr;
+  if (schema_version == 2U) {
+    planned_cost_classes = RequireJsonField(
+        root.get(), "planned_gate_cost_class_keys");
+    if (!json_object_is_type(planned_cost_classes, json_type_array) ||
+        json_object_array_length(planned_cost_classes) != planned_count) {
+      throw std::invalid_argument(
+          "portfolio planned cost-class horizon must match digest horizon");
+    }
+  }
   for (std::size_t index = 0U; index < planned_count; ++index) {
     json_object* value = json_object_array_get_idx(planned, index);
     if (!json_object_is_type(value, json_type_string)) {
@@ -2002,6 +2167,36 @@ LoadPortfolioCalibration(
           "gate sequence");
     }
     portfolio.planned_gate_semantic_digests.push_back(digest);
+    std::string cost_class;
+    if (schema_version == 2U) {
+      json_object* cost_value =
+          json_object_array_get_idx(planned_cost_classes, index);
+      if (!json_object_is_type(cost_value, json_type_string)) {
+        throw std::invalid_argument(
+            "portfolio planned cost-class key must be a string");
+      }
+      cost_class = json_object_get_string(cost_value);
+    } else {
+      const auto legacy =
+          legacy_digest_to_cost_class.find(digest);
+      if (legacy == legacy_digest_to_cost_class.end()) {
+        throw std::invalid_argument(
+            "legacy portfolio cannot map a planned exact digest to a cost "
+            "class; regenerate schema_version 2");
+      }
+      cost_class = legacy->second;
+    }
+    if (cost_class != planned_gate_cost_class_keys[index]) {
+      throw std::invalid_argument(
+          "portfolio planned cost-class horizon differs from final "
+          "scheduled/layout gate sequence");
+    }
+    if (!portfolio.curves.contains(cost_class)) {
+      throw std::invalid_argument(
+          "portfolio planned horizon contains an uncovered cost class");
+    }
+    portfolio.planned_gate_cost_class_keys.push_back(
+        std::move(cost_class));
   }
   return portfolio;
 }
@@ -2104,12 +2299,23 @@ LoadPortfolioCalibration(
   }
 #endif
 #ifdef SPARSEQ_HAS_CUQUANTUM
+  if (options.backend == "auto_cuda_cuquantum_plan") {
+    if (!options.auto_plan_decision.has_value()) {
+      throw std::logic_error(
+          "pre-run automatic backend decision is missing");
+    }
+    if (options.auto_plan_decision->selected_sparse) {
+      return std::make_unique<sparseq::CudaBackend>(config, true);
+    }
+    return std::make_unique<sparseq::CuStateVecBackend>(config);
+  }
   if (options.backend == "auto_cuda_cuquantum_portfolio") {
     return std::make_unique<
         sparseq::CudaCuStateVecPortfolioBackend>(
         config, LoadPortfolioCalibration(
                     options.calibration_path,
-                    options.planned_gate_semantic_digests));
+                    options.planned_gate_semantic_digests,
+                    options.planned_gate_cost_class_keys));
   }
   if (options.backend == "auto_cuda_cuquantum") {
     return std::make_unique<sparseq::CudaCuStateVecAutoBackend>(
@@ -2121,7 +2327,8 @@ LoadPortfolioCalibration(
 #else
   if (options.backend == "dense_cuquantum" ||
       options.backend == "auto_cuda_cuquantum" ||
-      options.backend == "auto_cuda_cuquantum_portfolio") {
+      options.backend == "auto_cuda_cuquantum_portfolio" ||
+      options.backend == "auto_cuda_cuquantum_plan") {
     throw std::invalid_argument(
         "cuQuantum backends are unavailable in this build; use dense_cuda");
   }
@@ -3372,6 +3579,9 @@ void FinalizeReferenceBlockMassConcentration(
       json_object_new_string(
           decision.gate_semantic_digest.c_str()));
   json_object_object_add(
+      object, "cost_class_key",
+      json_object_new_string(decision.cost_class_key.c_str()));
+  json_object_object_add(
       object, "online_choice",
       json_object_new_string(
           sparseq::ToString(decision.online_choice)));
@@ -3536,6 +3746,108 @@ void FinalizeReferenceBlockMassConcentration(
 }
 #endif
 
+[[nodiscard]] json_object* AutoPlanTelemetryJson(const Options& options) {
+  if (!options.auto_plan_decision.has_value()) {
+    throw std::logic_error(
+        "pre-run automatic selector telemetry is unavailable");
+  }
+  const AutoPlanDecision& decision = *options.auto_plan_decision;
+  const bool expected_sparse =
+      options.deferred_monomial_epoch &&
+      options.affine_phase_compiler &&
+      decision.signed_monomial_gate_count > decision.gate_count / 2U;
+  if (decision.gate_count == 0U ||
+      decision.signed_monomial_gate_count > decision.gate_count ||
+      decision.selected_sparse != expected_sparse ||
+      options.wire_layout != AutoPlanSelectedWireLayout(decision) ||
+      options.requested_wire_layout != "automatic" ||
+      options.auto_plan_schedule_semantic_digest.size() != 71U ||
+      !options.auto_plan_schedule_semantic_digest.starts_with("sha256:") ||
+      !std::isfinite(options.auto_plan_selector_elapsed_ns) ||
+      options.auto_plan_selector_elapsed_ns < 0.0) {
+    throw std::logic_error(
+        "pre-run automatic selector decision changed after planning");
+  }
+  const double fraction =
+      static_cast<double>(decision.signed_monomial_gate_count) /
+      static_cast<double>(decision.gate_count);
+  json_object* object = json_object_new_object();
+  json_object_object_add(
+      object, "schema_version", json_object_new_uint64(1U));
+  json_object_object_add(
+      object, "policy",
+      json_object_new_string(kPlanMajorityController.data()));
+  json_object_object_add(
+      object, "decision_scope",
+      json_object_new_string(
+          "scheduled_logical_circuit_before_wire_layout"));
+  json_object_object_add(
+      object, "selected_backend",
+      json_object_new_string(
+          AutoPlanSelectedBackend(decision).data()));
+  json_object_object_add(
+      object, "selected_wire_layout",
+      json_object_new_string(
+          AutoPlanSelectedWireLayout(decision).data()));
+  json_object_object_add(
+      object, "requested_wire_layout",
+      json_object_new_string(options.requested_wire_layout.c_str()));
+  json_object_object_add(
+      object, "decision_reason",
+      json_object_new_string(
+          decision.selected_sparse
+              ? "strict_majority_with_sparse_batching_enabled"
+              : "dense_fail_closed"));
+  json_object_object_add(
+      object, "gate_count",
+      json_object_new_uint64(decision.gate_count));
+  json_object_object_add(
+      object, "signed_monomial_gate_count",
+      json_object_new_uint64(
+          decision.signed_monomial_gate_count));
+  json_object_object_add(
+      object, "signed_monomial_gate_fraction",
+      json_object_new_double(fraction));
+  json_object_object_add(
+      object, "sparse_threshold_numerator",
+      json_object_new_uint64(1U));
+  json_object_object_add(
+      object, "sparse_threshold_denominator",
+      json_object_new_uint64(2U));
+  json_object_object_add(
+      object, "threshold_comparison",
+      json_object_new_string("strictly_greater"));
+  json_object_object_add(
+      object, "tie_break",
+      json_object_new_string("dense_cuquantum"));
+  json_object_object_add(
+      object, "deferred_monomial_epoch_required",
+      json_object_new_boolean(true));
+  json_object_object_add(
+      object, "affine_phase_compiler_required",
+      json_object_new_boolean(true));
+  json_object_object_add(
+      object, "deferred_monomial_epoch_enabled",
+      json_object_new_boolean(options.deferred_monomial_epoch));
+  json_object_object_add(
+      object, "affine_phase_compiler_enabled",
+      json_object_new_boolean(options.affine_phase_compiler));
+  json_object_object_add(
+      object, "runtime_gate_selector_evaluations",
+      json_object_new_uint64(0U));
+  json_object_object_add(
+      object, "scheduled_logical_circuit_semantic_digest",
+      json_object_new_string(
+          options.auto_plan_schedule_semantic_digest.c_str()));
+  if (!options.plan_only) {
+    json_object_object_add(
+        object, "selector_elapsed_ns",
+        json_object_new_double(
+            options.auto_plan_selector_elapsed_ns));
+  }
+  return object;
+}
+
 void WriteResult(const Options& options,
                  const sparseq::Circuit& logical_circuit,
                  const sparseq::GateSchedulePlan& schedule_plan,
@@ -3664,7 +3976,8 @@ void WriteResult(const Options& options,
                                  ? options.builtin.c_str()
                                  : "file"));
   const std::string backend_name =
-      IsBudgetedBackend(options.backend)
+      IsBudgetedBackend(options.backend) ||
+              options.backend == "auto_cuda_cuquantum_plan"
           ? options.backend
           : std::string(backend.name());
   json_object_object_add(root.get(), "backend",
@@ -3678,6 +3991,10 @@ void WriteResult(const Options& options,
                          json_object_new_int64(options.block_bits));
   json_object_object_add(root.get(), "wire_layout",
                          json_object_new_string(options.wire_layout.c_str()));
+  json_object_object_add(
+      root.get(), "requested_wire_layout",
+      json_object_new_string(
+          options.requested_wire_layout.c_str()));
   json_object_object_add(
       root.get(), "wire_layout_digest",
       json_object_new_string(
@@ -3812,6 +4129,12 @@ void WriteResult(const Options& options,
           sparseq::CircuitDigest(
               schedule_plan.scheduled_circuit)
               .c_str()));
+  json_object_object_add(
+      root.get(), "scheduled_logical_circuit_semantic_digest",
+      json_object_new_string(
+          CircuitSemanticDigest(
+              schedule_plan.scheduled_circuit)
+              .c_str()));
   json_object_object_add(root.get(), "requested_depth",
                          json_object_new_int64(options.depth));
   json_object_object_add(root.get(), "requested_active_qubits",
@@ -3913,6 +4236,13 @@ void WriteResult(const Options& options,
                          json_object_new_string(SPARSEQ_GIT_SHA));
   json_object_object_add(root.get(), "version",
                          json_object_new_string(SPARSEQ_VERSION));
+  const char* const power_profile = std::getenv("SPARSEQ_POWER_PROFILE");
+  json_object_object_add(
+      root.get(), "power_profile",
+      json_object_new_string(
+          power_profile == nullptr || std::string_view(power_profile).empty()
+              ? "unknown"
+              : power_profile));
   std::array<char, 256> hostname_buffer{};
   std::string hostname;
   if (gethostname(hostname_buffer.data(), hostname_buffer.size() - 1U) == 0) {
@@ -3998,14 +4328,16 @@ void WriteResult(const Options& options,
       primary_timing_comparable
           ? json_object_new_double(
                 schedule_plan.preprocessing_elapsed_ns +
-                layout_preprocessing_elapsed_ns)
+                layout_preprocessing_elapsed_ns +
+                options.auto_plan_selector_elapsed_ns)
           : nullptr);
   json_object_object_add(
       root.get(), "elapsed_ns_including_transformation_preprocessing",
       primary_timing_comparable
           ? json_object_new_double(
                 *elapsed_ns + layout_preprocessing_elapsed_ns +
-                schedule_plan.preprocessing_elapsed_ns)
+                schedule_plan.preprocessing_elapsed_ns +
+                options.auto_plan_selector_elapsed_ns)
           : nullptr);
   json_object_object_add(
       root.get(), "failure_wall_elapsed_ns",
@@ -5281,6 +5613,52 @@ void WriteResult(const Options& options,
         root.get(), "portfolio_selector_telemetry",
         PortfolioSelectorJson(automatic->selector_telemetry()));
   }
+  if (options.backend == "auto_cuda_cuquantum_plan") {
+    if (!options.auto_plan_decision.has_value()) {
+      throw std::logic_error(
+          "pre-run automatic result lacks its sealed decision");
+    }
+    const AutoPlanDecision& decision =
+        *options.auto_plan_decision;
+    json_object_object_add(
+        root.get(), "auto_using_dense_backend",
+        json_object_new_boolean(!decision.selected_sparse));
+    json_object_object_add(
+        root.get(), "auto_dense_backend",
+        json_object_new_string("dense_cuquantum"));
+    json_object_object_add(
+        root.get(), "auto_controller_kind",
+        json_object_new_string(kPlanMajorityController.data()));
+    json_object_object_add(
+        root.get(), "conversion_attempts",
+        json_object_new_uint64(0U));
+    json_object_object_add(
+        root.get(), "conversion_failures",
+        json_object_new_uint64(0U));
+    json_object_object_add(
+        root.get(), "conversion_elapsed_ns",
+        json_object_new_double(0.0));
+    json_object_object_add(
+        root.get(), "conversion_host_staging_bytes",
+        json_object_new_uint64(0U));
+    json_object_object_add(
+        root.get(), "conversion_transfer_bytes",
+        json_object_new_uint64(0U));
+    json_object_object_add(
+        root.get(), "conversion_disabled_due_to_export_cap",
+        json_object_new_boolean(false));
+    json_object_object_add(
+        root.get(), "conversion_disabled_due_to_failure",
+        json_object_new_boolean(false));
+    json_object_object_add(
+        root.get(), "conversion_disable_events",
+        json_object_new_uint64(0U));
+    json_object_object_add(
+        root.get(), "conversion_disabled_reason", nullptr);
+    json_object_object_add(
+        root.get(), "auto_plan_selector_telemetry",
+        AutoPlanTelemetryJson(options));
+  }
 #endif
   json_object* traces = json_object_new_array_ext(
       JsonArrayCapacity(stats.gate_traces.size()));
@@ -5341,6 +5719,290 @@ void WriteResult(const Options& options,
   }
 }
 
+void WritePlan(const Options& options,
+               const sparseq::Circuit& logical_circuit,
+               const sparseq::GateSchedulePlan& schedule_plan,
+               const sparseq::Circuit& execution_circuit,
+               const sparseq::WireLayoutPlan& layout_plan,
+               const PlatformInfo& platform) {
+  if (!options.plan_only || options.gate_trace_reserve == 0U ||
+      options.gate_trace_reserve != execution_circuit.gates.size() ||
+      options.planned_gate_semantic_digests.size() !=
+          execution_circuit.gates.size()) {
+    throw std::logic_error("plan-only horizon is incomplete");
+  }
+  JsonOwner root(json_object_new_object());
+  json_object_object_add(root.get(), "schema_version", json_object_new_int(1));
+  json_object_object_add(root.get(), "record_type",
+                         json_object_new_string("plan"));
+  json_object_object_add(root.get(), "status",
+                         json_object_new_string("PASS"));
+  json_object_object_add(root.get(), "backend_constructed",
+                         json_object_new_boolean(false));
+  json_object_object_add(root.get(), "backend_initialized",
+                         json_object_new_boolean(false));
+  json_object_object_add(root.get(), "gates_executed",
+                         json_object_new_uint64(0U));
+  json_object_object_add(root.get(), "state_observations",
+                         json_object_new_uint64(0U));
+  json_object_object_add(root.get(), "calibration_digest", nullptr);
+  json_object_object_add(
+      root.get(), "benchmark",
+      json_object_new_string(options.circuit_path.empty()
+                                 ? options.builtin.c_str()
+                                 : "file"));
+  json_object_object_add(root.get(), "backend",
+                         json_object_new_string(options.backend.c_str()));
+  if (options.backend == "auto_cuda_cuquantum_plan") {
+    json_object_object_add(
+        root.get(), "auto_controller_kind",
+        json_object_new_string(kPlanMajorityController.data()));
+    json_object_object_add(
+        root.get(), "auto_plan_selector_telemetry",
+        AutoPlanTelemetryJson(options));
+  }
+  json_object_object_add(
+      root.get(), "precision",
+      json_object_new_string(sparseq::ToString(options.precision)));
+  json_object_object_add(root.get(), "qubits",
+                         json_object_new_int64(logical_circuit.num_qubits));
+  json_object_object_add(root.get(), "block_bits",
+                         json_object_new_int64(options.block_bits));
+  json_object_object_add(root.get(), "wire_layout",
+                         json_object_new_string(options.wire_layout.c_str()));
+  json_object_object_add(
+      root.get(), "requested_wire_layout",
+      json_object_new_string(
+          options.requested_wire_layout.c_str()));
+  json_object_object_add(
+      root.get(), "wire_layout_digest",
+      json_object_new_string(
+          WireLayoutDigest(layout_plan.logical_to_physical).c_str()));
+  json_object_object_add(
+      root.get(), "gate_schedule",
+      json_object_new_string(sparseq::ToString(options.gate_schedule)));
+  json_object_object_add(
+      root.get(), "scheduled_logical_circuit_digest",
+      json_object_new_string(
+          sparseq::CircuitDigest(schedule_plan.scheduled_circuit).c_str()));
+  json_object_object_add(
+      root.get(), "scheduled_logical_circuit_semantic_digest",
+      json_object_new_string(
+          CircuitSemanticDigest(
+              schedule_plan.scheduled_circuit)
+              .c_str()));
+  json_object_object_add(
+      root.get(), "execution_circuit_digest",
+      json_object_new_string(
+          sparseq::CircuitDigest(execution_circuit).c_str()));
+  json_object_object_add(
+      root.get(), "execution_circuit_semantic_digest",
+      json_object_new_string(
+          CircuitSemanticDigest(execution_circuit).c_str()));
+  json_object_object_add(
+      root.get(), "gate_trace_reserve",
+      json_object_new_uint64(options.gate_trace_reserve));
+  json_object_object_add(root.get(), "seed",
+                         json_object_new_uint64(logical_circuit.seed));
+  json_object_object_add(root.get(), "requested_depth",
+                         json_object_new_uint64(options.depth));
+  json_object_object_add(root.get(), "requested_active_qubits",
+                         json_object_new_uint64(options.active_qubits));
+  json_object_object_add(root.get(), "requested_epochs",
+                         json_object_new_uint64(options.epochs));
+  json_object_object_add(
+      root.get(), "trace_orbit_activity",
+      json_object_new_boolean(options.trace_orbit_activity));
+  json_object_object_add(
+      root.get(), "certified_support_fast_path",
+      json_object_new_boolean(options.certified_support));
+  json_object_object_add(
+      root.get(), "internal_all_active_direct_commit",
+      json_object_new_boolean(options.internal_all_active_direct_commit));
+  json_object_object_add(
+      root.get(), "external_all_active_direct_commit",
+      json_object_new_boolean(options.external_all_active_direct_commit));
+  json_object_object_add(
+      root.get(), "external_diagonal_support_fast_path",
+      json_object_new_boolean(
+          options.external_diagonal_support_fast_path));
+  json_object_object_add(
+      root.get(), "gate_scratch_reuse",
+      json_object_new_boolean(options.gate_scratch_reuse));
+  json_object_object_add(
+      root.get(), "deferred_monomial_epoch",
+      json_object_new_boolean(options.deferred_monomial_epoch));
+  json_object_object_add(
+      root.get(), "affine_phase_compiler",
+      json_object_new_boolean(options.affine_phase_compiler));
+  json_object_object_add(
+      root.get(), "block_phase_frame",
+      json_object_new_boolean(options.block_phase_frame));
+  json_object_object_add(
+      root.get(), "active_id_orbit_planner",
+      json_object_new_boolean(options.active_id_orbit_planner));
+  json_object_object_add(
+      root.get(), "sorted_inverse_publication_fast_path",
+      json_object_new_boolean(
+          options.sorted_inverse_publication_fast_path));
+  json_object_object_add(
+      root.get(), "zero_estimator_shadow",
+      json_object_new_boolean(options.zero_estimator_shadow));
+  json_object_object_add(
+      root.get(), "max_deferred_monomial_actions",
+      json_object_new_uint64(options.max_deferred_actions));
+  json_object_object_add(root.get(), "git_sha",
+                         json_object_new_string(SPARSEQ_GIT_SHA));
+  json_object_object_add(root.get(), "version",
+                         json_object_new_string(SPARSEQ_VERSION));
+#ifdef NDEBUG
+  json_object_object_add(root.get(), "build_type",
+                         json_object_new_string("release"));
+#else
+  json_object_object_add(root.get(), "build_type",
+                         json_object_new_string("debug"));
+#endif
+  json_object_object_add(root.get(), "compiler",
+                         json_object_new_string(__VERSION__));
+  const char* const power_profile = std::getenv("SPARSEQ_POWER_PROFILE");
+  if (power_profile == nullptr || std::string_view(power_profile).empty() ||
+      std::string_view(power_profile) == "unknown") {
+    throw std::invalid_argument(
+        "--plan-only requires a non-unknown SPARSEQ_POWER_PROFILE");
+  }
+  json_object_object_add(root.get(), "power_profile",
+                         json_object_new_string(power_profile));
+  std::array<char, 256U> hostname_buffer{};
+  std::string hostname{"unknown"};
+  if (gethostname(hostname_buffer.data(), hostname_buffer.size() - 1U) == 0) {
+    hostname = hostname_buffer.data();
+  }
+  json_object_object_add(root.get(), "hostname",
+                         json_object_new_string(hostname.c_str()));
+  json_object_object_add(root.get(), "platform",
+                         json_object_new_string(platform.name.c_str()));
+  json_object_object_add(root.get(), "platform_digest",
+                         json_object_new_string(platform.digest.c_str()));
+  const std::string build_flags =
+      "C++20;-Wall;-Wextra;-Wpedantic;-Wconversion;-Wshadow;-Werror;"
+      "core_fingerprint=" SPARSEQ_CORE_BUILD_FINGERPRINT ";"
+      "cuda_fingerprint=" SPARSEQ_CUDA_BUILD_FINGERPRINT ";"
+      "cuquantum_fingerprint=" SPARSEQ_CUQUANTUM_BUILD_FINGERPRINT;
+  json_object_object_add(root.get(), "build_flags",
+                         json_object_new_string(build_flags.c_str()));
+#ifdef SPARSEQ_HAS_CUDA
+  json_object_object_add(
+      root.get(), "compiled_cuda_architectures",
+      json_object_new_string(SPARSEQ_CUDA_ARCHITECTURES));
+  int cuda_runtime_version = 0;
+  int cuda_driver_version = 0;
+  const cudaError_t runtime_status =
+      cudaRuntimeGetVersion(&cuda_runtime_version);
+  const cudaError_t driver_status = cudaDriverGetVersion(&cuda_driver_version);
+  if (runtime_status != cudaSuccess || driver_status != cudaSuccess) {
+    throw std::runtime_error(
+        "plan-only CUDA runtime/driver identity query failed");
+  }
+  json_object_object_add(
+      root.get(), "cuda_runtime_version",
+      json_object_new_int(cuda_runtime_version));
+  json_object_object_add(
+      root.get(), "cuda_driver_version",
+      json_object_new_int(cuda_driver_version));
+  int device = 0;
+  cudaDeviceProp properties{};
+  if (cudaGetDevice(&device) != cudaSuccess ||
+      cudaGetDeviceProperties(&properties, device) != cudaSuccess) {
+    throw std::runtime_error("plan-only CUDA device identity query failed");
+  }
+  json_object_object_add(root.get(), "gpu_name",
+                         json_object_new_string(properties.name));
+  json_object_object_add(
+      root.get(), "gpu_compute_capability",
+      json_object_new_string(
+          (std::to_string(properties.major) + "." +
+           std::to_string(properties.minor))
+              .c_str()));
+#else
+  throw std::invalid_argument(
+      "--plan-only requires a CUDA-enabled build");
+#endif
+  json_object* planned = json_object_new_array_ext(
+      JsonArrayCapacity(options.planned_gate_semantic_digests.size()));
+  json_object* planned_gates = json_object_new_array_ext(
+      JsonArrayCapacity(execution_circuit.gates.size()));
+#ifdef SPARSEQ_HAS_CUQUANTUM
+  if (options.planned_gate_cost_class_keys.size() !=
+      execution_circuit.gates.size()) {
+    throw std::logic_error("plan-only cost-class horizon is incomplete");
+  }
+  json_object* planned_cost_classes = json_object_new_array_ext(
+      JsonArrayCapacity(options.planned_gate_cost_class_keys.size()));
+#endif
+  for (std::size_t index = 0U; index < execution_circuit.gates.size();
+       ++index) {
+    const sparseq::Gate& gate = execution_circuit.gates[index];
+    const std::string digest = sparseq::GateSemanticDigest(gate);
+    if (digest != options.planned_gate_semantic_digests[index]) {
+      throw std::logic_error("plan-only gate digest horizon changed");
+    }
+    json_object_array_add(planned, json_object_new_string(digest.c_str()));
+    json_object* planned_gate = json_object_new_object();
+    json_object_object_add(planned_gate, "gate_index",
+                           json_object_new_uint64(index));
+    json_object_object_add(planned_gate, "gate_semantic_digest",
+                           json_object_new_string(digest.c_str()));
+    const std::string targets = sparseq::GateTargetSignature(gate);
+    const std::string controls = sparseq::GateControlSignature(gate);
+    const std::string algebra(sparseq::GateAlgebraClass(gate));
+    json_object_object_add(planned_gate, "target_signature",
+                           json_object_new_string(targets.c_str()));
+    json_object_object_add(planned_gate, "control_signature",
+                           json_object_new_string(controls.c_str()));
+    json_object_object_add(planned_gate, "algebra_class",
+                           json_object_new_string(algebra.c_str()));
+    json_object_array_add(planned_gates, planned_gate);
+#ifdef SPARSEQ_HAS_CUQUANTUM
+    const std::string cost_class = sparseq::PortfolioCostClassKey(
+        gate, std::min(options.block_bits, execution_circuit.num_qubits));
+    if (cost_class != options.planned_gate_cost_class_keys[index]) {
+      throw std::logic_error("plan-only cost-class horizon changed");
+    }
+    json_object_array_add(planned_cost_classes,
+                          json_object_new_string(cost_class.c_str()));
+#endif
+  }
+  json_object_object_add(root.get(), "planned_gate_semantic_digests",
+                         planned);
+  json_object_object_add(root.get(), "planned_gates", planned_gates);
+#ifdef SPARSEQ_HAS_CUQUANTUM
+  json_object_object_add(root.get(), "planned_gate_cost_class_keys",
+                         planned_cost_classes);
+#endif
+
+  const char* encoded =
+      json_object_to_json_string_ext(root.get(), JSON_C_TO_STRING_PLAIN);
+  if (options.output_path == "-") {
+    std::cout << encoded << '\n';
+    return;
+  }
+  const auto parent = options.output_path.parent_path();
+  if (!parent.empty()) {
+    std::filesystem::create_directories(parent);
+  }
+  std::ofstream output(options.output_path, std::ios::app);
+  if (!output) {
+    throw std::runtime_error("cannot open plan file: " +
+                             options.output_path.string());
+  }
+  output << encoded << '\n';
+  output.flush();
+  if (!output) {
+    throw std::runtime_error("cannot write plan file: " +
+                             options.output_path.string());
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -5368,6 +6030,24 @@ int main(int argc, char** argv) {
         std::min(options->block_bits, circuit->num_qubits);
     schedule_plan =
         PlanRequestedGateSchedule(*circuit, *options);
+    if (options->backend == "auto_cuda_cuquantum_plan") {
+      const auto selector_start =
+          std::chrono::steady_clock::now();
+      options->auto_plan_decision =
+          MakeAutoPlanDecision(
+              schedule_plan->scheduled_circuit, *options);
+      options->wire_layout = std::string(
+          AutoPlanSelectedWireLayout(*options->auto_plan_decision));
+      options->auto_plan_selector_elapsed_ns =
+          std::chrono::duration<double, std::nano>(
+              std::chrono::steady_clock::now() - selector_start)
+              .count();
+      // The semantic digest seals experimental provenance but is not needed
+      // to choose a backend. Keep evidence hashing outside the mandatory
+      // selector time charged to the automatic path.
+      options->auto_plan_schedule_semantic_digest =
+          CircuitSemanticDigest(schedule_plan->scheduled_circuit);
+    }
     const auto layout_start = std::chrono::steady_clock::now();
     if (options->wire_layout == "planned") {
       layout_plan =
@@ -5397,9 +6077,20 @@ int main(int argc, char** argv) {
     options->planned_gate_semantic_digests.clear();
     options->planned_gate_semantic_digests.reserve(
         execution_circuit->gates.size());
+#ifdef SPARSEQ_HAS_CUQUANTUM
+    options->planned_gate_cost_class_keys.clear();
+    options->planned_gate_cost_class_keys.reserve(
+        execution_circuit->gates.size());
+#endif
     for (const sparseq::Gate& gate : execution_circuit->gates) {
       options->planned_gate_semantic_digests.push_back(
           sparseq::GateSemanticDigest(gate));
+#ifdef SPARSEQ_HAS_CUQUANTUM
+      options->planned_gate_cost_class_keys.push_back(
+          sparseq::PortfolioCostClassKey(
+              gate, std::min(options->block_bits,
+                             execution_circuit->num_qubits)));
+#endif
     }
     options->planned_projection_opportunities.clear();
     if (options->backend == "block_sparse_budgeted_cuda" &&
@@ -5416,6 +6107,22 @@ int main(int argc, char** argv) {
     // Reserve the complete trace before initialization so allocations cannot
     // contaminate Backend::ApplyGate timing or invalidate calibrated policy.
     options->gate_trace_reserve = circuit->gates.size();
+    if (options->plan_only) {
+      if (!options->calibration_path.empty()) {
+        throw std::invalid_argument(
+            "--plan-only cannot consume a calibration artifact");
+      }
+      if (options->verify_each_gate || options->verify_final_state ||
+          options->final_state_evidence ||
+          options->per_gate_state_digest_trace) {
+        throw std::invalid_argument(
+            "--plan-only requires all state observers and verification "
+            "to be disabled");
+      }
+      WritePlan(*options, *circuit, *schedule_plan, *execution_circuit,
+                *layout_plan, *platform);
+      return 0;
+    }
     numerical_budget = MakeNumericalBudget(*options, circuit->gates.size());
     backend = MakeBackend(*options);
     // Initialize may grow to contain asynchronous device work. If it throws,

@@ -1,0 +1,36 @@
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Evidence scope.}  Each result is used only for the claim
+  supported by its measured path.  Requested memory is allocator accounting,
+  not physical-device high-water memory.}
+  \label{tab:evaluation-scope}
+  \footnotesize
+  \setlength{\tabcolsep}{4.2pt}
+  \renewcommand{\arraystretch}{1.13}
+  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}
+      >{\raggedright\arraybackslash}p{0.16\textwidth}
+      >{\raggedright\arraybackslash}p{0.19\textwidth}
+      >{\raggedright\arraybackslash}p{0.25\textwidth}
+      >{\raggedright\arraybackslash}p{0.31\textwidth}@{}}
+    \toprule
+    Evidence & Compared execution & Supports & Does not support \\
+    \midrule
+    Qualified density sweep &
+    External-\(R_z\) sparse fast path vs. cuStateVec; \(q=22\), FP32, four densities &
+    Exactness; local runtime crossover; current and transactional peak requested memory &
+    Planner-on behavior; representation conversion; fused epochs; application speedup \\
+    Complete circuits &
+    Direct sparse vs. direct cuStateVec; four generated \(q=18\) gate families &
+    Complete-state accuracy; runtime, throughput, support evolution, and fixed-path memory &
+    Natural-workload generalization; automatic-selection quality \\
+    Direct-publication ablation &
+    Same-binary off/on pairs at four densities &
+    Exploratory timing and requested-memory effect of publication &
+    Qualified clock-controlled headline; end-to-end planner effect \\
+    Support-only ablation &
+    Same-binary off/on pairs for one mechanism workload &
+    Exploratory scan-count and runtime effect with the output witness retained &
+    Cross-workload generality; phase-frame or conversion benefit \\
+    \bottomrule
+  \end{tabular*}
+\end{table*}

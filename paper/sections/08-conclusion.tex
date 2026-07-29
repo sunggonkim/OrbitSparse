@@ -1,6 +1,32 @@
 \section{Conclusion}
 \label{sec:conclusion}
 
-\system binds certificates, receipts, and cost prediction.  C9 under
-Section~\ref{sec:implementation} remains open, so no approximate frontier is
-claimed.
+Sparse state-vector simulation has two inseparable systems challenges.  It
+must omit zero state without allowing a mixing gate to hide a future nonzero,
+and it must save enough work to repay GPU lookup, witnessing, compaction, and
+conversion.  Treating either challenge as a generic sparsity prediction makes
+the correctness boundary unsafe and the performance claim incomplete.
+
+\system separates the two authorities.  Complete gate-orbit certificates and
+exact post-gate payload witnesses alone permit work or blocks to be omitted.
+A cost model or policy may choose sparse execution, frame materialization, or
+cuStateVec, but a wrong choice can affect only performance.  Packed active
+blocks, deterministic compaction, generation-bound publication, and a checked
+dense transition implement that contract on one GPU.
+
+The evidence shows both its value and its limit.  On the qualified
+planner-off external-\(R_z\) path, 1.5625\% active-block density provides a
+4.22\(\times\) speedup with 98.41\% current and 96.85\% peak requested-memory
+reductions.  At full density, performance falls to 0.352\(\times\) cuStateVec
+and peak requested memory becomes 100.31\% higher.  Complete-circuit results
+further show that density alone is insufficient: gate semantics and support
+evolution determine whether the sparse substrate wins.  All qualified
+full-state differentials pass and no false zero is observed.
+
+The broader implication is that future sparse quantum simulators should not
+ask only how many amplitudes appear to be zero.  They must state exactly what
+semantic evidence authorizes omission and must charge the complete lifetime of
+the representation used to exploit it.  Natural application coverage,
+block-size and mechanism sensitivity, held-out selector regret, physical
+memory telemetry, and multi-GPU execution remain experiments to perform, not
+claims inferred from the present single-GPU artifact.

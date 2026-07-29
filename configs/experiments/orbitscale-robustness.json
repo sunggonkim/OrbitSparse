@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "experiment": "orbitscale-robustness-v1",
+  "purpose": "single-paper additive robustness evidence; does not replace the sealed primary verdict",
+  "network_time_scope": "not_measured",
+  "traffic_scope": "emulated_semantic_state_bytes_and_messages",
+  "timing_scope": "measured_local_virtual_rank_orbit_kernel_steady_clock_only",
+  "primary_anchor": {
+    "experiment": "orbitscale-jetson-v2",
+    "campaign": "20260728-evidence-primary-v2",
+    "raw_root": "data/raw/jetson/orbitscale-v2/20260728-evidence-primary-v2",
+    "raw_manifest_sha256": "25028b63fc6bc15cbde88f6d0e368c57d621f95ccec86f85b3eff0bcb651d65b",
+    "raw_manifest_digest": "sha256:96566b9874c3f166069c48bbb765cc8776af175aa3f5fd796ac42fc1e37b705d",
+    "raw_inventory_sha256": "f437c5b1a9bd4b8f68c1c871726a3662f1090ffe884a515020ed24d7c99a8f2d",
+    "raw_inventory_digest": "sha256:3fab6d5466e13ef1e35e49a83d7d0a4837dff716181e067428aaf01f126383c2",
+    "calibration_manifest_sha256": "cf25d7748bde70be6f5b71980e8a80d25fbfe2195cc019cb4cf197d4ae846397",
+    "processed_root": "data/processed/orbitscale-v2/20260728-evidence-primary-v2",
+    "processed_manifest_sha256": "d8dd65a82796bb368a3e9a97edd047e49fa2fe48f44517e8ddc3144d0b01004a",
+    "processed_manifest_digest": "sha256:8665940c4ca0b998614ecc3adcaaef2c9c2c6fb4de82c384da6b91353d2e1a4d",
+    "summary_sha256": "5f51834e33ae8e132064701575adf8800bce8e4dd4349c4acfaba93691b392c9",
+    "random_anchor": {
+      "source": "sealed primary b8 evidence only",
+      "qubits": 18,
+      "precision": "fp64",
+      "block_bits": 8,
+      "depth": 256,
+      "seeds": [211, 223, 227, 229, 233],
+      "virtual_ranks": [2, 4, 8],
+      "topologies": ["ring", "two_group_hierarchical"],
+      "controller_horizons": [1, 4, 8],
+      "expected_conversion": true
+    }
+  },
+  "excluded_random_reason": "measured_probe_827.75s_without_completion",
+  "runner": {
+    "binary_name": "orbitscale-run",
+    "controller_version": "orbitscale-certified-owner-controller-v3",
+    "subprocess_timeout_seconds": 1800,
+    "gzip_threshold_bytes": 0,
+    "environment": {
+      "LC_ALL": "C",
+      "LANG": "C",
+      "TZ": "UTC",
+      "PYTHONHASHSEED": "0"
+    },
+    "base_policy_coefficients": {
+      "uniform_remote_distance_cost": 1,
+      "ring_hop_distance_cost": 1,
+      "hierarchy_intra_group_distance_cost": 1,
+      "hierarchy_inter_group_distance_cost": 4,
+      "fallback_density_guard_enabled": true,
+      "fallback_density_numerator": 1,
+      "fallback_density_denominator": 2,
+      "fallback_routed_byte_weight": 1,
+      "fallback_message_weight": 1,
+      "fallback_migration_byte_weight": 1,
+      "fallback_rank_imbalance_weight": 1,
+      "fallback_metadata_byte_weight": 1,
+      "fallback_conversion_byte_weight": 1,
+      "fallback_minimum_savings": 1,
+      "metadata_bytes_per_block": 32,
+      "metadata_bytes_per_orbit": 32,
+      "controller_base_time_ns": 1,
+      "controller_time_per_orbit_ns": 1,
+      "controller_time_per_lookahead_orbit_ns": 1
+    }
+  },
+  "workloads": [
+    {
+      "name": "affine-reversible",
+      "role": "sustained_sparse",
+      "expected_conversion": false,
+      "active_qubits": 4,
+      "epochs": 16,
+      "requested_depth": 64,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "monomial-local-mixing-hybrid",
+      "role": "sustained_sparse",
+      "expected_conversion": false,
+      "active_qubits": 4,
+      "epochs": 16,
+      "requested_depth": 64,
+      "generator_rule": "fixed_monomial_epoch_length",
+      "generator_epoch_length": 16
+    },
+    {
+      "name": "fixed-hamming",
+      "role": "conservation_structured",
+      "expected_conversion": false,
+      "active_qubits": 4,
+      "epochs": 16,
+      "requested_depth": 64,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "controlled-mixing",
+      "role": "bounded_support_transition",
+      "expected_conversion": false,
+      "active_qubits": 6,
+      "epochs": 16,
+      "requested_depth": 64,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "hadamard-prefix",
+      "role": "sparse_to_dense",
+      "expected_conversion": true,
+      "active_qubits": 18,
+      "epochs": 16,
+      "requested_depth": 18,
+      "generator_rule": "requested_depth_argument"
+    },
+    {
+      "name": "qft-seeded",
+      "role": "sparse_to_dense",
+      "expected_conversion": true,
+      "active_qubits": 6,
+      "epochs": 16,
+      "requested_depth": 64,
+      "generator_rule": "fixed_seeded_qft_requested_depth_ignored"
+    }
+  ],
+  "block_sensitivity": {
+    "qubits": 18,
+    "precision": "fp64",
+    "block_bits": [4, 8, 12],
+    "seeds": [211, 233],
+    "virtual_ranks": [2, 8],
+    "topologies": ["ring", "two_group_hierarchical"],
+    "controller_horizons": [1, 8],
+    "workloads": [
+      "affine-reversible",
+      "monomial-local-mixing-hybrid",
+      "controlled-mixing",
+      "hadamard-prefix",
+      "qft-seeded"
+    ],
+    "coefficient_profile": "default",
+    "timing_mode": "measured"
+  },
+  "coefficient_sensitivity": {
+    "qubits": 18,
+    "precision": "fp64",
+    "block_bits": 8,
+    "seeds": [211, 233],
+    "virtual_ranks": [4],
+    "topologies": ["ring", "two_group_hierarchical"],
+    "controller_horizons": [4],
+    "workloads": [
+      "affine-reversible",
+      "monomial-local-mixing-hybrid",
+      "fixed-hamming",
+      "controlled-mixing",
+      "hadamard-prefix"
+    ],
+    "coefficient_profiles": [
+      {
+        "name": "default",
+        "overrides": {}
+      },
+      {
+        "name": "communication-heavy",
+        "overrides": {
+          "fallback_routed_byte_weight": 4,
+          "fallback_message_weight": 4,
+          "fallback_migration_byte_weight": 4
+        }
+      },
+      {
+        "name": "metadata-heavy",
+        "overrides": {
+          "fallback_metadata_byte_weight": 4
+        }
+      },
+      {
+        "name": "conversion-averse",
+        "overrides": {
+          "fallback_conversion_byte_weight": 4
+        }
+      },
+      {
+        "name": "imbalance-heavy",
+        "overrides": {
+          "fallback_rank_imbalance_weight": 4
+        }
+      }
+    ],
+    "timing_mode": "measured"
+  },
+  "interpretation_contract": {
+    "role_mismatch_definition": "observed any one-way sparse-to-dense conversion differs from the frozen expected_conversion label; this is not a performance-optimal oracle false-positive/false-negative rate",
+    "primary_horizon_scope": "existing sealed q18 fp64 b8 virtual-rank replay",
+    "ownership_scaling_scope": "local CPU virtual-rank mechanism timing; physical network time not measured",
+    "ownership_residual_scope": "epoch wall time minus exact orbit kernel sum; includes local ownership, directory, protocol, and general runtime bookkeeping; not ownership-only",
+    "ownership_density_relation": "for the retained external-H rows, rho_o equals committed active blocks A divided by 1024 logical blocks; A and rho_o co-vary",
+    "random_scope": "new random runs excluded after the sealed measured probe; only the existing primary b8 random anchor may be summarized"
+  }
+}

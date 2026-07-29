@@ -78,6 +78,7 @@ struct Options {
   bool runtime_finiteness_scan{false};
   bool gate_scratch_reuse{true};
   bool final_export{false};
+  bool finalize_measurement_boundary{false};
   std::size_t max_deferred_actions{1024U};
   std::optional<std::uint32_t> block_bits;
   std::optional<std::uint32_t> target;
@@ -86,6 +87,9 @@ struct Options {
   bool control_value{true};
   std::string gate{"x"};
   std::string dense_backend{"dense_cuda"};
+  std::vector<double> densities;
+  std::string backend_order_protocol{"legacy_dense_first"};
+  std::string density_order_protocol{"legacy_ascending"};
 };
 
 struct Provenance {
@@ -118,6 +122,17 @@ struct DifferentialMetrics {
   double sparse_norm_drift{};
   double squared_fidelity{};
   double infidelity{};
+};
+
+struct MeasurementBoundaryEvidence {
+  double apply_gate_elapsed_ns{};
+  double boundary_finalize_elapsed_ns{};
+  bool boundary_finalize_invoked{false};
+  std::uint64_t boundary_finalization_actions{};
+  std::uint64_t boundary_finalization_metadata_bytes_read{};
+  std::uint64_t boundary_finalization_metadata_bytes_written{};
+  double boundary_backend_finalization_elapsed_ns{};
+  std::uint64_t post_boundary_metadata_program_actions_pending{};
 };
 
 [[nodiscard]] std::string_view BackendName(const Options& options,
@@ -187,6 +202,25 @@ struct DifferentialMetrics {
   return static_cast<std::uint32_t>(value);
 }
 
+[[nodiscard]] double ParseDensity(std::string_view text,
+                                  std::string_view option) {
+  const std::string owned(text);
+  std::size_t consumed = 0U;
+  double value = 0.0;
+  try {
+    value = std::stod(owned, &consumed);
+  } catch (const std::exception&) {
+    throw std::invalid_argument(std::string(option) +
+                                " requires a finite number in (0, 1]");
+  }
+  if (consumed != owned.size() || !std::isfinite(value) || value <= 0.0 ||
+      value > 1.0) {
+    throw std::invalid_argument(std::string(option) +
+                                " requires a finite number in (0, 1]");
+  }
+  return value;
+}
+
 [[nodiscard]] Options ParseOptions(int argc, char** argv) {
   Options options;
   for (int index = 1; index < argc; ++index) {
@@ -206,8 +240,12 @@ struct DifferentialMetrics {
              "[--external-diagonal-support-fast-path on|off] "
              "[--finiteness-mode known-finite|runtime-scan] "
              "[--gate-scratch-reuse on|off] "
+             "[--measurement-boundary apply-gate|apply-gate-finalize] "
              "[--final-export on|off] "
              "[--max-deferred-actions N] "
+             "[--density R]... "
+             "[--backend-order dense-first|mirrored] "
+             "[--density-order ascending|seeded-permutation] "
              "[--block-bits N] [--target N] [--target2 N] "
              "[--control N] [--control-value 0|1] "
              "[--dense-backend dense_cuda|dense_cuquantum]\n";
@@ -234,6 +272,28 @@ struct DifferentialMetrics {
       options.seed = ParseUnsigned(value, option);
     } else if (option == "--precision") {
       options.precision = sparseq::ParsePrecision(std::string(value));
+    } else if (option == "--density") {
+      options.densities.push_back(ParseDensity(value, option));
+    } else if (option == "--backend-order") {
+      if (value == "dense-first") {
+        options.backend_order_protocol = "legacy_dense_first";
+      } else if (value == "mirrored") {
+        options.backend_order_protocol =
+            "paired_mirrored_dense_sparse_v1";
+      } else {
+        throw std::invalid_argument(
+            "--backend-order must be dense-first or mirrored");
+      }
+    } else if (option == "--density-order") {
+      if (value == "ascending") {
+        options.density_order_protocol = "legacy_ascending";
+      } else if (value == "seeded-permutation") {
+        options.density_order_protocol =
+            "seeded_density_permutation_v1";
+      } else {
+        throw std::invalid_argument(
+            "--density-order must be ascending or seeded-permutation");
+      }
     } else if (option == "--block-bits") {
       options.block_bits = ParseUint32(value, option);
     } else if (option == "--target") {
@@ -377,6 +437,16 @@ struct DifferentialMetrics {
         throw std::invalid_argument(
             "--gate-scratch-reuse must be 'on' or 'off'");
       }
+    } else if (option == "--measurement-boundary") {
+      if (value == "apply-gate") {
+        options.finalize_measurement_boundary = false;
+      } else if (value == "apply-gate-finalize") {
+        options.finalize_measurement_boundary = true;
+      } else {
+        throw std::invalid_argument(
+            "--measurement-boundary must be apply-gate or "
+            "apply-gate-finalize");
+      }
     } else if (option == "--final-export") {
       if (value == "on") {
         options.final_export = true;
@@ -405,6 +475,15 @@ struct DifferentialMetrics {
   if (options.block_bits.has_value() &&
       *options.block_bits > options.qubits) {
     throw std::invalid_argument("--block-bits must be in [0, qubits]");
+  }
+  if (!options.densities.empty()) {
+    std::vector<double> sorted_densities = options.densities;
+    std::sort(sorted_densities.begin(), sorted_densities.end());
+    const auto duplicate = std::adjacent_find(
+        sorted_densities.begin(), sorted_densities.end());
+    if (duplicate != sorted_densities.end()) {
+      throw std::invalid_argument("--density values must be unique");
+    }
   }
 #ifndef SPARSEQ_HAS_CUQUANTUM
   if (options.dense_backend == "dense_cuquantum") {
@@ -874,8 +953,10 @@ void EmitRecord(const Options& options, const Provenance& provenance,
                 bool sparse_mode, std::uint32_t block_bits,
                 const Gate& gate, double requested_density,
                 std::uint64_t state_seed, std::size_t iteration,
+                std::string_view backend_pair_order,
+                std::size_t density_order_position,
                 std::string_view pre_state_digest,
-                double wall_elapsed_ns,
+                const MeasurementBoundaryEvidence& boundary,
                 const sparseq::GateTrace& trace,
                 const sparseq::BackendStats& stats) {
   if (trace.structural_false_zero_events != 0U ||
@@ -902,6 +983,13 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << "{\"schema_version\":1,\"record_type\":\"cuda_gate_raw\""
             << ",\"benchmark\":\"cuda_gate\""
             << ",\"case_id\":\"" << JsonEscape(case_id) << '"'
+            << ",\"backend_order_protocol\":\""
+            << JsonEscape(options.backend_order_protocol) << '"'
+            << ",\"backend_pair_order\":\""
+            << JsonEscape(backend_pair_order) << '"'
+            << ",\"density_order_protocol\":\""
+            << JsonEscape(options.density_order_protocol) << '"'
+            << ",\"density_order_position\":" << density_order_position
             << ",\"device\":\"" << JsonEscape(provenance.device_name) << '"'
             << ",\"hostname\":\"" << JsonEscape(provenance.hostname) << '"'
             << ",\"git_sha\":\"" << JsonEscape(SPARSEQ_GIT_SHA) << '"'
@@ -1001,9 +1089,34 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << ",\"pre_state_digest\":\""
             << JsonEscape(pre_state_digest) << '\"'
             << ",\"gate_trace_reserve\":1"
-            << ",\"timing_scope\":\"host_wall_Backend::ApplyGate\""
-            << ",\"elapsed_ns\":" << wall_elapsed_ns
-            << ",\"cuda_event_region_ns\":"
+            << ",\"timing_scope\":\""
+            << (boundary.boundary_finalize_invoked
+                    ? "host_wall_Backend::ApplyGate_plus_Backend::Finalize"
+                    : "host_wall_Backend::ApplyGate")
+            << '"'
+            << ",\"elapsed_ns\":"
+            << (boundary.apply_gate_elapsed_ns +
+                boundary.boundary_finalize_elapsed_ns);
+  if (boundary.boundary_finalize_invoked) {
+    std::cout
+        << ",\"measurement_boundary\":\"apply_gate_then_finalize_v1\""
+        << ",\"apply_gate_elapsed_ns\":"
+        << boundary.apply_gate_elapsed_ns
+        << ",\"boundary_finalize_elapsed_ns\":"
+        << boundary.boundary_finalize_elapsed_ns
+        << ",\"boundary_finalize_invoked\":true"
+        << ",\"boundary_finalization_actions\":"
+        << boundary.boundary_finalization_actions
+        << ",\"boundary_finalization_metadata_bytes_read\":"
+        << boundary.boundary_finalization_metadata_bytes_read
+        << ",\"boundary_finalization_metadata_bytes_written\":"
+        << boundary.boundary_finalization_metadata_bytes_written
+        << ",\"boundary_backend_finalization_elapsed_ns\":"
+        << boundary.boundary_backend_finalization_elapsed_ns
+        << ",\"post_boundary_metadata_program_actions_pending\":"
+        << boundary.post_boundary_metadata_program_actions_pending;
+  }
+  std::cout << ",\"cuda_event_region_ns\":"
             << (trace.data_motion ==
                             sparseq::DataMotionKind::kMetadataProgramAppend &&
                         !trace.metadata_program_flushed
@@ -1254,7 +1367,8 @@ void EmitFinalizeRecord(
 [[nodiscard]] CaseResult RunCase(
     const Options& options, const Provenance& provenance, bool sparse_mode,
     std::uint32_t block_bits, std::uint32_t target, double density,
-    std::uint64_t case_seed) {
+    std::uint64_t case_seed, std::string_view backend_pair_order,
+    std::size_t density_order_position) {
   BackendConfig config;
   config.precision = options.precision;
   config.block_bits = block_bits;
@@ -1315,15 +1429,81 @@ void EmitFinalizeRecord(
     backend->ImportState(state);
     PrepareFinitenessCalibration(
         options, gate, block_bits, sparse_mode, *backend);
+    const sparseq::BackendStats& initial_stats = backend->stats();
+    const std::uint64_t initial_finalization_actions =
+        initial_stats.finalization_actions;
+    const std::uint64_t initial_finalization_metadata_bytes_read =
+        initial_stats.finalization_metadata_bytes_read;
+    const std::uint64_t initial_finalization_metadata_bytes_written =
+        initial_stats.finalization_metadata_bytes_written;
+    const double initial_finalization_elapsed_ns =
+        initial_stats.finalization_elapsed_ns;
     const auto start = std::chrono::steady_clock::now();
     backend->ApplyGate(gate);
-    const auto stop = std::chrono::steady_clock::now();
-    const double wall_elapsed_ns =
-        std::chrono::duration<double, std::nano>(stop - start).count();
+    const auto apply_stop = std::chrono::steady_clock::now();
+    if (options.finalize_measurement_boundary) {
+      backend->Finalize();
+    }
+    const auto boundary_stop = options.finalize_measurement_boundary
+                                   ? std::chrono::steady_clock::now()
+                                   : apply_stop;
+    const sparseq::BackendStats& measured_stats = backend->stats();
+    if (measured_stats.finalization_actions <
+            initial_finalization_actions ||
+        measured_stats.finalization_metadata_bytes_read <
+            initial_finalization_metadata_bytes_read ||
+        measured_stats.finalization_metadata_bytes_written <
+            initial_finalization_metadata_bytes_written ||
+        !std::isfinite(measured_stats.finalization_elapsed_ns) ||
+        measured_stats.finalization_elapsed_ns <
+            initial_finalization_elapsed_ns) {
+      throw std::runtime_error(
+          "backend finalization counters are not monotonic");
+    }
+    const sparseq::GateTrace& trace = measured_stats.gate_traces.back();
+    MeasurementBoundaryEvidence boundary;
+    boundary.apply_gate_elapsed_ns =
+        std::chrono::duration<double, std::nano>(apply_stop - start).count();
+    boundary.boundary_finalize_elapsed_ns =
+        std::chrono::duration<double, std::nano>(
+            boundary_stop - apply_stop).count();
+    boundary.boundary_finalize_invoked =
+        options.finalize_measurement_boundary;
+    boundary.boundary_finalization_actions =
+        measured_stats.finalization_actions -
+        initial_finalization_actions;
+    boundary.boundary_finalization_metadata_bytes_read =
+        measured_stats.finalization_metadata_bytes_read -
+        initial_finalization_metadata_bytes_read;
+    boundary.boundary_finalization_metadata_bytes_written =
+        measured_stats.finalization_metadata_bytes_written -
+        initial_finalization_metadata_bytes_written;
+    boundary.boundary_backend_finalization_elapsed_ns =
+        measured_stats.finalization_elapsed_ns -
+        initial_finalization_elapsed_ns;
+    boundary.post_boundary_metadata_program_actions_pending =
+        options.finalize_measurement_boundary
+            ? 0U
+            : trace.metadata_program_actions_pending;
+    if (options.finalize_measurement_boundary &&
+        boundary.boundary_finalization_actions !=
+            trace.metadata_program_actions_pending) {
+      throw std::runtime_error(
+          "Finalize did not materialize every pending metadata action");
+    }
+    if (options.finalize_measurement_boundary &&
+        trace.metadata_program_actions_pending > 0U &&
+        (boundary.boundary_finalize_elapsed_ns <= 0.0 ||
+         boundary.boundary_backend_finalization_elapsed_ns <= 0.0 ||
+         boundary.boundary_backend_finalization_elapsed_ns >
+             boundary.boundary_finalize_elapsed_ns + 1.0)) {
+      throw std::runtime_error(
+          "Finalize timing did not account for pending metadata work");
+    }
     EmitRecord(options, provenance, sparse_mode, block_bits, gate, density,
-               case_seed, iteration, pre_state_digest, wall_elapsed_ns,
-               backend->stats().gate_traces.back(),
-               backend->stats());
+               case_seed, iteration, backend_pair_order,
+               density_order_position, pre_state_digest, boundary, trace,
+               measured_stats);
   }
   BackendConfig finalize_config = config;
   finalize_config.gate_trace_reserve = 1U;
@@ -1429,27 +1609,61 @@ int main(int argc, char** argv) {
                                cudaGetErrorString(property_status));
     }
     const Provenance provenance = ReadProvenance(properties, options);
-    const std::vector<double> densities = {1.0 / 64.0, 1.0 / 16.0, 0.25,
-                                           1.0};
+    std::vector<double> densities =
+        options.densities.empty()
+            ? std::vector<double>{1.0 / 64.0, 1.0 / 16.0, 0.25, 1.0}
+            : options.densities;
+    if (options.density_order_protocol ==
+        "seeded_density_permutation_v1") {
+      std::mt19937_64 density_order_generator(
+          options.seed ^ 0xd3a5198f62b47c01ULL);
+      std::shuffle(
+          densities.begin(), densities.end(), density_order_generator);
+    } else {
+      std::sort(densities.begin(), densities.end());
+    }
     std::uint64_t case_index = 0U;
     for (const std::uint32_t block_bits : BlockBitSweep(options)) {
       for (const std::uint32_t target :
            TargetSweep(options, block_bits)) {
-        for (const double density : densities) {
-          const std::uint64_t case_seed = options.seed + case_index;
-          CaseResult dense =
-              RunCase(options, provenance, false, block_bits, target,
-                      density, case_seed);
-          CaseResult sparse =
-              RunCase(options, provenance, true, block_bits, target,
-                      density, case_seed);
-          if (options.final_export) {
-            const Gate gate = MakeGate(options, target);
-            EmitDifferentialRecord(
-                options, provenance, block_bits, gate, density, case_seed,
-                dense, sparse);
+        for (std::size_t density_position = 0U;
+             density_position < densities.size(); ++density_position) {
+          const double density = densities[density_position];
+          const std::size_t mirrored_cases =
+              options.backend_order_protocol ==
+                      "paired_mirrored_dense_sparse_v1"
+                  ? 2U
+                  : 1U;
+          for (std::size_t mirror = 0U; mirror < mirrored_cases; ++mirror) {
+            const std::uint64_t case_seed = options.seed + case_index;
+            const bool sparse_first = mirror == 1U;
+            const std::string_view pair_order =
+                sparse_first ? "sparse_then_dense" : "dense_then_sparse";
+            CaseResult dense;
+            CaseResult sparse;
+            if (sparse_first) {
+              sparse = RunCase(
+                  options, provenance, true, block_bits, target, density,
+                  case_seed, pair_order, density_position);
+              dense = RunCase(
+                  options, provenance, false, block_bits, target, density,
+                  case_seed, pair_order, density_position);
+            } else {
+              dense = RunCase(
+                  options, provenance, false, block_bits, target, density,
+                  case_seed, pair_order, density_position);
+              sparse = RunCase(
+                  options, provenance, true, block_bits, target, density,
+                  case_seed, pair_order, density_position);
+            }
+            if (options.final_export) {
+              const Gate gate = MakeGate(options, target);
+              EmitDifferentialRecord(
+                  options, provenance, block_bits, gate, density, case_seed,
+                  dense, sparse);
+            }
+            ++case_index;
           }
-          ++case_index;
         }
       }
     }

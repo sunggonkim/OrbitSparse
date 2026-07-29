@@ -2257,11 +2257,16 @@ template <typename Scalar>
   return std::nullopt;
 }
 
-[[nodiscard]] std::optional<DeviceSignedMonomial> ClassifySignedMonomial(
-    const Gate& gate) {
+[[nodiscard]] DeviceSignedMonomial LowerSignedMonomialChecked(
+    const Gate& gate, const GateSemanticTraits& semantics) {
+  if (!semantics.signed_unit_monomial) {
+    throw std::invalid_argument(
+        "CUDA signed-monomial lowering requires a certified semantic trait");
+  }
   const std::size_t dimension = std::size_t{1} << gate.targets.size();
   if (dimension > 4U || gate.matrix.size() != dimension * dimension) {
-    return std::nullopt;
+    throw std::logic_error(
+        "certified signed monomial has an unsupported CUDA matrix shape");
   }
   DeviceSignedMonomial monomial{};
   monomial.dimension = static_cast<std::uint32_t>(dimension);
@@ -2276,7 +2281,8 @@ template <typename Scalar>
       }
       const std::optional<SignedUnitCode> phase = ClassifySignedUnit(value);
       if (!phase.has_value() || occupied_rows[row]) {
-        return std::nullopt;
+        throw std::logic_error(
+            "CUDA lowering disagrees with the signed-monomial certificate");
       }
       monomial.output_row[column] = static_cast<std::uint32_t>(row);
       monomial.phase[column] = *phase;
@@ -2284,33 +2290,18 @@ template <typename Scalar>
       ++nonzero_count;
     }
     if (nonzero_count != 1U) {
-      return std::nullopt;
+      throw std::logic_error(
+          "CUDA lowering found a non-monomial certified matrix column");
     }
   }
   if (!std::all_of(occupied_rows.begin(),
                    occupied_rows.begin() +
                        static_cast<std::ptrdiff_t>(dimension),
                    [](bool occupied) { return occupied; })) {
-    return std::nullopt;
+    throw std::logic_error(
+        "CUDA lowering found an incomplete certified monomial permutation");
   }
   return monomial;
-}
-
-[[nodiscard]] bool IsExactlyDiagonal(const Gate& gate) noexcept {
-  const std::size_t dimension = std::size_t{1} << gate.targets.size();
-  if (dimension > 4U || gate.matrix.size() != dimension * dimension) {
-    return false;
-  }
-  for (std::size_t row = 0U; row < dimension; ++row) {
-    for (std::size_t column = 0U; column < dimension; ++column) {
-      if (row != column &&
-          gate.matrix[row * dimension + column] !=
-              std::complex<double>{0.0, 0.0}) {
-        return false;
-      }
-    }
-  }
-  return true;
 }
 
 [[nodiscard]] std::optional<ExternalControlMasks> ClassifyExternalControls(
@@ -2414,6 +2405,12 @@ class CudaBackend::Impl {
     RequireInitialized();
     RequireUsable();
     gate.Validate(num_qubits_);
+    const GateSemanticTraits gate_semantics = AnalyzeGateSemantics(gate);
+    if (gate_semantics.primary_class ==
+        GateSemanticClass::kGenericFallback) {
+      throw std::logic_error(
+          "validated CUDA gate lacks a semantic classification");
+    }
     // A sparse gate consumes at most one orbit record per currently active
     // block. Grow this non-semantic workspace before the gate transaction is
     // timed or armed for publication, then account for the retained capacity.
@@ -2441,7 +2438,7 @@ class CudaBackend::Impl {
       const auto prediction_start = std::chrono::steady_clock::now();
       const bool certified_signed_monomial =
           config_.enable_certified_support_fast_path &&
-          ClassifySignedMonomial(gate).has_value();
+          gate_semantics.signed_unit_monomial;
       if (!certified_signed_monomial) {
         const std::uint32_t external_target_count =
             static_cast<std::uint32_t>(std::count_if(
@@ -2493,9 +2490,9 @@ class CudaBackend::Impl {
     gate_semantics_published_ = false;
     try {
       if (config_.precision == Precision::kFp32) {
-        ApplyGateTyped<float>(gate);
+        ApplyGateTyped<float>(gate, gate_semantics);
       } else {
-        ApplyGateTyped<double>(gate);
+        ApplyGateTyped<double>(gate, gate_semantics);
       }
       if (estimator_shadow_evaluated) {
         if (stats_.gate_traces.empty()) {
@@ -3134,7 +3131,8 @@ class CudaBackend::Impl {
   }
 
   template <typename Scalar>
-  void ApplyGateTyped(const Gate& gate) {
+  void ApplyGateTyped(const Gate& gate,
+                      const GateSemanticTraits& gate_semantics) {
     if (stats_.gates_applied == std::numeric_limits<std::uint64_t>::max()) {
       throw std::overflow_error("CUDA backend gate counter overflow");
     }
@@ -3147,10 +3145,12 @@ class CudaBackend::Impl {
     }
     PrepareGateTraceAppend(stats_);
     std::string gate_name = gate.name;
-    const std::optional<DeviceSignedMonomial> signed_monomial =
-        sparse_mode_ && config_.enable_certified_support_fast_path
-            ? ClassifySignedMonomial(gate)
-            : std::nullopt;
+    std::optional<DeviceSignedMonomial> signed_monomial;
+    if (sparse_mode_ && config_.enable_certified_support_fast_path &&
+        gate_semantics.signed_unit_monomial) {
+      signed_monomial =
+          LowerSignedMonomialChecked(gate, gate_semantics);
+    }
     const bool signed_permutation = signed_monomial.has_value();
     const std::optional<ExternalControlMasks> external_control_masks =
         signed_permutation ? ClassifyExternalControls(gate, block_bits_)
@@ -3168,7 +3168,7 @@ class CudaBackend::Impl {
     const bool external_diagonal_support_candidate =
         sparse_mode_ &&
         config_.enable_external_diagonal_support_fast_path &&
-        !targets_are_internal && IsExactlyDiagonal(gate);
+        !targets_are_internal && gate_semantics.exactly_diagonal;
     const bool controls_are_internal =
         std::all_of(gate.controls.begin(), gate.controls.end(),
                     [this](const Control& control) {

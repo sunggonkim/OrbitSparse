@@ -1,0 +1,103 @@
+{
+  "schema_version": 2,
+  "experiment": "orbitscale-real-circuit-coverage-v2",
+  "frozen": true,
+  "sources": {
+    "qasmbench": {
+      "url": "https://github.com/pnnl/QASMBench.git",
+      "commit": "357b942396d5c2b7cbc1c229c585a6ef5ccaebac"
+    },
+    "supermarq": {
+      "url": "https://github.com/SupertechLabs/SupermarQ.git",
+      "commit": "8f1d0827921005ecd2dcde3c0d33153892963479"
+    }
+  },
+  "execution": {
+    "precision": "fp64",
+    "ranks": 2,
+    "controller_horizon": 4,
+    "topology_digest": "ring",
+    "block_bits_rule": "min(8,num_qubits)",
+    "seed": 41,
+    "timing_mode": "zero",
+    "controller_version": "orbitscale-certified-owner-controller-v3",
+    "policy_coefficients": {
+      "uniform_remote_distance_cost": 1,
+      "ring_hop_distance_cost": 1,
+      "hierarchy_intra_group_distance_cost": 1,
+      "hierarchy_inter_group_distance_cost": 4,
+      "fallback_density_guard_enabled": true,
+      "fallback_density_numerator": 1,
+      "fallback_density_denominator": 2,
+      "fallback_routed_byte_weight": 1,
+      "fallback_message_weight": 1,
+      "fallback_migration_byte_weight": 1,
+      "fallback_rank_imbalance_weight": 1,
+      "fallback_metadata_byte_weight": 1,
+      "fallback_conversion_byte_weight": 1,
+      "fallback_minimum_savings": 1,
+      "metadata_bytes_per_block": 32,
+      "metadata_bytes_per_orbit": 32,
+      "controller_base_time_ns": 1,
+      "controller_time_per_orbit_ns": 1,
+      "controller_time_per_lookahead_orbit_ns": 1
+    }
+  },
+  "qasmbench": [
+    {
+      "name": "qasmbench-bv-n14",
+      "path": "medium/bv_n14/bv_n14.qasm",
+      "role": "oracle",
+      "workload_label": "external:qasmbench:bv_n14"
+    },
+    {
+      "name": "qasmbench-qft-n18",
+      "path": "medium/qft_n18/qft_n18.qasm",
+      "role": "sparse-to-dense",
+      "workload_label": "external:qasmbench:qft_n18"
+    },
+    {
+      "name": "qasmbench-multiply-n13",
+      "path": "medium/multiply_n13/multiply_n13.qasm",
+      "role": "reversible-arithmetic",
+      "workload_label": "external:qasmbench:multiply_n13"
+    },
+    {
+      "name": "qasmbench-ising-n10",
+      "path": "small/ising_n10/ising_n10.qasm",
+      "role": "structured-simulation",
+      "workload_label": "external:qasmbench:ising_n10"
+    },
+    {
+      "name": "qasmbench-qaoa-n6",
+      "path": "small/qaoa_n6/qaoa_n6.qasm",
+      "role": "variational",
+      "workload_label": "external:qasmbench:qaoa_n6"
+    },
+    {
+      "name": "qasmbench-basis-trotter-n4",
+      "path": "small/basis_trotter_n4/basis_trotter_n4.qasm",
+      "role": "trotterized-simulation",
+      "workload_label": "external:qasmbench:basis_trotter_n4"
+    }
+  ],
+  "supermarq": [
+    {
+      "name": "supermarq-ghz-n18",
+      "benchmark": "ghz",
+      "num_qubits": 18,
+      "method": "ladder",
+      "role": "entanglement",
+      "workload_label": "external:supermarq:ghz_n18_ladder"
+    },
+    {
+      "name": "supermarq-hamiltonian-n18",
+      "benchmark": "hamiltonian-simulation",
+      "num_qubits": 18,
+      "time_step": 1,
+      "total_time": 1,
+      "role": "structured-simulation",
+      "workload_label": "external:supermarq:hamiltonian_n18_t1"
+    }
+  ]
+}

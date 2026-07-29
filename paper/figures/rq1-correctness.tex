@@ -1,65 +1,87 @@
-\begin{figure}[t]
+\long\def\OrbitScaleLegacyAccuracyVisual{%
+\newcommand{\OrbitSparseEmulatorAccuracyRow}{%
+    \midrule
+    Emulator updates &
+    Violated update checks: \textbf{0} &
+    \OrbitScalePolicyRows{} checks \\
+}
+\newcommand{\OrbitSparseLegacyAccuracyTable}{%
+\noindent\begin{minipage}{\columnwidth}
   \centering
-  \pgfmathsetmacro{\FidelityFourNinesInfidelity}
-    {1-\FidelitySmokeMinimumFourNines}
-  \pgfmathsetmacro{\FidelityNinetyNineInfidelity}
-    {1-\FidelitySmokeMinimumNinetyNine}
-  \pgfmathsetmacro{\FidelityNinetyFiveInfidelity}
-    {1-\FidelitySmokeMinimumNinetyFive}
-  \pgfmathsetmacro{\FidelityNinetyInfidelity}
-    {1-\FidelitySmokeMinimumNinety}
-  \begin{tikzpicture}
-    \begin{axis}[
-      width=\columnwidth,
-      height=4.25cm,
-      ymode=log,
-      ymin=4e-16,
-      ymax=2e-1,
-      xmin=0.5,
-      xmax=8.5,
-      xtick={1,2,3,4,5,6,7,8},
-      xticklabels={FP32 $L_2$,FP32 norm,FP64 $L_2$,FP64 norm,
-        F99.99,F99,F95,F90},
-      x tick label style={font=\footnotesize,rotate=32,anchor=east},
-      ytick={1e-15,1e-12,1e-9,1e-6,1e-3,1e-1},
-      ylabel={Error or infidelity},
-      grid=major,
-      tick label style={font=\footnotesize},
-      label style={font=\footnotesize},
-      legend style={font=\footnotesize,draw=none,fill=none,
-        at={(0.5,1.02)},anchor=south,legend columns=3,
-        /tikz/every even column/.append style={column sep=2pt}}]
-      \addplot[only marks,black,mark=*,mark size=2.1pt] coordinates {
-        (1,\FPTwoMaxRelLTwoPlot)
-        (2,\FPTwoMaxNormDriftPlot)
-        (3,\FPFourMaxRelLTwoPlot)
-        (4,\FPFourMaxNormDriftPlot)
-      };
-      \addlegendentry{exact observed}
-      \addplot[only marks,blue!70!black,mark=square*,mark size=2.1pt]
-        coordinates {
-          (5,\FidelityFourNinesInfidelity)
-          (6,\FidelityNinetyNineInfidelity)
-          (7,\FidelityNinetyFiveInfidelity)
-          (8,\FidelityNinetyInfidelity)
-        };
-      \addlegendentry{tier observed}
-      \addplot[only marks,orange!90!black,mark=o,mark size=2.4pt]
-        coordinates {
-          (5,0.0001)
-          (6,0.01)
-          (7,0.05)
-          (8,0.1)
-        };
-      \addlegendentry{tier ceiling}
-    \end{axis}
-  \end{tikzpicture}
-  \caption{Jetson correctness evidence.  The first four points are worst
-  exact-mode errors over \CorrectnessCases{} cases; the remaining pairs compare
-  exploratory achieved infidelity \(1-F\) with each registered ceiling.
-  Exact replays have zero structural false zeros; the tier points predate the
-  production trace-v2 reseal.}
+  \captionof{table}{\textbf{Accuracy by evaluation scope.}
+  Imported-circuit results use six CPU execution settings; the other two rows are GPU
+  comparisons.  Counts are reported in their natural units rather than added
+  together.}
   \label{tab:correctness}
   \label{tab:accuracy-contracts}
   \label{tab:fidelity-smoke}
-\end{figure}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \renewcommand{\arraystretch}{1.18}
+  \begin{tabular}{@{}
+      >{\raggedright\arraybackslash}p{0.31\columnwidth}
+      >{\raggedright\arraybackslash}p{0.61\columnwidth}@{}}
+    \toprule
+    Scope & Result and evaluated work \\
+    \midrule
+    Imported circuits (CPU settings) &
+    \OrbitScaleCoverageCircuitCount{} circuits; 3,217 gates; six execution
+    settings; max relative-\(L_2\) error: \textbf{0} \\
+    Complete \(q=18\) circuits (GPU) &
+    \ConfirmationReplayRecordCount{} runs;
+    Max relative-\(L_2\) error:
+    \(\mathbf{\pgfmathprintnumber[sci,precision=2]
+      {\ConfirmationMaxRelativeLTwo}}\);
+    limit \(\pgfmathprintnumber[sci,precision=0]
+      {\ConfirmationRelativeLTwoTolerance}\) \\
+    Single-gate \(q=22\) scan (GPU) &
+    \CExactDifferentials{} full-state comparisons;
+    Max relative-\(L_2\) error:
+    \(\mathbf{\pgfmathprintnumber[sci,precision=2]
+      {\CExactMaxRelativeLTwo}}\);
+    limit \(10^{-5}\);
+    skipped nonzeros: \textbf{\CExactFalseZeros{}} \\
+    \bottomrule
+  \end{tabular}
+\end{minipage}
+}
+\noindent Figure~\ref{fig:performance}(a) reports the three accuracy checks in
+their natural units; every evaluated check passes.
+}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Accuracy on the complete \(q=18\) workloads.}
+  Every state check is outside the performance timer.  Relative \(L_2\) error
+  is lower-better; missed nonzero blocks must be zero.}
+  \label{tab:accuracy}
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \renewcommand{\arraystretch}{1.12}
+  \begin{tabular}{@{}
+      >{\raggedright\arraybackslash}p{0.34\columnwidth}
+      >{\raggedright\arraybackslash}p{0.24\columnwidth}
+      >{\raggedleft\arraybackslash}p{0.30\columnwidth}@{}}
+    \toprule
+    Check & Coverage & Worst result \\
+    \midrule
+    Complete-state checks &
+    \OrbitScaleAccuracyRunCount{}/\OrbitScaleAccuracyRunCount{} pass &
+    \(\pgfmathprintnumber[sci,precision=2]
+      {\OrbitScalePrimaryAccuracyMaxRelativeLTwo}\) \\
+    Independent state checks &
+    \OrbitScaleIndependentAccuracyRunCount{}/%
+      \OrbitScaleIndependentAccuracyRunCount{} pass &
+    \(\pgfmathprintnumber[sci,precision=2]
+      {\OrbitScaleIndependentAccuracyMaxRelativeLTwo}\) \\
+    Nonzero-block agreement &
+    \OrbitScaleNonzeroBlockMatchCount{}/%
+      \OrbitScaleCircuitComparisonCount{} match &
+    \OrbitScaleMissedNonzeroBlockCount{} missed \\
+    \midrule
+    Declared error limit & \multicolumn{2}{r@{}}
+      {\(\pgfmathprintnumber[sci,precision=0]
+        {\OrbitScaleAccuracyLimit}\)} \\
+    \bottomrule
+  \end{tabular}
+\end{table}

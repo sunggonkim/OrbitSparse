@@ -1,259 +1,188 @@
 \section{Evaluation}
 \label{sec:evaluation}
 
-We ask five questions in the same order as the system's decision path:
-whether skipping is correct (RQ1), when exact sparsity pays (RQ2), how utility
-changes across workloads and accuracy contracts (RQ3), which AI-derived
-mechanisms transfer after quantum-specific charging (RQ4), and whether the
-controller safely declines losing choices (RQ5).  We distinguish
-\emph{production} evidence from exploratory mechanism evidence throughout.
-The clean C8 exact \emph{diagonal-path isolation} is production-qualified;
-planner-on trace-v2 C9, multi-gate calibration, and held-out
-controller-regret remain pending.
+We answer four questions:
+
+\begin{itemize}
+  \item \textbf{RQ1:} Does exact omission preserve the complete state?
+  \item \textbf{RQ2:} Where do runtime and memory cross over with density?
+  \item \textbf{RQ3:} Do complete circuits confirm that density alone is
+        insufficient?
+  \item \textbf{RQ4:} What costs are exposed by the publication mechanisms?
+\end{itemize}
 
 \subsection{Methodology}
 
-On Jetson AGX Thor/CUDA 13.0/\code{sm\_110}, legacy run
-\code{\ArtifactRunID} checks q4--20 against CPU at relative
-$L_2\le10^{-5}$ (FP32) or $10^{-12}$ (FP64).  Its
-\CudaTimedRecords-record q\CudaBenchmarkQubits{} sweep crosses block bits
-4/8/12, placement, density, and backend after \WarmupIterations{} warm-ups.
-A locked-clock confirmation then crosses 100 dense/certificate pairs over
-five instances and five thermal epochs; 10,000 crossed-bootstrap resamples
-form its intervals.  It is planner-/trace-off, so zero trace counts mean
-``unobserved.''
+All GPU results use one Jetson AGX Thor.  The qualified density-path artifact is built
+from clean commit \code{3ee7720df4b5}, uses CUDA~13, compute capability~11.0,
+FP32, \(q=22\), and \(b=12\).  It compares a block-sparse external-\(R_z\)
+path with cuStateVec at four active-block densities.  The target qubit is 18,
+so it is external to the 12-bit block.  The active-ID orbit planner,
+multi-gate affine compiler, and representation conversion are disabled;
+the block phase frame, sorted inverse fast path, reusable scratch, and runtime
+finiteness scan are enabled.  Five time-separated blocks each perform ten
+warmups and 100 measurements.  We report the geometric-mean cuStateVec/sparse
+runtime ratio and its 95\% bootstrap interval.
 
-The exploratory q18 FP64, \(b=8\) frontier crosses six workloads, vendor,
-exact, and four tiers: 72 timed records and 36 dense replays.  Its
-\ControllerCampaignCount{} same-binary controller modes total
-\ControllerCampaignTaskCount{} tasks and \ControllerPairedRepeatKeys{} paired
-budgeted keys.  A second exact schedule spans three families at
-q18/20/22/24/26 (90 warm-up, 300 timed, 30 replay tasks).  Both use one
-seed/block and unlocked clocks; only C8 is production-qualified.
+The complete-circuit artifact uses four generated \(q=18\), FP32 families:
+Mixed, Reversible, QFT, and Random.  Five circuit seeds crossed with five
+time-separated repetitions produce 25 direct sparse and 25 direct cuStateVec
+runs per family, or \ConfirmationRecordCount{} timed records.  The timer
+contains the gate loop and backend finalization; parsing, state export, and
+accuracy checks are outside both modes.  These are mechanism workloads chosen
+to exercise different support trajectories, not a sample of deployed quantum
+applications.
 
-C9 disables verification/export while timing; a separate \(q\le24\)
-CPU-dense replay checks every gate and final state.  Timer-external metrics
-are normalized Born TV, maximum single-qubit \(Z\) error, and Hamming-weight
-error---not empirical samples.
+Table~\ref{tab:evaluation-scope} separates each artifact's allowed claim from
+what it cannot establish.  Current memory is the backend's live requested
+allocation after the gate.  Transactional peak is the maximum requested bytes
+while current state, candidate state, metadata, and workspace coexist.  It is
+not process RSS, CUDA-pool reservation, or a physical-memory high-water mark.
 
-\paragraph{Preregistered benchmark taxonomy.}
-Preregistered gate-mix/lifetime hypotheses are fixed-Hamming RBS (favorable),
-heavy-tail \(R_x\) preparation plus monomials (mass-concentrated), ring QAOA
-(transitional), and seeded QFT (adverse).  Pending A0--A4 trials will report
-realized \(\rho_b,\rho_o\) lifetimes separately from timer-external
-\(K_F^{(b)},\kappa_F^{(b)}\) headroom and its AUC.  It also reports charged
-time/current/peak memory; measured traces may reclassify labels.  The
-reference AUC is never relabeled as one accumulated approximate trajectory.
+\input{tables/evaluation-scope}
 
-\paragraph{Baselines and exclusions.}
-CPU/custom CUDA/cuStateVec are executed.  qblaze/Q-GPU are
-unfrozen~\cite{qblaze2025,qgpu2022}; qblaze/qstvec require commit-pinned common
-circuit/timer runs or explicit reproducible exclusion~\cite{qstvec2026}.
-BASS/top-$k$/codecs are unimplemented~\cite{bass2026,aalc2018}; no estimates.
-Differentiation requires prefix-safe receipts, same-substrate A0--A4
-isolation, charged conversion/fallback, and a density-by-next-gate frontier;
-no published speedup is borrowed.
+\subsection{RQ1: Is omission exact?}
+\label{sec:eval-exactness}
 
-\subsection{RQ1: numerical and structural correctness}
+\paragraph{Complete circuits.}
+Every one of the \ConfirmationReplayRecordCount{} independent q=18
+complete-state replays passes the \(10^{-5}\) relative-\(L_2\) limit.  The
+maximum observed error is
+\(\pgfmathprintnumber[sci,precision=2]{\ConfirmationMaxRelativeLTwo}\).
+All \ConfirmationPairedSupportDigestMatches{} paired sparse/cuStateVec runs
+agree on the final block support.  These circuits exercise support-preserving
+and support-changing gates, block creation, exact-zero removal, and
+finalization.
 
-\noindent\textbf{Question.} Does exact sparse execution preserve the complete
-state, and do accuracy-tier receipts conservatively enforce their requested
-squared-fidelity floors?
+\paragraph{Qualified density path.}
+The independent density-path replay exports the complete sparse and dense states for
+every density in each of five measurement blocks, producing
+\CExactDifferentials{} full-state comparisons.  The maximum relative
+\(L_2\) error is
+\(\pgfmathprintnumber[sci,precision=2]{\CExactMaxRelativeLTwo}\), the minimum
+squared fidelity is
+\(\pgfmathprintnumber[fixed,precision=15]{\CExactMinSquaredFidelity}\), and
+the false-zero count is \CExactFalseZeros{}.  The fast-path-on and
+fast-path-off sparse runs also produce matching final-state digests for every
+case.  The evidence binds those non-cryptographic digests and the numerical
+differentials with SHA-256; it does not relabel FNV equality as a cryptographic
+proof of state identity.
 
-\input{figures/rq1-correctness}
+\input{figures/accuracy-summary}
 
-All \CorrectnessCases{} differentials and \GateTraceCount{} traces pass
-(Figure~\ref{tab:correctness}); none violates
-\code{skipped $\le$ eligible $\le$ candidate}.  Release CTest
-\ReleaseCTestResult{}, CPU sanitizer \CpuSanitizerResult{}, and all
-\CudaSanitizerChecks{} CUDA checks pass.  Confirmation adds 200 replays;
-fault injection makes the CPU/CUDA witness veto a hidden nonzero.
-The current audit records \FidelitySmokeWitnessDecisions{} witnessed
-decisions over \FidelitySmokeWitnessBytes{} payload bytes with
-\FidelitySmokeFalseEvents{} false events.  All 30 exact-scaling replays reach
-\(F=1\) with zero structural false zeros.
+\paragraph{Adversarial authority tests.}
+Unit and differential tests cover one- and two-target arbitrary matrices,
+controlled gates, cancellation-created zeros, missing orbit members, stale
+generations, and a deliberately false zero proposal.  The independent payload
+witness vetoes every injected false proposal.  These tests validate the
+implementation boundary of Lemmas~1--2.  They complement rather than replace
+the proof: finite tests cannot establish every future kernel.
 
-Figure~\ref{tab:accuracy-contracts} fixes the four approximate targets using
-Eq.~\ref{eq:error-ledger}; exact permits neither deliberate deletion nor a
-structural false zero.
+\noindent\textbf{Answer.}  Within the supported gates, builds, and measured
+circuits, all complete-state and support checks pass.  Omission is authorized
+by exact orbit and payload evidence, never by a predictor.
 
-All 36 legacy q18 replays meet the floors in
-Figure~\ref{tab:fidelity-smoke} with zero false zeros, but predate the
-directionally rounded receipt.  They remain exploratory until clean C9 binds
-the rational target, mass interval, append-only receipt, and dense replay.
+\subsection{RQ2: When does sparse execution win?}
+\label{sec:eval-crossover}
 
-\noindent\textbf{Answer.} Exact correctness is established locally, including
-the production C8 differentials reported in RQ2.  The four tiers have
-full-state exploratory validation, but their production claim remains
-deliberately open until the trace-v2 C9 campaign completes.
+Figure~\ref{fig:exact-crossover} reports the qualified density sweep.  At
+1.5625\% active-block density, the sparse path is
+\(\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthSpeedup}\times\)
+faster than cuStateVec (95\% CI
+\([\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthCiLow},
+\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthCiHigh}]\)).
+Current and transactional peak requested memory fall by
+\(\CExactOneSixtyFourthCurrentReduction\%\) and
+\(\CExactOneSixtyFourthPeakReduction\%\).
 
-\subsection{RQ2: crossover and memory}
+\input{figures/exact-crossover}
 
-\noindent\textbf{Question.} At what density does exact sparse execution save
-both time and backend-owned memory, and how do gate semantics and block
-geometry move that crossover?
+The benefit declines monotonically across the measured cells.  At 6.25\%,
+the speedup is \(\CExactOneSixteenthSpeedup\times\); at 25\%, it is still
+\(\CExactOneFourthSpeedup\times\).  At full density, it reverses to
+\(\CExactFullSpeedup\times\), or a 2.84\(\times\) slowdown.  Current requested
+memory is 0.306\% higher than dense, and transactional peak is 100.306\%
+higher because the sparse path performs dense-scale payload work while
+retaining candidates, metadata, and workspace.  The sampled crossover lies
+between 25\% and 100\% for this gate and geometry; the experiment does not
+claim a universal density threshold.
 
-Block, amplitude, in-block, and orbit densities are
-$\rho_b=A/L$, $\rho_a=\mathrm{nnz}(\psi)/2^n$,
-$\rho_{\mathrm{in}}=\rho_a/\rho_b$, and
-$\rho_o=O_{\mathrm{active}}/O_{\mathrm{logical}}$.  Payload follows $\rho_b$,
-launches $\rho_o$, while external one-/two-target gates generate at most
-$2A$/$4A$ candidates before deduplication.  Thus
-Table~\ref{tab:density-strategy} calibrates gate-specific total cost, not one
-density threshold.
+This result isolates the qualified external-\(R_z\) fast path.  It includes
+the runtime finiteness scan but no planner, conversion, or multi-gate setup.
+It therefore establishes a local substrate crossover, not end-to-end
+application speedup.
 
-\input{figures/rq2-crossover}
+\noindent\textbf{Answer.}  Exact block sparsity provides large time and
+memory gains at low density, but those gains disappear and reverse when
+active blocks approach the full state.
 
-Figure~\ref{tab:performance} reports clean-source C8: q22 FP32 external RZ,
-planner-off dense logical directory, five crossed process blocks, and a
-generator that rejects any summary or manifest hash drift.  At 1.5625\%, the
-isolated sparse path is
-\CExactOneSixtyFourthSpeedup\(\times\) faster and reduces current/peak bytes
-by \CExactOneSixtyFourthCurrentReduction\%/\CExactOneSixtyFourthPeakReduction\%.
-At full density it falls to \CExactFullSpeedup\(\times\), and peak capacity
-is 100.3060\% above dense.  The diagonal fast path wins at every density;
-representation and publication overhead cause the charged gate-path
-reversal.
+\subsection{RQ3: What happens on complete circuits?}
+\label{sec:eval-circuits}
 
-Across \CExactDifferentials{} full-state differentials, maximum relative
-\(L_2\) is \(\CExactMaxRelativeLTwo\), minimum squared fidelity is
-\CExactMinSquaredFidelity, and false zeros remain \CExactFalseZeros.
-All \CExactTelemetrySamples{} trusted samples pass clock qualification with
-no throttle and \CExactThermalMargin\(^{\circ}\)C thermal margin.  Memory is
-backend-requested capacity, excluding the process-global CUDA pool and
-context/RSS.
+Figure~\ref{fig:workload-support} places complete-circuit runtime and
+throughput beside measured support.  Mixed is the only sparse winner:
+its 24.63\% mean and 25\% final block density yield a
+\(\ConfirmationHybridSpeedup\times\) speedup.  Its sparse transactional peak
+is 0.510\(\times\) the dense requested allocation.
 
-The broader legacy artifact still explains why a single density is
-insufficient: block bits 8/12 win where b4's launch and metadata costs
-dominate, and internal versus external targets change orbit expansion.
-Because that sweep predates restored planner accounting and is not plotted in
-Figure~\ref{fig:crossover}, it remains mechanism evidence only.
+\input{figures/workload-support}
 
-\input{tables/exact-qubit-scaling}
+The other families expose why density is not a sufficient policy.  Reversible
+remains at 0.39\% mean and final density and uses only 0.033\(\times\) the
+dense peak, yet this build reaches \(\ConfirmationReversibleSpeedup\times\)
+cuStateVec performance.  Its numerous support-preserving operations still pay
+lookup and payload-path overhead that the qualified single-gate fast path does
+not eliminate.  QFT averages 7.47\% density but reaches 100\%; its sparse path
+is \(\ConfirmationQftSpeedup\times\) as fast and peaks at 2.020\(\times\)
+dense requested memory.  Random averages 89.19\%, ends at 100\%, reaches only
+\(\ConfirmationAdverseSpeedup\times\), and peaks at 3.542\(\times\) dense.
 
-The exact artifact preserves all 30 negative q18 pairs
-(0.723/0.594/0.491\(\times\)); all three medians first exceed one at q20.
-Table~\ref{tab:exact-qubit-scaling} shows q26.  Heavy-tail q20 reaches
-1.078\(\times\) but peaks at 3.551\(\times\) dense (\(-255.1\%\) savings), so
-time and memory cross separately.  The 150-pair geometric mean is
-6.578\(\times\); descriptive equal-time fits are q18.586/18.977/19.490.
-Selected bounded/small-support families and absent qualification make neither
-the fit nor q26 a dispatch threshold or arbitrary-circuit claim.
+These are direct fixed-path comparisons.  They contain no hidden trial and do
+not support selector-regret or natural-workload claims.  Instead, they provide
+the paper's causal result: profitability depends jointly on density trajectory,
+gate semantics, candidate expansion, and the maturity of each fast path.
 
-\noindent\textbf{Answer.} In the production planner-off external-diagonal
-isolation, sparse wins at 1.5625--25\% density and loses decisively at 100\%;
-time and peak memory cross separately.  This establishes a
-density-conditioned opportunity, not a planner-on system result or universal
-threshold: planner-on and multi-gate/block calibration remain open.
+\noindent\textbf{Answer.}  Complete circuits confirm both sparse gains and
+losses, and they falsify a density-only explanation.  A planner-on natural
+application evaluation remains missing.
 
-\subsection{RQ3: workload-level charged utility}
+\subsection{RQ4: What creates overhead?}
+\label{sec:eval-ablation}
 
-\noindent\textbf{Question.} How do exact runtime and backend-owned memory move
-together from favorable through adverse circuits, and what accuracy frontier
-remains unproven?
+Figure~\ref{fig:mechanism-ablation} reports two same-binary exploratory
+microbenchmarks.  They are useful causal evidence but are excluded from the
+headline because the direct-publication run used uncontrolled clocks and the
+support-only experiment covers one workload.
 
-Only hybrid beats custom dense in Figure~\ref{fig:confirmation}:
-\ConfirmationHybridSpeedup$\times$
-[\,\ConfirmationHybridSpeedupCiLow,\ConfirmationHybridSpeedupCiHigh\,], below
-the 1.5$\times$ gate; reversible/QFT/adverse are
-\ConfirmationReversibleSpeedup/\ConfirmationQftSpeedup/
-\ConfirmationAdverseSpeedup\(\times\).  Metadata/publication dominate low
-support, but this planner-off negative baseline is not
-Figure~\ref{fig:overview}'s planner-on system.
+\input{figures/mechanism-ablation}
 
-\input{figures/confirmation}
+\paragraph{Direct publication.}
+When an exact candidate witness establishes that every candidate output is
+active, direct publication can avoid rebuilding a sorted validation index.
+Across \DirectPublicationMeasuredPairs{} pairs per density, the off/on median
+ratio is \DirectPublicationOneSixtyFourthPairedMedian\(\times\) at 1.5625\%,
+\DirectPublicationOneSixteenthPairedMedian\(\times\) at 6.25\%, and
+\DirectPublicationOneFourthPairedMedian\(\times\) at 25\%.  It reverses to
+\DirectPublicationFullPairedMedian\(\times\) at full density.  Peak requested
+memory improves by 1.50--1.68\(\times\), but the timing result remains
+exploratory.  All compared final-state digests match and structural false-zero
+events are zero.
 
-The artifact underlying Figure~\ref{fig:confirmation} also records the
-sparsest family losing, while QFT/adverse reach dense support and exceed dense
-peak memory.  The
-\ScreeningRecordCount-record screening remains triage; production requires
-planner-on repair and qualified cuStateVec/specialized baselines.
+\paragraph{Support-only decisions.}
+A second experiment replaces 112 of 128 per-run mass scans with exact support
+scans while keeping all \SupportAbWitnessDecisions{} witnessed decisions.
+Median runtime falls from \SupportAbOffMedianMs\,ms to
+\SupportAbOnMedianMs\,ms; the paired median ratio is
+\SupportAbPairedMedianSpeedup\(\times\) across
+\SupportAbMeasuredPairs{} measured pairs.  This result shows that the
+certificate representation itself has a measurable cost: proving support
+without repeatedly reading amplitude mass can help, provided the independent
+payload witness remains authoritative.
 
-The exploratory fidelity slice gives affine-reversible
-\FidelitySmokeAffineFourNinesSpeedup,
-\FidelitySmokeAffineNinetyNineSpeedup,
-\FidelitySmokeAffineNinetyFiveSpeedup, and
-\FidelitySmokeAffineNinetySpeedup\(\times\) at F99.99/F99/F95/F90, but every
-tier deletes nothing and remains at \(F=1\): this is variability, not an
-accuracy benefit.  Heavy-tail can exceed dense peak through selection
-workspace; QFT/QAOA/random make bookkeeping slower than cuStateVec.
+Neither ablation measures fused affine epochs, block-size sensitivity,
+conversion frequency, or selector regret.  Those missing experiments prevent
+the corresponding mechanisms from becoming headline contributions.
 
-No exploratory trace-v1/v6 point is promoted to the requested frontier.
-Pending C9 crosses five contracts per circuit--seed--thermal block and records
-per-gate budget spend; labels remain hypotheses until lifetime traces confirm
-them.  It is one scheme, while later amplitude/subtile, residual, and basis
-rows hold circuit, contract, and denominator fixed; no cross-scheme ranking
-is yet claimed.
-
-\noindent\textbf{Answer.} Exact production isolation shows a favorable
-opportunity and a full-density loss.  A planner-on accuracy--performance
-frontier is not yet claimed: clean C9 and its planner-on/strong-baseline gates
-remain open.
-
-\subsection{RQ4: transferred sparse-AI mechanisms}
-
-\noindent\textbf{Question.} Which sparse-AI ideas still remove work after
-unitary gate semantics, exact-zero authority, and all transform/restore costs
-are included?
-
-\input{figures/rq4-transfer}
-
-\paragraph{Zero classification and direct publication.}
-Figure~\ref{fig:rq4-transfer} combines a q18/F99 fixed-Hamming support-only
-A/B with q18 FP32 external-H direct publication at four densities.  The
-former reaches median/P90
-\SupportAbPairedMedianSpeedup/\SupportAbPairedPninetySpeedup\(\times\) with
-zero false events; the latter ranges from
-\DirectPublicationOneSixtyFourthPairedMedian{} to
-\DirectPublicationFullPairedMedian\(\times\).  Nsight confirms a kernel/API
-tradeoff.  Thus AI zero classification and lifetime compression transfer,
-but semantic support---not prediction---authorizes omission.
-
-\paragraph{Charged quantum reordering.}
-C5 compares R0, wire map R1, legal schedule R2, and R4 together, restoring
-canonical state.  Phase-locality R2/R4 execute at
-1.105/1.172\(\times\) yet charge 0.748/0.744\(\times\), breaking even after
-five/four reuses; number-conserving R1 alone wins immediately
-(1.061\(\times\), \(F=1\)).  QFT variants lose when fully charged.  False
-zeros are zero; physical-slot and basis schemes remain unimplemented.
-
-\noindent\textbf{Answer.} Exact support classification and direct publication
-transfer cleanly as mechanisms.  Reordering is workload- and reuse-dependent:
-execution-only gains can reverse after legal planning, inverse restoration,
-and workspace are charged.  Prediction therefore remains cost-only; it never
-authorizes deleting a quantum amplitude.
-
-\subsection{RQ5: fallback, robustness, and regret}
-
-\noindent\textbf{Question.} Can \system{} decline sparse or approximate paths
-before they lose, preserve state on failed transition, and approach the
-offline choice without violating an accuracy contract?
-
-\input{figures/rq5-controller}
-
-Exact auto validates curve schema, digest order, platform/build identity, and
-10/100 conversion calibration before one-way cuStateVec transition.  OOD
-signatures remain sparse; failed import preserves state; incompatible timing
-scopes cannot cross-price.  C8's \CExactFullSpeedup\(\times\) full-density
-loss motivates fallback but does not validate held-out dispatch.
-
-\paragraph{Controller isolation.}
-Of \ControllerOpportunities{} semantic opportunities,
-\ControllerPreflightVetoes{} fail the payoff bound before mass measurement;
-\ControllerRoiAdmissions{}/\ControllerRoiVetoes{} measured proposals are
-admitted/vetoed with \ControllerFalseZeroVetoes{} false-zero vetoes.
-Figure~\ref{tab:controller-ab} shows favorable runtime/peak gains but random
-runtime and heavy-tail persistent-memory regressions.  The one-seed,
-two-repeat decision remains \code{\ControllerPromotionDecision}.
-
-Figure~\ref{tab:controller-ab} is analytic, not learned selection; qualified
-replay still owes predictor overhead, disjoint-oracle regret, OOD fallback,
-target violations, and adverse charged-path overhead.
-
-\noindent\textbf{Answer.} State-preserving fallback and fail-closed OOD/import
-behavior are implemented and tested, and the exploratory controller avoids
-many unprofitable measurements.  Its same-binary favorable/adverse comparison
-is encouraging, but held-out regret and production adverse-overhead evidence
-remain open; we make no learned-selector claim.
-
-\FloatBarrier
+\noindent\textbf{Answer.}  Exact publication and support evidence can reduce
+metadata and scan cost, but their benefit is density-dependent and currently
+supported only by scoped exploratory experiments.

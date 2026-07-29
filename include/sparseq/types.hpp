@@ -67,12 +67,46 @@ struct Gate {
   void Validate(std::uint32_t num_qubits) const;
 };
 
+// Coarse execution semantics for the gate-epoch IR. Diagonal takes
+// precedence over monomial because a diagonal gate preserves both support
+// membership and logical basis IDs. Generic fallback is fail-closed: it is
+// returned when the compact one/two-target matrix representation is not
+// structurally classifiable.
+enum class GateSemanticClass : std::uint8_t {
+  kDiagonal,
+  kMonomial,
+  kMixing,
+  kGenericFallback,
+};
+
+// Orthogonal exact matrix capabilities accompany the primary execution class
+// because diagonal signed-unit gates are also monomial. The primary class uses
+// diagonal precedence for epoch construction; calibration code can retain its
+// historical signed-monomial precedence through the capability bits.
+struct GateSemanticTraits {
+  GateSemanticClass primary_class{
+      GateSemanticClass::kGenericFallback};
+  bool exactly_diagonal{false};
+  bool monomial{false};
+  bool signed_unit_monomial{false};
+
+  friend bool operator==(const GateSemanticTraits&,
+                         const GateSemanticTraits&) = default;
+};
+
 // Canonical, order-preserving calibration identity helpers. The digest binds
 // the gate name, ordered target/control signatures (including control values),
 // and the exact row-major matrix bits, with signed zero canonicalized because
 // +0 and -0 have identical gate semantics.
 [[nodiscard]] std::string GateTargetSignature(const Gate& gate);
 [[nodiscard]] std::string GateControlSignature(const Gate& gate);
+[[nodiscard]] GateSemanticTraits AnalyzeGateSemantics(
+    const Gate& gate) noexcept;
+[[nodiscard]] GateSemanticClass ClassifyGateSemantic(
+    const Gate& gate) noexcept;
+// This legacy string taxonomy is part of the calibration schema. In
+// particular, signed diagonal gates remain "signed_monomial" here even though
+// AnalyzeGateSemantics() classifies them as kDiagonal.
 [[nodiscard]] std::string_view GateAlgebraClass(const Gate& gate) noexcept;
 [[nodiscard]] bool GateIsExactlyDiagonal(const Gate& gate) noexcept;
 [[nodiscard]] std::string GateSemanticDigest(const Gate& gate);
@@ -244,6 +278,8 @@ struct BackendConfig {
     std::uint32_t effective_block_bits) noexcept;
 
 [[nodiscard]] const char* ToString(Precision precision) noexcept;
+[[nodiscard]] const char* ToString(
+    GateSemanticClass semantic_class) noexcept;
 [[nodiscard]] const char* ToString(SupportProofKind proof) noexcept;
 [[nodiscard]] const char* ToString(DataMotionKind data_motion) noexcept;
 [[nodiscard]] const char* ToString(EstimatorAuthority authority) noexcept;

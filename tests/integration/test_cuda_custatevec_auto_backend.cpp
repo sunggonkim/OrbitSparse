@@ -220,7 +220,8 @@ Gate Swap(std::uint32_t target0, std::uint32_t target1) {
   domain.cuda_driver_version =
       static_cast<std::uint32_t>(driver_version);
   domain.power_profile = PowerProfile();
-  domain.timing_scope = "host_wall_Backend::ApplyGate";
+  domain.timing_scope =
+      "host_wall_Backend::ApplyGate_plus_Backend::Finalize";
   domain.git_sha = SPARSEQ_GIT_SHA;
   domain.version = SPARSEQ_VERSION;
   domain.compiler = __VERSION__;
@@ -250,6 +251,7 @@ Gate Swap(std::uint32_t target0, std::uint32_t target1) {
       config.enable_active_id_orbit_planner;
   domain.sorted_inverse_publication_fast_path =
       config.enable_sorted_inverse_publication_fast_path;
+  domain.gate_scratch_reuse = config.enable_gate_scratch_reuse;
   domain.zero_estimator_shadow = config.enable_zero_estimator_shadow;
   domain.max_deferred_monomial_actions =
       config.max_deferred_monomial_actions;

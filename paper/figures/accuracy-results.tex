@@ -1,0 +1,77 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=2 by 1,horizontal sep=18mm},
+      orbit axis,
+      width=0.42\textwidth,
+      height=4.2cm,
+      title style={yshift=1mm}
+    ]
+      \nextgroupplot[
+        title={(a) Complete-state error},
+        xmode=log,
+        xmin=1e-7,
+        xmax=2e-5,
+        ymin=0.55,
+        ymax=1.45,
+        ytick=\empty,
+        xlabel={Maximum relative \(L_2\) error},
+        xtick={1e-7,1e-6,1e-5},
+        xticklabels={\(10^{-7}\),\(10^{-6}\),\(10^{-5}\)},
+        xmajorgrids=true,
+        ymajorgrids=false,
+        clip=false
+      ]
+        \draw[OrbitOrange,densely dashed,line width=1.1pt]
+          (axis cs:\OrbitScaleAccuracyLimit,0.57) --
+          (axis cs:\OrbitScaleAccuracyLimit,1.43);
+        \addplot[orbit automatic,only marks]
+          coordinates {(\OrbitScaleAccuracyMaxRelativeLTwo,1)};
+        \node[anchor=south west,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:\OrbitScaleAccuracyMaxRelativeLTwo,1.04)
+          {observed \(1.81{\times}10^{-6}\)};
+        \node[anchor=north east,font=\footnotesize,text=OrbitOrange]
+          at (axis cs:\OrbitScaleAccuracyLimit,0.96)
+          {limit \(10^{-5}\)};
+
+      \nextgroupplot[
+        title={(b) Checks passed},
+        xbar,
+        xmin=0,
+        xmax=108,
+        ymin=0.45,
+        ymax=3.55,
+        xlabel={Pass rate (\%)},
+        ytick={1,2,3},
+        yticklabels={Block agreement,Recording reruns,Standard replays},
+        xtick={0,25,50,75,100},
+        xmajorgrids=true,
+        ymajorgrids=false,
+        bar width=8pt,
+        clip=false
+      ]
+        \addplot[
+          draw=OrbitBlue,
+          fill=OrbitBlue!72,
+          line width=0.8pt
+        ] coordinates {(100,1) (100,2) (100,3)};
+        \node[anchor=east,font=\footnotesize\bfseries,text=white]
+          at (axis cs:98,3) {\OrbitScaleAccuracyRunCount{}/%
+            \OrbitScaleAccuracyRunCount{}};
+        \node[anchor=east,font=\footnotesize\bfseries,text=white]
+          at (axis cs:98,2) {\OrbitScaleIndependentAccuracyRunCount{}/%
+            \OrbitScaleIndependentAccuracyRunCount{}};
+        \node[anchor=east,font=\footnotesize\bfseries,text=white]
+          at (axis cs:98,1) {\OrbitScaleNonzeroBlockMatchCount{}/%
+            \OrbitScaleCircuitComparisonCount{}};
+    \end{groupplot}
+  \end{tikzpicture}
+  \caption{\textbf{Every Accuracy check passes with margin.}
+  Panel (a) shows the worst complete-state error across both 300-run replay
+  sets; it is \(5.54\times\) below the declared limit.  Panel (b) reports
+  passed checks in their natural units.  Across the 100 three-path circuit
+  comparisons, the number of missed nonzero blocks is
+  \OrbitScaleMissedNonzeroBlockCount{}.}
+  \label{fig:accuracy-results}
+\end{figure*}

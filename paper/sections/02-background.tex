@@ -1,93 +1,110 @@
-\section{Background and Motivation}
+\section{Background and Problem}
 \label{sec:background}
 
-\subsection{State-vector gate orbits}
+\subsection{Dense and block-sparse state vectors}
 
-Let $\psi\in\mathbb{C}^{2^n}$ be an $n$-qubit state.  A one-target gate with
-target $t$ transforms pairs
-$\{\psi_i,\psi_{i\oplus 2^t}\}$; a two-target gate transforms groups of four.
-We call each such group a \emph{gate orbit}.  Controls restrict which orbits
-are eligible, but do not change the key invariant:
-
+An \(n\)-qubit pure state is
 \begin{equation}
-  \left(\forall x\in O,\;\psi_x=0\right)
-  \Longrightarrow U_O\psi_O=0 .
-  \label{eq:orbit-zero}
+  \lvert\psi\rangle=\sum_{i=0}^{2^n-1}\alpha_i\lvert i\rangle,
+  \qquad \sum_i\lvert\alpha_i\rvert^2=1.
+  \label{eq:state-vector}
 \end{equation}
+A dense simulator assigns one fixed address to every \(\alpha_i\).  This layout
+supports coalesced accesses and mature vendor kernels, but its payload is
+\(2^n s\) bytes for an \(s\)-byte complex value regardless of support.
 
-Thus, an entire orbit with zero input can be omitted.  Inspecting fewer inputs
-cannot establish Eq.~\ref{eq:orbit-zero} and is not a valid pruning rule.
-Figure~\ref{fig:orbit-safety} illustrates the unsafe one-sided case.
-
-\input{figures/orbit-safety}
-
-\subsection{Block representation}
-
-\system partitions the state into $L=2^{n-b}$ logical blocks of $B=2^b$
-amplitudes.  Planner-on stores only the $A$ active IDs, compact slots, exact
-phase tags, and a radix-sorted sparse inverse; an absent ID is an unallocated
-zero block.  With $s$ bytes per amplitude, persistent cost is
-
+\system divides the logical vector into \(L=2^{n-b}\) blocks of
+\(B=2^b\) consecutive amplitudes.  Let \(S_g\subseteq\{0,\ldots,L-1\}\)
+be the block support after gate \(g\): a block belongs to \(S_g\) iff at least
+one of its amplitudes is nonzero.  Sparse mode stores only the \(A_g=|S_g|\)
+block identifiers and their dense within-block payloads.  Its persistent
+requested memory is
 \begin{equation}
-  \begin{aligned}
-  M_{\mathrm{sparse}} ={}&
-    A B s + M_{\mathrm{ID}}(A) + M_{\mathrm{inv}}(A) \\
-    &+ M_{\mathrm{phase}}(A) + M_{\mathrm{frame}} + M_{\mathrm{aux}},
-  \end{aligned}
-  \label{eq:memory}
+  M_s(g)=A_g B s+M_{\mathrm{id}}(A_g)+M_{\mathrm{index}}(A_g)+M_{\mathrm{frame}}.
+  \label{eq:sparse-memory}
 \end{equation}
+This representation is beneficial only when avoided payload exceeds its
+metadata and workspace.  A large block reduces lookup cost but retains more
+zeros inside each stored block; a small block exposes more sparsity but
+increases IDs, searches, and compaction work.
 
-The first three metadata terms are linear in $A$; the bounded affine--phase
-frame is independent of $L$.  Peak memory additionally includes candidate
-payload/IDs, exact flags, radix-sort and scan workspace, and the next inverse:
-compaction sorts IDs, exact-marks, scans, scatters, validates, then publishes.
-Planner-on initialization, sparse import, trace, lookup, and publication avoid
-a dense $O(L)$ directory.  The planner-off ablation instead keeps an
-eight-byte entry per logical block and can need two directories during
-publication.  Dense import/export and conversion remain $O(2^n)$.  Requested
-radix inputs, CUB workspace, and validation storage are accounted; physical
-allocator rounding and setup/import peaks remain audit items.  Because the
-CLI defaults to planner-off, every campaign records the exercised policy.
+\subsection{A gate acts on complete orbits}
 
-\subsection{Exactness boundary}
-
-Exact mode never intentionally drops a nonzero amplitude: $+0$ and $-0$ are
-zero, whereas finite subnormals, NaN, and infinity are active; gate matrices
-must be finite and unitary.  ``Exact'' concerns pruning semantics, not removal
-of FP32/FP64 rounding.  Approximate mode deletes measured low-mass blocks only
-through the ledger below.  A CPU amplitude-top-$k$ oracle checks the same
-ledger at scalar granularity, but its GPU payload is not implemented; noise,
-mid-circuit measurement, truncating basis adaptation, and lossy coding also
-remain outside the execution path.
-
-\subsection{Neural zeros and accuracy-budgeted quantum zeros}
-
-A ReLU dataflow can consume a known zero without its downstream dot product;
-quantum execution has no such elementwise absorber.  A one-/two-target
-unitary combines two/four complex inputs, so an empty member may receive mass
-and nonzero members may cancel.  An AI-style predictor may guide layout,
-prefetch, workspace, or backend choice, but exact omission still requires
-Eq.~\ref{eq:orbit-zero} or a stronger semantic certificate.
-
-Approximate execution uses a separate contract.  For normalized reference and
-approximate states, we define
+Let a gate have target set \(T=\{t_0,\ldots,t_{k-1}\}\), where the evaluated
+implementation supports \(k\in\{1,2\}\).  For any basis index \(x\), define
+its amplitude orbit
 \begin{equation}
-  F(\psi,\widehat{\psi}) =
-  \left|\langle\psi\mid\widehat{\psi}\rangle\right|^2 .
-  \label{eq:fidelity}
+  \mathcal{O}_T(x)=
+  \left\{x\oplus\sum_{j=0}^{k-1}z_j2^{t_j}:z\in\{0,1\}^{k}\right\}.
+  \label{eq:amplitude-orbit}
 \end{equation}
-Removing squared norm mass $\delta_i$ and renormalizing gives adjacent-state
-fidelity $1-\delta_i$.  Unitary invariance and the trace-distance triangle
-inequality give the conservative ledger
+The gate multiplies the \(2^k\) amplitudes in this set by one \(2^k\times
+2^k\) matrix.  Orbits are disjoint after canonicalizing the target bits of
+\(x\) to zero.  Controls select whether the matrix or identity acts on an
+orbit; they do not permit an input to disappear.
+
+At block granularity, an internal target changes only the offset within one
+block.  An external target toggles a block-ID bit and couples two blocks; two
+external targets couple four.  We call this set the \emph{complete block
+orbit}.  The set must be complete even when only one member is physically
+stored.  A missing block may be supplied as zero only after lookup against a
+validated support snapshot, not merely because a cache, owner, or payload
+transfer failed.
+
+\paragraph{Safe skip condition.}
+For a gate matrix \(U\) and complete amplitude orbit \(\mathcal{O}\),
 \begin{equation}
-  \sqrt{1-F_{\mathrm{final}}}
-    \leq \sum_i \sqrt{\delta_i}.
-  \label{eq:error-ledger}
+  \left(\forall i\in\mathcal{O},\ \alpha_i=0\right)
+  \Longrightarrow U\alpha_{\mathcal{O}}=0.
+  \label{eq:safe-skip}
 \end{equation}
-Thus a policy may spend at most $\sqrt{1-F_{\min}}$: the budgets for
-$F_{\min}=0.9999,0.99,0.95,0.90$ are $0.01,0.10,0.2236,0.3162$.
-This conservative bound is not achieved fidelity.  A fully tracked basis
-change is exact when all later gates and outputs are conjugated; coefficient
-deletion spends budget.  Unlike the legacy final-only smoke, implemented C9
-correctness replays every gate and separately compares the final state
-against CPU dense for \(q\le24\) (Section~\ref{sec:implementation}).
+The implication is simply linearity, but its systems consequence is strong:
+checking a strict subset of \(\mathcal{O}\) is not a sound certificate.  If
+one input is nonzero, \system computes the entire orbit and classifies every
+output.  A conservative block certificate may do unnecessary work when a
+stored block contains only zeros at the relevant offsets; it may be
+incomplete, but it cannot be unsound.
+
+\subsection{Support-preserving and support-changing gates}
+
+A monomial gate maps each input amplitude to one output position with a
+unit-magnitude phase.  Permutations, Pauli gates, controlled permutations,
+and diagonal phase gates preserve support cardinality.  They may update block
+IDs, offsets, or phases without discovering a larger support.  A mixing gate,
+including Hadamard and general one- or two-target matrices, forms an output
+from multiple inputs and can grow or shrink support through superposition and
+interference.
+
+This distinction is semantic, not a timing prediction.  It determines which
+state transformations are legal without touching payload.  It does not say
+whether the legal sparse implementation is faster.  Prior sparse simulators
+also queue or symbolically track support-preserving operations
+~\cite{jaques2022,qblaze2025}; we claim neither phase deferral nor permutation
+tracking in isolation.
+
+\subsection{Correctness authority versus profitability}
+
+The system must answer two separate questions at every relevant boundary:
+
+\begin{enumerate}
+  \item \emph{May this work or payload be omitted without changing the
+        state?}  Only Eq.~\ref{eq:safe-skip}, an exact output scan, and the
+        associated generation checks answer this question.
+  \item \emph{Should the legal sparse path be used?}  Runtime and memory
+        estimates may answer this question after charging all sparse-specific
+        work.
+\end{enumerate}
+
+Let \(C_s\) include sparse kernels, lookup, certificate construction, witness
+scans, compaction, and frame materialization.  Let \(C_d\) be dense execution,
+and let \(C_{s\rightarrow d}\) include allocation, zero fill, complete copy,
+validation, and synchronization.  A legal cost decision compares
+\begin{equation}
+  C_s(g{:}h)
+  \quad\text{with}\quad
+  C_{s\rightarrow d}(g)+C_d(g{:}h),
+  \label{eq:charged-choice}
+\end{equation}
+over the same interval.  No term in Eq.~\ref{eq:charged-choice} can certify a
+zero.  Conversely, a sound certificate does not waive its own execution cost.
+This authority split is the organizing contract for the rest of the paper.

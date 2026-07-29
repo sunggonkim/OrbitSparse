@@ -43,6 +43,7 @@ def execution(
     return {
         "circuit_semantic_digest": "sha256:circuit",
         "backend_timed_region_ns": 200.0 if dense else 100.0,
+        "elapsed_ns": 300.0 if dense else 200.0,
         "qubits": 4,
         "block_bits": 2,
         "gates_applied": 2,

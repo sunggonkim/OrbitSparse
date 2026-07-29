@@ -50,7 +50,7 @@ namespace {
 
 constexpr std::string_view kBackendName = "auto_cuda_cuquantum";
 constexpr std::string_view kCalibrationTimingScope =
-    "host_wall_Backend::ApplyGate";
+    "host_wall_Backend::ApplyGate_plus_Backend::Finalize";
 constexpr std::string_view kNoFinitenessPrecondition = "none";
 constexpr std::string_view kKnownFinitePrecondition =
     "known_finite_certificate";
@@ -619,6 +619,9 @@ class CudaCuStateVecAutoBackend::Impl {
             "sorted_inverse_publication_fast_path"),
         config_.enable_sorted_inverse_publication_fast_path,
         "sorted_inverse_publication_fast_path");
+    ValidateExpected(
+        RequireOptional(domain.gate_scratch_reuse, "gate_scratch_reuse"),
+        config_.enable_gate_scratch_reuse, "gate_scratch_reuse");
     ValidateExpected(
         RequireOptional(domain.zero_estimator_shadow,
                         "zero_estimator_shadow"),

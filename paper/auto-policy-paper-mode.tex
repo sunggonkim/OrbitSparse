@@ -1,0 +1,147 @@
+% Reader-facing aliases for the sealed Jetson result.  The generated
+% AutoPolicy macros remain the single numerical source of truth.
+\newcommand{\OrbitScaleRequireEq}[3]{%
+  \ifnum#1=#2\relax\else
+    \PackageError{OrbitScale}{#3}
+      {Regenerate generated/auto-policy-confirmation.tex from the sealed
+       summary.}%
+  \fi
+}
+
+\OrbitScaleRequireEq
+  {\AutoPolicyRuntimeIncludesTransformationPreprocessing}{1}
+  {Runtime does not include mandatory preprocessing}
+\OrbitScaleRequireEq{\AutoPaperClaimEligible}{1}
+  {The distribution-level paper claim gate failed}
+\OrbitScaleRequireEq{\AutoPolicyCorrectnessPass}{1}
+  {Final-state accuracy failed}
+\OrbitScaleRequireEq{\AutoPolicyCoveragePass}{1}
+  {Evaluation coverage is incomplete}
+\OrbitScaleRequireEq{\AutoPolicyPairCount}{100}
+  {Expected exactly 100 circuit comparisons}
+\OrbitScaleRequireEq{\AutoPolicyRecordCount}{300}
+  {Expected exactly 300 timed runs}
+\OrbitScaleRequireEq{\AutoPolicyCorrectnessReplayRecordCount}{300}
+  {Timed-run final-state coverage is incomplete}
+\OrbitScaleRequireEq{\AutoPolicySupportTraceReplayRecordCount}{300}
+  {Independent final-state coverage is incomplete}
+\OrbitScaleRequireEq{\AutoPolicyExactSupportDigestMatchCount}{100}
+  {Nonzero-block agreement is incomplete}
+\OrbitScaleRequireEq{\AutoPolicyStructuralFalseZeroCount}{0}
+  {A nonzero block was missed}
+\OrbitScaleRequireEq{\AutoPaperRuntimeSelectorEvaluationCount}{0}
+  {The automatic choice was repeated during execution}
+\OrbitScaleRequireEq{\AutoPaperRepresentationConversionCount}{0}
+  {The selected path changed during execution}
+
+\let\OrbitScaleCircuitComparisonCount\AutoPolicyPairCount
+\let\OrbitScaleAccuracyRunCount\AutoPaperCorrectnessReplayCount
+\let\OrbitScaleIndependentAccuracyRunCount
+  \AutoPaperSupportReplayCount
+\let\OrbitScaleNonzeroBlockMatchCount
+  \AutoPaperExactSupportMatchCount
+\let\OrbitScaleMissedNonzeroBlockCount
+  \AutoPaperStructuralFalseZeroCount
+\let\OrbitScalePrimaryAccuracyMaxRelativeLTwo
+  \AutoPolicyMaxCorrectnessReplayRelativeLTwo
+\let\OrbitScaleIndependentAccuracyMaxRelativeLTwo
+  \AutoPolicyMaxSupportTraceReplayRelativeLTwo
+\let\OrbitScaleAccuracyMaxRelativeLTwo\AutoPaperMaximumRelativeLTwo
+\let\OrbitScaleAccuracyLimit\AutoPaperRelativeLTwoLimit
+
+\let\OrbitScaleMixedRuntimeMs\AutoPaperMixedAutomaticRuntimeMedianMs
+\let\OrbitScaleMixedCuStateVecRuntimeMs
+  \AutoPaperMixedCuStateVecRuntimeMedianMs
+\let\OrbitScaleReversibleRuntimeMs
+  \AutoPaperReversibleAutomaticRuntimeMedianMs
+\let\OrbitScaleReversibleCuStateVecRuntimeMs
+  \AutoPaperReversibleCuStateVecRuntimeMedianMs
+\let\OrbitScaleQftRuntimeMs\AutoPaperQftAutomaticRuntimeMedianMs
+\let\OrbitScaleQftCuStateVecRuntimeMs
+  \AutoPaperQftCuStateVecRuntimeMedianMs
+\let\OrbitScaleRandomRuntimeMs\AutoPaperRandomAutomaticRuntimeMedianMs
+\let\OrbitScaleRandomCuStateVecRuntimeMs
+  \AutoPaperRandomCuStateVecRuntimeMedianMs
+
+\let\OrbitScaleMixedThroughput
+  \AutoPaperMixedAutomaticThroughputMedianKGatePerSecond
+\let\OrbitScaleMixedCuStateVecThroughput
+  \AutoPaperMixedCuStateVecThroughputMedianKGatePerSecond
+\let\OrbitScaleReversibleThroughput
+  \AutoPaperReversibleAutomaticThroughputMedianKGatePerSecond
+\let\OrbitScaleReversibleCuStateVecThroughput
+  \AutoPaperReversibleCuStateVecThroughputMedianKGatePerSecond
+\let\OrbitScaleQftThroughput
+  \AutoPaperQftAutomaticThroughputMedianKGatePerSecond
+\let\OrbitScaleQftCuStateVecThroughput
+  \AutoPaperQftCuStateVecThroughputMedianKGatePerSecond
+\let\OrbitScaleRandomThroughput
+  \AutoPaperRandomAutomaticThroughputMedianKGatePerSecond
+\let\OrbitScaleRandomCuStateVecThroughput
+  \AutoPaperRandomCuStateVecThroughputMedianKGatePerSecond
+
+\let\OrbitScaleMixedRuntimePfiveMs
+  \AutoPaperMixedAutomaticRuntimePfiveMs
+\let\OrbitScaleMixedRuntimePninetyfiveMs
+  \AutoPaperMixedAutomaticRuntimePninetyfiveMs
+\let\OrbitScaleMixedCuStateVecRuntimePfiveMs
+  \AutoPaperMixedCuStateVecRuntimePfiveMs
+\let\OrbitScaleMixedCuStateVecRuntimePninetyfiveMs
+  \AutoPaperMixedCuStateVecRuntimePninetyfiveMs
+\let\OrbitScaleReversibleRuntimePfiveMs
+  \AutoPaperReversibleAutomaticRuntimePfiveMs
+\let\OrbitScaleReversibleRuntimePninetyfiveMs
+  \AutoPaperReversibleAutomaticRuntimePninetyfiveMs
+\let\OrbitScaleReversibleCuStateVecRuntimePfiveMs
+  \AutoPaperReversibleCuStateVecRuntimePfiveMs
+\let\OrbitScaleReversibleCuStateVecRuntimePninetyfiveMs
+  \AutoPaperReversibleCuStateVecRuntimePninetyfiveMs
+\let\OrbitScaleQftRuntimePfiveMs
+  \AutoPaperQftAutomaticRuntimePfiveMs
+\let\OrbitScaleQftRuntimePninetyfiveMs
+  \AutoPaperQftAutomaticRuntimePninetyfiveMs
+\let\OrbitScaleQftCuStateVecRuntimePfiveMs
+  \AutoPaperQftCuStateVecRuntimePfiveMs
+\let\OrbitScaleQftCuStateVecRuntimePninetyfiveMs
+  \AutoPaperQftCuStateVecRuntimePninetyfiveMs
+\let\OrbitScaleRandomRuntimePfiveMs
+  \AutoPaperRandomAutomaticRuntimePfiveMs
+\let\OrbitScaleRandomRuntimePninetyfiveMs
+  \AutoPaperRandomAutomaticRuntimePninetyfiveMs
+\let\OrbitScaleRandomCuStateVecRuntimePfiveMs
+  \AutoPaperRandomCuStateVecRuntimePfiveMs
+\let\OrbitScaleRandomCuStateVecRuntimePninetyfiveMs
+  \AutoPaperRandomCuStateVecRuntimePninetyfiveMs
+
+\let\OrbitScaleMixedThroughputPfive
+  \AutoPaperMixedAutomaticThroughputPfiveKGatePerSecond
+\let\OrbitScaleMixedThroughputPninetyfive
+  \AutoPaperMixedAutomaticThroughputPninetyfiveKGatePerSecond
+\let\OrbitScaleMixedCuStateVecThroughputPfive
+  \AutoPaperMixedCuStateVecThroughputPfiveKGatePerSecond
+\let\OrbitScaleMixedCuStateVecThroughputPninetyfive
+  \AutoPaperMixedCuStateVecThroughputPninetyfiveKGatePerSecond
+\let\OrbitScaleReversibleThroughputPfive
+  \AutoPaperReversibleAutomaticThroughputPfiveKGatePerSecond
+\let\OrbitScaleReversibleThroughputPninetyfive
+  \AutoPaperReversibleAutomaticThroughputPninetyfiveKGatePerSecond
+\let\OrbitScaleReversibleCuStateVecThroughputPfive
+  \AutoPaperReversibleCuStateVecThroughputPfiveKGatePerSecond
+\let\OrbitScaleReversibleCuStateVecThroughputPninetyfive
+  \AutoPaperReversibleCuStateVecThroughputPninetyfiveKGatePerSecond
+\let\OrbitScaleQftThroughputPfive
+  \AutoPaperQftAutomaticThroughputPfiveKGatePerSecond
+\let\OrbitScaleQftThroughputPninetyfive
+  \AutoPaperQftAutomaticThroughputPninetyfiveKGatePerSecond
+\let\OrbitScaleQftCuStateVecThroughputPfive
+  \AutoPaperQftCuStateVecThroughputPfiveKGatePerSecond
+\let\OrbitScaleQftCuStateVecThroughputPninetyfive
+  \AutoPaperQftCuStateVecThroughputPninetyfiveKGatePerSecond
+\let\OrbitScaleRandomThroughputPfive
+  \AutoPaperRandomAutomaticThroughputPfiveKGatePerSecond
+\let\OrbitScaleRandomThroughputPninetyfive
+  \AutoPaperRandomAutomaticThroughputPninetyfiveKGatePerSecond
+\let\OrbitScaleRandomCuStateVecThroughputPfive
+  \AutoPaperRandomCuStateVecThroughputPfiveKGatePerSecond
+\let\OrbitScaleRandomCuStateVecThroughputPninetyfive
+  \AutoPaperRandomCuStateVecThroughputPninetyfiveKGatePerSecond

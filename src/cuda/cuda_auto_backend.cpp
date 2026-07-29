@@ -42,7 +42,7 @@ namespace sparseq {
 namespace {
 
 constexpr std::string_view kCalibrationTimingScope =
-    "host_wall_Backend::ApplyGate";
+    "host_wall_Backend::ApplyGate_plus_Backend::Finalize";
 constexpr std::string_view kNoFinitenessPrecondition = "none";
 constexpr std::string_view kKnownFinitePrecondition =
     "known_finite_certificate";
@@ -673,6 +673,9 @@ void CudaAutoBackend::ValidateDomainForInitialization(
       domain.sorted_inverse_publication_fast_path,
       config_.enable_sorted_inverse_publication_fast_path,
       "sorted_inverse_publication_fast_path");
+  ValidateOptionalPolicy(domain.gate_scratch_reuse,
+                         config_.enable_gate_scratch_reuse,
+                         "gate_scratch_reuse");
   ValidateOptionalPolicy(domain.zero_estimator_shadow,
                          config_.enable_zero_estimator_shadow,
                          "zero_estimator_shadow");

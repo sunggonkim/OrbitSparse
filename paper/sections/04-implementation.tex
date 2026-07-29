@@ -1,85 +1,98 @@
 \section{Implementation}
 \label{sec:implementation}
 
-\system is an independent C++20/CUDA system with CPU dense/sparse oracles,
-custom dense and packed-sparse CUDA, cuStateVec 1.14, CPU/GPU
-accuracy-budgeted sparse backends, and one-way exact auto backends.  A common
-API covers import, one-/two-target gates with positive or negative controls,
-finalization, sampling, export, and statistics in FP32/FP64.  The planner-on
-CUDA state keeps sorted active IDs, a validated sparse inverse, phase tags,
-and payload on device; planner-off is an explicit, distinguishable policy and
-remains the CLI default.
+\system is implemented in C++20 and CUDA.  The evaluated Jetson build uses
+CUDA~13 and cuStateVec~1.14, and compiles with
+\code{-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror}.  RAII wrappers
+own CUDA streams, device allocations, cuStateVec handles, descriptors, and
+workspace so exceptions and library errors release resources without
+continuing from a partial state.
 
-Exact kernels construct complete internal/external/mixed orbits, apply
-frame-aware gates, classify exact output support, and publish ID/payload/phase
-generations transactionally.  A warp ballot treats signed zero as zero and
-subnormal, NaN, or infinity as active.  Candidate sort/gather is deterministic.
-External signed monomials append a bounded metadata action; eligible actions
-compile to an affine/quadratic-phase descriptor and materialize at an
-incompatible gate, cap, representation change, export, or finalization.
-Requested payload, ID, phase, sort, scan, inverse, and workspace bytes all
-enter peak accounting.
+\subsection{State and inverse lookup}
 
-The FP64 GPU budgeted backend measures scaled block norms, performs stable CUB
-radix selection, compacts, and renormalizes on device.  Directed mass bounds
-conservatively include subnormals; nonfinite or invalid arithmetic falls back
-to the exact candidate.  Only bounded scalars reach the host to prepare an
-immutable \code{AccuracyLedger} receipt, which commits with the new generation.
-Between projection opportunities, a matrix-semantic signed-monomial proof
-maps one-support or block-deterministic payloads directly and bypasses norm
-measurement, sort, and compaction; mixed mappings that can split one block
-fall back to the generic path.  The structural candidate-payload witness is
-independent of approximation: it counts and vetoes every injected false-zero
-decision.
+The sparse backend stores 64-bit logical block IDs and FP32 or FP64 complex
+payloads.  IDs are strictly increasing at every public boundary.  The default
+inverse is itself sparse: it copies IDs and packed slots into temporary arrays,
+radix-sorts when the producer did not already emit canonical order, validates
+uniqueness and range, and then atomically replaces the previous inverse.  A
+binary search returns the packed slot for a logical ID.  This avoids a dense
+\(2^{n-b}\)-entry directory, which would erase the low-density memory gain.
 
-For generic gates outside a projection opportunity, the support-only path
-avoids block-mass measurement and radix selection, but does not predict a
-zero.  An exact reduction first classifies output support; a distinct
-second-pass payload scan then rereads every proposed zero and vetoes
-publication if it finds a nonzero value.  Exact-zero compaction still runs
-when the classifier discovers cancellation.  Thus the optimization removes
-selection work, not the classifier or witness, and separately accounts
-support scans, mass measurements, witnessed decisions, vetoes, and witness
-payload bytes.
+The current state preallocates reusable gate scratch: canonical orbit keys,
+candidate IDs, candidate payload, exact-nonzero flags, scan output, and CUB
+workspace.  Sort and scan use one byte-addressed region at disjoint times.
+Capacity growth happens before a launch that could publish a new generation.
+Stream-ordered allocation is used when available, with a checked fallback for
+platforms that do not support it.
 
-The mass-epoch mode validates an immutable opportunity list against each gate
-digest.  A static logical-block--horizon upper bound preserves the
-signed-monomial path when projection cannot repay its threshold.  Surviving
-opportunities use actual selected block count for a second ROI veto; a veto
-restores exact-zero keep flags and emits no receipt.  Scoped modes retire
-projection-only norm/mass/sort-key arrays and oversized publication spares
-after commit.  Counters separate opportunities, preflight/evaluated vetoes,
-admissions, retired logical bytes, and OOD fallback.
+\subsection{Gate execution and witnessing}
 
-The exact multi-signature controller validates per-gate calibration,
-scheduled semantic digests, platform/build provenance, and a separately
-measured host-staged sparse-to-cuStateVec conversion.  It converts only when
-the calibrated suffix amortizes that cost; an OOD signature, density,
-schedule, or horizon continues sparse execution.  JSONL records bind circuit,
-policy and build digests to timing role, gate/density trace, logical memory,
-transfer bytes, accuracy fields, receipts, authority, and termination status.
-The cost-only zero estimator remains default-off and is distinct from A3.
+A central gate description validates target and control ranges, repeated
+targets, matrix dimensions, and finite parameters.  One- and two-target
+kernels share the complete-orbit enumeration contract.  Internal targets
+operate mainly within one contiguous payload block.  External targets use the
+sparse inverse to gather partner blocks.  Controlled gates copy the identity
+branch and apply the matrix only when the control predicate is true.
 
-C9 separates unverified, state-export-free timed trials from \(q\le24\)
-timer-external correctness trials: every gate is replayed against CPU dense,
-then the final states are independently compared.  Exported states yield
-normalized computational-basis Born-distribution total variation, maximum
-single-qubit \(Z\)-expectation error, and Hamming-weight expectation error.
-These exact distribution metrics are not empirical samples; sample-accuracy
-validation remains unimplemented.
+Every candidate output is fully written before its nonzero predicate runs.
+The predicate compares both FP components with exact zero; it treats signed
+zero as zero and rejects non-finite values.  An exclusive scan converts flags
+into packed output slots.  The packing kernel writes only witnessed blocks,
+and publication swaps the candidate IDs, payload, inverse, and generation
+counter together.  Fault-injection tests force allocation, lookup, checksum,
+and partial-publication failures and verify that the old generation remains
+unchanged.
 
-Schema-v3 calibration records additionally bind
-\code{finiteness\_precondition}.  Finite-insensitive paths use \code{none};
-finite-sensitive diagonal paths use either a live
-\code{known\_finite\_certificate} or \code{runtime\_scan\_included}.  In the
-latter benchmark mode, only the cached certificate is cleared before the
-timed call, forcing the device scan to remain inside \code{ApplyGate}.  A
-missing, stale, or mismatched precondition is OOD rather than a cheaper
-substitute curve.
+The exact-orbit test backend additionally supports an adversarial proposal
+hook.  A proposal may incorrectly label a nonzero candidate as zero; an
+independent payload witness must veto it.  This hook does not appear in normal
+execution.  It exists to test the authority boundary: a deliberately wrong
+predictor changes counters and cost, never the published state.
 
-Strict-warning Release builds and CTest cover numerical, transactional, OOD,
-and failure boundaries.  CPU ASan/UBSan and CUDA memcheck, initcheck,
-racecheck, and synccheck exercise controls, all target placements, signed
-zero/subnormal/nonfinite values, conversion, sampling/export, and idempotent
-finalization.  The pinned Jetson build uses CUDA 13 and cuStateVec 1.14;
-production conversion calibration uses 10 warm-ups and 100 measurements.
+\subsection{Phase frame and fast paths}
+
+The local CUDA substrate classifies gates as signed monomial, general
+diagonal, or mixing.  Signed monomial tests cover \(X\), \(Y\), controlled
+permutations, and swap-like mappings.  A block phase frame records eligible
+diagonal updates without rebuilding the block support.  The qualified
+density path specializes an external \(R_z\): it leaves support and sorted inverse
+unchanged, applies the phase to the packed payload, reuses scratch, and
+includes a runtime finiteness scan.
+
+The repository also contains a typed affine-phase representation and a
+standalone epoch builder.  They are unit-tested, but the epoch builder is not
+invoked by the runner or the evaluated campaign.  General diagonal gates may
+therefore still use a payload kernel, and an incompatible gate materializes
+the block frame.  Keeping this boundary explicit prevents unit tests for an
+unused planner from becoming a paper performance claim.
+
+\subsection{Dense conversion and timing}
+
+The cuStateVec backend allocates a contiguous \(2^n\)-amplitude vector and
+uses the same validated gate order and target/control convention as the sparse
+backend.  A sparse-to-dense transition first allocates and zero-fills the
+destination, scatters every packed block to its logical offset, synchronizes,
+and validates the complete state.  Only then does it release sparse payload
+and metadata.  A failure destroys the candidate dense state and preserves the
+sparse source.
+
+Performance records distinguish two timer scopes.  The qualified density experiment
+times one gate invocation and explicitly includes the configured runtime scan;
+it disables the active-ID orbit planner and performs no representation
+conversion.  Complete-circuit records time the backend gate-application loop
+and explicit finalization.  Parsing, JSON serialization, full-state export,
+and correctness comparison occur outside both path timers.  When conversion
+is evaluated, its allocation, copy, validation, and synchronization are inside
+the backend interval.  Requested peak bytes include overlapping source,
+destination, candidate, metadata, and workspace allocations; they are not
+reported as process RSS or physical allocator high-water marks.
+
+\subsection{Evidence records}
+
+Every campaign record binds the source SHA, executable and configuration
+digests, compiler flags, CUDA and cuStateVec versions, GPU identity, precision,
+qubit and block geometry, seed, warmup and measurement counts, timer scope,
+feature flags, final-state digest, and accuracy result.  Timed runs and
+independent correctness replays are separate so state export does not
+contaminate runtime.  Generated LaTeX macros are derived from hash-bound JSON
+summaries; the paper does not transcribe measured values from terminal output.

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -17,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -51,14 +53,166 @@ namespace {
 constexpr std::string_view kBackendName =
     "auto_cuda_cuquantum_portfolio";
 constexpr std::string_view kCalibrationTimingScope =
-    "host_wall_Backend::ApplyGate";
+    "host_wall_Backend::ApplyGate_plus_Backend::Finalize";
 constexpr std::string_view kNoFinitenessPrecondition = "none";
 constexpr std::string_view kKnownFinitePrecondition =
     "known_finite_certificate";
 constexpr std::string_view kRuntimeScanIncludedPrecondition =
     "runtime_scan_included";
 constexpr std::uint32_t kRequiredDenseWinStreak = 3U;
+constexpr std::string_view kCostClassPrefix =
+    "sparseq-cost-class-v1:";
 std::atomic<bool> g_fail_post_import_for_testing{false};
+
+[[nodiscard]] bool IsSupportedAlgebraClass(
+    std::string_view algebra_class) noexcept {
+  return algebra_class == "signed_monomial" ||
+         algebra_class == "general_diagonal" ||
+         algebra_class == "general_monomial" ||
+         algebra_class == "mixing";
+}
+
+[[nodiscard]] std::uint32_t ParseCanonicalQubit(
+    std::string_view token, std::uint32_t num_qubits,
+    std::string_view field_name) {
+  if (token.empty()) {
+    throw std::invalid_argument(
+        "portfolio " + std::string(field_name) +
+        " contains an empty qubit");
+  }
+  std::uint32_t qubit = 0U;
+  const auto [end, error] =
+      std::from_chars(token.data(), token.data() + token.size(), qubit);
+  if (error != std::errc{} || end != token.data() + token.size() ||
+      qubit >= num_qubits ||
+      (token.size() > 1U && token.front() == '0')) {
+    throw std::invalid_argument(
+        "portfolio " + std::string(field_name) +
+        " is not a canonical in-range qubit sequence");
+  }
+  return qubit;
+}
+
+[[nodiscard]] std::vector<std::uint32_t> ParseTargetQubits(
+    const AutoCalibrationDomain& domain) {
+  if (domain.gate_arity == 0U || domain.gate_arity > 2U) {
+    throw std::invalid_argument(
+        "portfolio cost class requires gate arity one or two");
+  }
+  std::vector<std::uint32_t> targets;
+  std::size_t begin = 0U;
+  while (begin <= domain.target_signature.size()) {
+    const std::size_t separator =
+        domain.target_signature.find(',', begin);
+    const std::size_t end =
+        separator == std::string::npos
+            ? domain.target_signature.size()
+            : separator;
+    const std::uint32_t target = ParseCanonicalQubit(
+        std::string_view(domain.target_signature).substr(
+            begin, end - begin),
+        domain.num_qubits, "target_signature");
+    if (std::find(targets.begin(), targets.end(), target) !=
+        targets.end()) {
+      throw std::invalid_argument(
+          "portfolio target_signature contains a duplicate target");
+    }
+    targets.push_back(target);
+    if (separator == std::string::npos) {
+      break;
+    }
+    begin = separator + 1U;
+  }
+  if (targets.size() != domain.gate_arity || targets.empty() ||
+      targets.front() != domain.target) {
+    throw std::invalid_argument(
+        "portfolio target_signature does not match arity/target");
+  }
+  return targets;
+}
+
+[[nodiscard]] std::vector<std::uint32_t> ParseControlQubits(
+    const AutoCalibrationDomain& domain,
+    const std::vector<std::uint32_t>& targets) {
+  if (domain.control_count == 0U) {
+    if (domain.control_signature != "none") {
+      throw std::invalid_argument(
+          "portfolio zero-control domain requires signature none");
+    }
+    return {};
+  }
+  std::vector<std::uint32_t> controls;
+  std::size_t begin = 0U;
+  while (begin <= domain.control_signature.size()) {
+    const std::size_t separator =
+        domain.control_signature.find(',', begin);
+    const std::size_t end =
+        separator == std::string::npos
+            ? domain.control_signature.size()
+            : separator;
+    const std::string_view entry =
+        std::string_view(domain.control_signature).substr(
+            begin, end - begin);
+    const std::size_t equals = entry.find('=');
+    if (equals == std::string_view::npos ||
+        equals + 2U != entry.size() ||
+        (entry.back() != '0' && entry.back() != '1')) {
+      throw std::invalid_argument(
+          "portfolio control_signature is not canonical");
+    }
+    const std::uint32_t control = ParseCanonicalQubit(
+        entry.substr(0U, equals), domain.num_qubits,
+        "control_signature");
+    if (std::find(controls.begin(), controls.end(), control) !=
+            controls.end() ||
+        std::find(targets.begin(), targets.end(), control) !=
+            targets.end()) {
+      throw std::invalid_argument(
+          "portfolio control_signature contains a duplicate or "
+          "target-overlapping control");
+    }
+    controls.push_back(control);
+    if (separator == std::string::npos) {
+      break;
+    }
+    begin = separator + 1U;
+  }
+  if (controls.size() != domain.control_count) {
+    throw std::invalid_argument(
+        "portfolio control_signature does not match control_count");
+  }
+  return controls;
+}
+
+template <typename QubitRange>
+[[nodiscard]] std::string LocalityPattern(
+    const QubitRange& qubits, std::uint32_t block_bits) {
+  std::string pattern;
+  pattern.reserve(qubits.size());
+  for (const auto& qubit : qubits) {
+    pattern.push_back(qubit < block_bits ? 'I' : 'E');
+  }
+  return pattern;
+}
+
+[[nodiscard]] std::string MakeCostClassKey(
+    std::uint32_t block_bits, std::string_view algebra_class,
+    std::size_t arity, std::string_view target_pattern,
+    std::size_t control_count, std::string_view control_pattern) {
+  if (!IsSupportedAlgebraClass(algebra_class)) {
+    throw std::invalid_argument(
+        "portfolio cost class has unsupported algebra_class");
+  }
+  return std::string(kCostClassPrefix) +
+         "b=" + std::to_string(block_bits) +
+         "|a=" + std::string(algebra_class) +
+         "|r=" + std::to_string(arity) +
+         "|t=" + std::string(target_pattern) +
+         "|c=" + std::to_string(control_count) +
+         "|u=" +
+         (control_pattern.empty() ? "none"
+                                  : std::string(control_pattern));
+}
 
 [[nodiscard]] std::uint64_t SaturatingAdd(std::uint64_t left,
                                           std::uint64_t right) noexcept {
@@ -309,6 +463,8 @@ void ValidateCompleteCommonDomain(const AutoCalibrationDomain& domain) {
   static_cast<void>(RequireOptional(
       domain.sorted_inverse_publication_fast_path,
       "sorted_inverse_publication_fast_path"));
+  static_cast<void>(RequireOptional(domain.gate_scratch_reuse,
+                                    "gate_scratch_reuse"));
   static_cast<void>(RequireOptional(domain.zero_estimator_shadow,
                                     "zero_estimator_shadow"));
   static_cast<void>(RequireOptional(
@@ -421,6 +577,9 @@ void ValidateSameCommonDomain(const AutoCalibrationDomain& reference,
       reference.sorted_inverse_publication_fast_path ==
           candidate.sorted_inverse_publication_fast_path,
       "sorted_inverse_publication_fast_path");
+  require_same(reference.gate_scratch_reuse ==
+                   candidate.gate_scratch_reuse,
+               "gate_scratch_reuse");
   require_same(reference.zero_estimator_shadow ==
                    candidate.zero_estimator_shadow,
                "zero_estimator_shadow");
@@ -507,6 +666,9 @@ void ValidateRuntimeDomain(const AutoCalibrationDomain& domain,
       config.enable_sorted_inverse_publication_fast_path,
       "sorted_inverse_publication_fast_path");
   ValidateExpected(
+      RequireOptional(domain.gate_scratch_reuse, "gate_scratch_reuse"),
+      config.enable_gate_scratch_reuse, "gate_scratch_reuse");
+  ValidateExpected(
       RequireOptional(domain.zero_estimator_shadow,
                       "zero_estimator_shadow"),
       config.enable_zero_estimator_shadow, "zero_estimator_shadow");
@@ -571,9 +733,9 @@ void ValidateRuntimeDomain(const AutoCalibrationDomain& domain,
       RuntimeBuildFlags(), "build_flags");
 }
 
-[[nodiscard]] bool GateMatchesDomain(
-    const Gate& gate, std::string_view semantic_digest,
-    const AutoCalibrationDomain& domain, const BackendConfig& config,
+[[nodiscard]] bool GateMatchesFinitenessDomain(
+    const Gate& gate, const AutoCalibrationDomain& domain,
+    const BackendConfig& config,
     std::uint32_t effective_block_bits,
     bool finite_state_certificate) {
   const bool requires_finite =
@@ -588,16 +750,7 @@ void ValidateRuntimeDomain(const AutoCalibrationDomain& domain,
              kRuntimeScanIncludedPrecondition ||
          (*domain.finiteness_precondition == kKnownFinitePrecondition &&
           finite_state_certificate))));
-  return gate.name == domain.gate_name &&
-         gate.targets.size() == domain.gate_arity &&
-         !gate.targets.empty() &&
-         gate.targets.front() == domain.target &&
-         GateTargetSignature(gate) == domain.target_signature &&
-         gate.controls.size() == domain.control_count &&
-         GateControlSignature(gate) == domain.control_signature &&
-         GateAlgebraClass(gate) == domain.algebra_class &&
-         semantic_digest == domain.gate_semantic_digest &&
-         matches_finiteness;
+  return matches_finiteness;
 }
 
 [[nodiscard]] std::optional<CalibrationPoint> PredictInDomain(
@@ -745,6 +898,61 @@ struct HorizonPrediction {
 
 }  // namespace
 
+std::string PortfolioCostClassKey(
+    const Gate& gate, std::uint32_t effective_block_bits) {
+  if (gate.targets.empty() || gate.targets.size() > 2U) {
+    throw std::invalid_argument(
+        "portfolio cost class requires gate arity one or two");
+  }
+  for (std::size_t index = 0U; index < gate.targets.size(); ++index) {
+    const auto current =
+        gate.targets.begin() +
+        static_cast<std::ptrdiff_t>(index);
+    if (std::find(
+            gate.targets.begin(), current,
+            gate.targets[index]) != current) {
+      throw std::invalid_argument(
+          "portfolio cost class gate contains a duplicate target");
+    }
+  }
+  std::vector<std::uint32_t> controls;
+  controls.reserve(gate.controls.size());
+  for (const Control& control : gate.controls) {
+    if (std::find(controls.begin(), controls.end(), control.qubit) !=
+            controls.end() ||
+        std::find(
+            gate.targets.begin(), gate.targets.end(), control.qubit) !=
+            gate.targets.end()) {
+      throw std::invalid_argument(
+          "portfolio cost class gate contains a duplicate or "
+          "target-overlapping control");
+    }
+    controls.push_back(control.qubit);
+  }
+  return MakeCostClassKey(
+      effective_block_bits, GateAlgebraClass(gate),
+      gate.targets.size(),
+      LocalityPattern(gate.targets, effective_block_bits),
+      gate.controls.size(),
+      LocalityPattern(controls, effective_block_bits));
+}
+
+std::string PortfolioCostClassKey(
+    const AutoCalibrationDomain& domain) {
+  if (domain.block_bits > domain.num_qubits) {
+    throw std::invalid_argument(
+        "portfolio cost class has invalid block geometry");
+  }
+  const std::vector<std::uint32_t> targets =
+      ParseTargetQubits(domain);
+  const std::vector<std::uint32_t> controls =
+      ParseControlQubits(domain, targets);
+  return MakeCostClassKey(
+      domain.block_bits, domain.algebra_class, targets.size(),
+      LocalityPattern(targets, domain.block_bits), controls.size(),
+      LocalityPattern(controls, domain.block_bits));
+}
+
 double PortfolioSelectorTelemetry::decision_domain_coverage() const noexcept {
   if (sparse_decision_gates == 0U) {
     return 0.0;
@@ -863,17 +1071,20 @@ class CudaCuStateVecPortfolioBackend::Impl {
     PortfolioDecisionTelemetry decision;
     const auto digest_start = std::chrono::steady_clock::now();
     decision.gate_semantic_digest = GateSemanticDigest(gate);
+    const std::uint32_t effective_block_bits =
+        std::min(config_.block_bits, num_qubits_);
+    decision.cost_class_key =
+        PortfolioCostClassKey(gate, effective_block_bits);
     const auto curve =
-        calibration_.curves.find(decision.gate_semantic_digest);
+        calibration_.curves.find(decision.cost_class_key);
     const AutoCalibrationModel* matched_model = nullptr;
     const bool finite_state_certificate =
         sparse_ != nullptr &&
         sparse_->has_finite_state_certificate();
     if (curve != calibration_.curves.end() &&
-        GateMatchesDomain(gate, decision.gate_semantic_digest,
-                          *curve->second.domain, config_,
-                          std::min(config_.block_bits, num_qubits_),
-                          finite_state_certificate)) {
+        GateMatchesFinitenessDomain(
+            gate, *curve->second.domain, config_,
+            effective_block_bits, finite_state_certificate)) {
       matched_model = &curve->second;
     }
     const std::size_t gate_index =
@@ -881,7 +1092,11 @@ class CudaCuStateVecPortfolioBackend::Impl {
     const auto& plan = calibration_.planned_gate_semantic_digests;
     decision.schedule_matched =
         gate_index < plan.size() &&
-        plan[gate_index] == decision.gate_semantic_digest;
+        gate_index <
+            calibration_.planned_gate_cost_class_keys.size() &&
+        plan[gate_index] == decision.gate_semantic_digest &&
+        calibration_.planned_gate_cost_class_keys[gate_index] ==
+            decision.cost_class_key;
     const auto digest_end = std::chrono::steady_clock::now();
     decision.gate_index = gate_index;
     decision.calibrated_conversion_ns =
@@ -1128,6 +1343,12 @@ class CudaCuStateVecPortfolioBackend::Impl {
       throw std::invalid_argument(
           "CUDA/cuStateVec portfolio requires a finite planned gate horizon");
     }
+    if (calibration_.planned_gate_cost_class_keys.size() !=
+        calibration_.planned_gate_semantic_digests.size()) {
+      throw std::invalid_argument(
+          "portfolio planned semantic and cost-class horizons must have "
+          "equal length");
+    }
     if (!std::isfinite(calibration_.conversion.elapsed_ns) ||
         calibration_.conversion.elapsed_ns <= 0.0) {
       throw std::invalid_argument(
@@ -1138,25 +1359,38 @@ class CudaCuStateVecPortfolioBackend::Impl {
       throw std::invalid_argument(
           "portfolio conversion calibration requires an artifact digest");
     }
-    for (const std::string& digest :
-         calibration_.planned_gate_semantic_digests) {
+    for (std::size_t index = 0U;
+         index < calibration_.planned_gate_semantic_digests.size();
+         ++index) {
+      const std::string& digest =
+          calibration_.planned_gate_semantic_digests[index];
+      const std::string& cost_class_key =
+          calibration_.planned_gate_cost_class_keys[index];
       if (digest.empty()) {
         throw std::invalid_argument(
             "portfolio planned gate digests must be non-empty");
       }
+      if (cost_class_key.empty()) {
+        throw std::invalid_argument(
+            "portfolio planned gate cost-class keys must be non-empty");
+      }
+      if (!calibration_.curves.contains(cost_class_key)) {
+        throw std::invalid_argument(
+            "portfolio planned horizon contains an uncovered cost class");
+      }
     }
 
     const AutoCalibrationDomain* common = nullptr;
-    for (const auto& [digest, model] : calibration_.curves) {
-      if (digest.empty() || !model.domain.has_value()) {
+    for (const auto& [cost_class_key, model] : calibration_.curves) {
+      if (cost_class_key.empty() || !model.domain.has_value()) {
         throw std::invalid_argument(
-            "portfolio curves require a digest key and complete domain");
+            "portfolio curves require a cost-class key and complete domain");
       }
       ValidateCurvePoints(model);
       ValidateCompleteGateDomain(*model.domain);
-      if (digest != model.domain->gate_semantic_digest) {
+      if (cost_class_key != PortfolioCostClassKey(*model.domain)) {
         throw std::invalid_argument(
-            "portfolio curve key does not match gate semantic digest");
+            "portfolio curve key does not match its cost class");
       }
       if (common == nullptr) {
         common = &*model.domain;
@@ -1180,7 +1414,7 @@ class CudaCuStateVecPortfolioBackend::Impl {
   [[nodiscard]] HorizonPrediction EvaluateHorizon(
       std::size_t gate_index, double active_block_ratio) const noexcept {
     HorizonPrediction result;
-    const auto& plan = calibration_.planned_gate_semantic_digests;
+    const auto& plan = calibration_.planned_gate_cost_class_keys;
     if (gate_index >= plan.size()) {
       return result;
     }

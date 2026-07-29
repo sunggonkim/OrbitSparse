@@ -71,6 +71,9 @@ struct Options {
   std::size_t iterations{100U};
   std::uint64_t seed{20260726U};
   Precision precision{Precision::kFp32};
+  bool trace_orbit_activity{true};
+  bool affine_phase_compiler{false};
+  bool active_id_orbit_planner{false};
 };
 
 struct Provenance {
@@ -138,6 +141,18 @@ struct ConversionObservation {
   return value;
 }
 
+[[nodiscard]] bool ParseOnOff(std::string_view text,
+                              std::string_view option) {
+  if (text == "on") {
+    return true;
+  }
+  if (text == "off") {
+    return false;
+  }
+  throw std::invalid_argument(std::string(option) +
+                              " must be 'on' or 'off'");
+}
+
 [[nodiscard]] Options ParseOptions(int argc, char** argv) {
   Options options;
   for (int index = 1; index < argc; ++index) {
@@ -147,11 +162,16 @@ struct ConversionObservation {
           << "usage: cuda_custatevec_conversion_bench "
              "[--qubits N] [--block-bits N] [--density R] "
              "[--precision fp32|fp64] [--warmup N] "
-             "[--iterations N] [--seed N]\n"
+             "[--iterations N] [--seed N] "
+             "[--trace-orbit-activity on|off] "
+             "[--affine-phase-compiler on|off] "
+             "[--active-id-orbit-planner on|off]\n"
              "\n"
              "Production defaults are 10 warm-up and 100 measured "
              "host-staged conversions. SPARSEQ_POWER_PROFILE must identify "
-             "the active power/clock profile.\n";
+             "the active power/clock profile. Policy defaults are "
+             "trace-orbit-activity=on, affine-phase-compiler=off, and "
+             "active-id-orbit-planner=off.\n";
       std::exit(0);
     }
     if (index + 1 >= argc) {
@@ -172,6 +192,12 @@ struct ConversionObservation {
       options.iterations = ParseSize(value, option);
     } else if (option == "--seed") {
       options.seed = ParseUnsigned(value, option);
+    } else if (option == "--trace-orbit-activity") {
+      options.trace_orbit_activity = ParseOnOff(value, option);
+    } else if (option == "--affine-phase-compiler") {
+      options.affine_phase_compiler = ParseOnOff(value, option);
+    } else if (option == "--active-id-orbit-planner") {
+      options.active_id_orbit_planner = ParseOnOff(value, option);
     } else {
       throw std::invalid_argument("unknown option: " + std::string(option));
     }
@@ -367,16 +393,16 @@ struct ConversionObservation {
   config.precision = options.precision;
   config.block_bits = options.block_bits;
   config.trace_nonzero_amplitudes = false;
-  config.trace_orbit_activity = true;
+  config.trace_orbit_activity = options.trace_orbit_activity;
   config.enable_certified_support_fast_path = true;
   config.enable_internal_all_active_direct_commit = true;
   config.enable_external_all_active_direct_commit = true;
   config.enable_external_diagonal_support_fast_path = true;
   config.enable_gate_scratch_reuse = true;
   config.enable_deferred_monomial_epoch = true;
-  config.enable_affine_phase_compiler = false;
+  config.enable_affine_phase_compiler = options.affine_phase_compiler;
   config.enable_block_phase_frame = true;
-  config.enable_active_id_orbit_planner = false;
+  config.enable_active_id_orbit_planner = options.active_id_orbit_planner;
   config.enable_sorted_inverse_publication_fast_path = true;
   config.enable_zero_estimator_shadow = false;
   config.max_deferred_monomial_actions = 1024U;
@@ -499,12 +525,16 @@ void EmitRecord(const Options& options, const Provenance& provenance,
             << ",\"internal_all_active_direct_commit\":true"
             << ",\"external_all_active_direct_commit\":true"
             << ",\"external_diagonal_support_fast_path\":true"
-            << ",\"trace_orbit_activity\":true"
+            << ",\"trace_orbit_activity\":"
+            << (options.trace_orbit_activity ? "true" : "false")
             << ",\"deferred_monomial_epoch\":true"
-            << ",\"affine_phase_compiler\":false"
+            << ",\"affine_phase_compiler\":"
+            << (options.affine_phase_compiler ? "true" : "false")
             << ",\"block_phase_frame\":true"
-            << ",\"active_id_orbit_planner\":false"
+            << ",\"active_id_orbit_planner\":"
+            << (options.active_id_orbit_planner ? "true" : "false")
             << ",\"sorted_inverse_publication_fast_path\":true"
+            << ",\"gate_scratch_reuse\":true"
             << ",\"zero_estimator_shadow\":false"
             << ",\"max_deferred_monomial_actions\":1024"
             << ",\"device\":\"" << JsonEscape(provenance.device_name) << '"'

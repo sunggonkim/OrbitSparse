@@ -10,6 +10,7 @@ thermal block into a cosmetic ``seed`` label.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import random
 from typing import Any, Iterable
@@ -57,6 +58,7 @@ def build_schedule(
     cells: Iterable[dict[str, Any]],
     variants: Iterable[object],
     campaign_seed: int,
+    balanced_contiguous_variants: bool = False,
 ) -> list[dict[str, Any]]:
     """Return an order-randomized, fully-crossed backend-paired schedule.
 
@@ -78,6 +80,12 @@ def build_schedule(
         raise ValueError("variants must be unique")
 
     per_block: dict[int, list[dict[str, Any]]] = {block: [] for block in blocks}
+    per_block_pairs: dict[int, list[dict[str, Any]]] = {
+        block: [] for block in blocks
+    }
+    family_pairs: dict[str, list[dict[str, Any]]] = {
+        str(cell["id"]): [] for cell in selected_cells
+    }
     for thermal_block in blocks:
         for instance_seed in instances:
             for layout_seed in layouts:
@@ -93,30 +101,91 @@ def build_schedule(
                         pair_id = hashlib.sha256(
                             _canonical_bytes(pair_context)
                         ).hexdigest()[:24]
+                        pair_tasks: dict[str, dict[str, Any]] = {}
                         for variant in selected_variants:
                             identity = {**pair_context, "variant": variant}
-                            per_block[thermal_block].append({
+                            task = {
                                 **identity,
                                 "pair_id": pair_id,
                                 "task_id": hashlib.sha256(
                                     _canonical_bytes(identity)
                                 ).hexdigest()[:24],
-                            })
+                            }
+                            per_block[thermal_block].append(task)
+                            pair_tasks[variant] = task
+                        pair = {
+                            "pair_id": pair_id,
+                            "cell_id": str(cell["id"]),
+                            "tasks": pair_tasks,
+                        }
+                        per_block_pairs[thermal_block].append(pair)
+                        family_pairs[str(cell["id"])].append(pair)
 
     schedule: list[dict[str, Any]] = []
     global_order = 0
-    for thermal_block in blocks:
-        tasks = per_block[thermal_block]
-        # A distinct derived PRNG stream prevents the ordering of an early
-        # thermal block from determining later blocks.
-        random.Random(campaign_seed ^ (thermal_block << 17)).shuffle(tasks)
-        for block_order, task in enumerate(tasks):
-            schedule.append({
-                **task,
-                "global_randomized_order": global_order,
-                "thermal_block_randomized_order": block_order,
-            })
-            global_order += 1
+    if balanced_contiguous_variants:
+        if len(selected_variants) != 3:
+            raise ValueError(
+                "balanced contiguous scheduling requires exactly 3 variants"
+            )
+        permutations = list(itertools.permutations(selected_variants))
+        for family_index, family_id in enumerate(sorted(family_pairs)):
+            pairs = list(family_pairs[family_id])
+            family_seed = int.from_bytes(
+                hashlib.sha256(
+                    _canonical_bytes(
+                        {
+                            "campaign_seed": campaign_seed,
+                            "family": family_id,
+                            "purpose": "balanced-arm-permutations-v1",
+                        }
+                    )
+                ).digest()[:8],
+                byteorder="big",
+                signed=False,
+            )
+            random.Random(family_seed).shuffle(pairs)
+            for pair_index, pair in enumerate(pairs):
+                permutation = permutations[
+                    (pair_index + family_index) % len(permutations)
+                ]
+                pair["variant_permutation"] = list(permutation)
+        for thermal_block in blocks:
+            pairs = per_block_pairs[thermal_block]
+            random.Random(
+                campaign_seed ^ (thermal_block << 17)
+            ).shuffle(pairs)
+            block_order = 0
+            for pair in pairs:
+                permutation = pair.get("variant_permutation")
+                if not isinstance(permutation, list):
+                    raise AssertionError(
+                        "pair variant permutation was not assigned"
+                    )
+                for pair_position, variant in enumerate(permutation):
+                    task = pair["tasks"][variant]
+                    schedule.append({
+                        **task,
+                        "pair_variant_permutation": permutation,
+                        "pair_variant_position": pair_position,
+                        "global_randomized_order": global_order,
+                        "thermal_block_randomized_order": block_order,
+                    })
+                    global_order += 1
+                    block_order += 1
+    else:
+        for thermal_block in blocks:
+            tasks = per_block[thermal_block]
+            # A distinct derived PRNG stream prevents the ordering of an early
+            # thermal block from determining later blocks.
+            random.Random(campaign_seed ^ (thermal_block << 17)).shuffle(tasks)
+            for block_order, task in enumerate(tasks):
+                schedule.append({
+                    **task,
+                    "global_randomized_order": global_order,
+                    "thermal_block_randomized_order": block_order,
+                })
+                global_order += 1
     if len({task["task_id"] for task in schedule}) != len(schedule):
         raise ValueError("schedule task identifiers are not unique")
     return schedule

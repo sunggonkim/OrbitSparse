@@ -24,15 +24,20 @@ struct HostStagedConversionCalibration {
   AutoCalibrationDomain domain;
 };
 
-// A portfolio is intentionally keyed by the exact semantic gate digest rather
-// than by a gate label or algebra class.  The planned digest sequence is the
-// finite execution horizon used for the one-switch break-even calculation.
-// It does not authorize any state mutation: a runtime sequence mismatch is an
-// out-of-domain cost observation and execution remains exact sparse.
+// Cost curves use a deterministic coarse bucket based on locality and algebra
+// shape; the bucket is not a proof of exact cost equivalence. Exact semantic
+// digests remain a separate finite-horizon correctness binding: sharing a
+// coarse cost class never relaxes schedule validation or authorizes mutation.
+[[nodiscard]] std::string PortfolioCostClassKey(
+    const Gate& gate, std::uint32_t effective_block_bits);
+[[nodiscard]] std::string PortfolioCostClassKey(
+    const AutoCalibrationDomain& domain);
+
 struct CudaCuStateVecPortfolioCalibration {
   std::map<std::string, AutoCalibrationModel, std::less<>> curves;
   HostStagedConversionCalibration conversion;
   std::vector<std::string> planned_gate_semantic_digests;
+  std::vector<std::string> planned_gate_cost_class_keys;
 };
 
 enum class PortfolioBackendChoice : std::uint8_t {
@@ -69,6 +74,7 @@ enum class PortfolioDecisionReason : std::uint8_t {
 struct PortfolioDecisionTelemetry {
   std::size_t gate_index{};
   std::string gate_semantic_digest;
+  std::string cost_class_key;
   PortfolioBackendChoice online_choice{PortfolioBackendChoice::kSparse};
   PortfolioDecisionReason reason{
       PortfolioDecisionReason::kSignatureOutOfDomain};

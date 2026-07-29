@@ -1,0 +1,83 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=2 by 1,horizontal sep=15mm},
+      orbit axis,
+      width=0.405\textwidth,
+      height=4.55cm,
+      xmode=log,
+      xmin=1.1,
+      xmax=140,
+      xtick={1.5625,6.25,25,100},
+      xticklabels={1.56\%,6.25\%,25\%,100\%},
+      xlabel={Active-block density},
+      xmajorgrids=false,
+      clip=false
+    ]
+      \nextgroupplot[
+        title={(a) Runtime},
+        ymin=0,
+        ymax=5.05,
+        ytick={0,1,2,3,4,5},
+        ylabel={Speedup over cuStateVec}
+      ]
+        \draw[OrbitGray,densely dashed,line width=0.9pt]
+          (axis cs:1.1,1) -- (axis cs:140,1);
+        \node[anchor=south east,font=\footnotesize,text=OrbitGray]
+          at (axis cs:137,1.02) {break-even};
+        \addplot[
+          orbit automatic,
+          error bars/.cd,
+          y dir=both,
+          y explicit
+        ] coordinates {
+          (1.5625,\CExactOneSixtyFourthSpeedup)
+            +=(0,0.167767) -=(0,0.152345)
+          (6.25,\CExactOneSixteenthSpeedup)
+            +=(0,0.165202) -=(0,0.157989)
+          (25,\CExactOneFourthSpeedup)
+            +=(0,0.163154) -=(0,0.157998)
+          (100,\CExactFullSpeedup)
+            +=(0,0.033581) -=(0,0.024969)
+        };
+        \node[anchor=south,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:1.5625,4.50) {4.22\(\times\)};
+        \node[anchor=north,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:100,0.30) {0.35\(\times\)};
+
+      \nextgroupplot[
+        title={(b) Requested memory},
+        ymin=-115,
+        ymax=110,
+        ytick={-100,-50,0,50,100},
+        ylabel={Reduction vs. dense (\%)}
+      ]
+        \draw[OrbitGray,densely dashed,line width=0.9pt]
+          (axis cs:1.1,0) -- (axis cs:140,0);
+        \addplot[orbit automatic] coordinates {
+          (1.5625,\CExactOneSixtyFourthCurrentReduction)
+          (6.25,\CExactOneSixteenthCurrentReduction)
+          (25,\CExactOneFourthCurrentReduction)
+          (100,\CExactFullCurrentReduction)
+        };
+        \addlegendentry{Current}
+        \addplot[orbit sparse] coordinates {
+          (1.5625,\CExactOneSixtyFourthPeakReduction)
+          (6.25,\CExactOneSixteenthPeakReduction)
+          (25,\CExactOneFourthPeakReduction)
+          (100,\CExactFullPeakReduction)
+        };
+        \addlegendentry{Transactional peak}
+        \legend{Current,Transactional peak}
+        \node[anchor=north east,font=\footnotesize,text=OrbitOrange]
+          at (axis cs:100,-101) {2.00\(\times\) dense};
+    \end{groupplot}
+  \end{tikzpicture}
+  \caption{\textbf{The qualified sparse path crosses from a clear win to a
+  clear loss as active-block density rises.}  Runtime points show the
+  geometric-mean cuStateVec/sparse ratio with 95\% bootstrap intervals.
+  Requested memory includes metadata and simultaneous candidate state; a
+  negative reduction means the sparse path uses more memory.}
+  \label{fig:exact-crossover}
+\end{figure*}

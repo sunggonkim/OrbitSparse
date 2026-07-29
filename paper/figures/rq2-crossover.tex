@@ -1,91 +1,334 @@
-\begin{figure}[t]
+\long\def\OrbitScaleLegacyPerformanceVisual{%
+\begin{figure*}[t]
   \centering
-  \pgfmathsetmacro{\CExactOneSixtyFourthCurrentBenefit}
-    {100/(100-\CExactOneSixtyFourthCurrentReduction)}
-  \pgfmathsetmacro{\CExactOneSixteenthCurrentBenefit}
-    {100/(100-\CExactOneSixteenthCurrentReduction)}
-  \pgfmathsetmacro{\CExactOneFourthCurrentBenefit}
-    {100/(100-\CExactOneFourthCurrentReduction)}
-  \pgfmathsetmacro{\CExactFullCurrentBenefit}
-    {100/(100-\CExactFullCurrentReduction)}
-  \pgfmathsetmacro{\CExactOneSixtyFourthPeakBenefit}
-    {100/(100-\CExactOneSixtyFourthPeakReduction)}
-  \pgfmathsetmacro{\CExactOneSixteenthPeakBenefit}
-    {100/(100-\CExactOneSixteenthPeakReduction)}
-  \pgfmathsetmacro{\CExactOneFourthPeakBenefit}
-    {100/(100-\CExactOneFourthPeakReduction)}
-  \pgfmathsetmacro{\CExactFullPeakBenefit}
-    {100/(100-\CExactFullPeakReduction)}
+  \textbf{(a) Accuracy---all evaluated checks pass}\par\vspace{0.8mm}
+  \footnotesize
+  \begin{tabular}{@{}
+      >{\centering\arraybackslash}p{0.30\textwidth}
+      >{\centering\arraybackslash}p{0.30\textwidth}
+      >{\centering\arraybackslash}p{0.30\textwidth}@{}}
+    \toprule
+    \textbf{CPU circuit checks} &
+    \textbf{GPU circuit checks} &
+    \textbf{Amplitude scans} \\
+    \textbf{8/8 circuits pass}; 3,217 gates;
+    maximum relative error \(0\) &
+    \textbf{\OrbitSparseAccuracyRunCount{}/\OrbitSparseAccuracyRunCount{}
+    runs pass}; maximum relative error
+    \(\pgfmathprintnumber[sci,precision=2]
+      {\OrbitSparseAccuracyMaxRelativeLTwo}\)
+    \(<\pgfmathprintnumber[sci,precision=0]
+      {\OrbitSparseAccuracyLimit}\) limit &
+    \textbf{\CExactDifferentials{}/\CExactDifferentials{} scans pass};
+    missed nonzero amplitudes \(\CExactFalseZeros{}\) \\
+    \bottomrule
+  \end{tabular}
+  \par\vspace{1.6mm}
+  \begin{tikzpicture}[baseline=-0.6ex]
+    \fill[OrbitBlue] (0,0) circle[radius=2.4pt];
+    \node[anchor=west,font=\footnotesize] at (0.18,0)
+      {\OrbitSparsePerformanceLegend};
+    \draw[OrbitGray,fill=white,line width=0.5pt]
+      (3.65,-0.07) rectangle (3.79,0.07);
+    \node[anchor=west,font=\footnotesize] at (3.90,0)
+      {cuStateVec only};
+  \end{tikzpicture}\par\vspace{1mm}
   \begin{tikzpicture}
-    \begin{axis}[
-      width=\columnwidth,
-      height=4.20cm,
-      xmode=log,
-      ymode=log,
-      xmin=1.2,
-      xmax=125,
-      ymin=0.25,
-      ymax=100,
-      xtick={1.5625,6.25,25,100},
-      xticklabels={1.56,6.25,25,100},
-      ytick={0.5,1,2,4,10,25,50,100},
-      yticklabels={0.5,1,2,4,10,25,50,100},
-      xlabel={Active blocks, $\rho_b$ (\%)},
-      ylabel={Dense / sparse benefit},
-      grid=major,
-      tick label style={font=\footnotesize},
-      label style={font=\footnotesize},
-      legend style={font=\footnotesize,draw=none,fill=none,
-        at={(0.5,1.02)},anchor=south,legend columns=3,
-        /tikz/every even column/.append style={column sep=2pt}}]
-      \addplot[black,densely dotted,domain=1.2:125,samples=2] {1};
-      \addlegendentry{parity}
-      \addplot[blue!70!black,solid,mark=*] coordinates {
-        (\CExactOneSixtyFourthDensityPercent,\CExactOneSixtyFourthSpeedup)
-        (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthSpeedup)
-        (\CExactOneFourthDensityPercent,\CExactOneFourthSpeedup)
-        (\CExactFullDensityPercent,\CExactFullSpeedup)
-      };
-      \addlegendentry{runtime}
-      \draw[blue!70!black]
-        (axis cs:\CExactOneSixtyFourthDensityPercent,
-          \CExactOneSixtyFourthCiLow) --
-        (axis cs:\CExactOneSixtyFourthDensityPercent,
-          \CExactOneSixtyFourthCiHigh);
-      \draw[blue!70!black]
-        (axis cs:\CExactOneSixteenthDensityPercent,
-          \CExactOneSixteenthCiLow) --
-        (axis cs:\CExactOneSixteenthDensityPercent,
-          \CExactOneSixteenthCiHigh);
-      \draw[blue!70!black]
-        (axis cs:\CExactOneFourthDensityPercent,
-          \CExactOneFourthCiLow) --
-        (axis cs:\CExactOneFourthDensityPercent,
-          \CExactOneFourthCiHigh);
-      \draw[blue!70!black]
-        (axis cs:\CExactFullDensityPercent,\CExactFullCiLow) --
-        (axis cs:\CExactFullDensityPercent,\CExactFullCiHigh);
-      \addplot[black,dashed,mark=square*] coordinates {
-        (\CExactOneSixtyFourthDensityPercent,
-          \CExactOneSixtyFourthCurrentBenefit)
-        (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthCurrentBenefit)
-        (\CExactOneFourthDensityPercent,\CExactOneFourthCurrentBenefit)
-        (\CExactFullDensityPercent,\CExactFullCurrentBenefit)
-      };
-      \addlegendentry{current}
-      \addplot[orange!90!black,dashdotted,mark=triangle*] coordinates {
-        (\CExactOneSixtyFourthDensityPercent,
-          \CExactOneSixtyFourthPeakBenefit)
-        (\CExactOneSixteenthDensityPercent,\CExactOneSixteenthPeakBenefit)
-        (\CExactOneFourthDensityPercent,\CExactOneFourthPeakBenefit)
-        (\CExactFullDensityPercent,\CExactFullPeakBenefit)
-      };
-      \addlegendentry{peak}
-    \end{axis}
+    \begin{groupplot}[
+      group style={
+        group size=2 by 1,
+        horizontal sep=12mm
+      },
+      orbit axis,
+      width=0.39\textwidth,
+      height=5.2cm,
+      ymin=0.55,
+      ymax=4.45,
+      ytick={1,2,3,4},
+      xmajorgrids=true,
+      ymajorgrids=false,
+      clip=true,
+      title style={font=\footnotesize,align=center}
+    ]
+      \nextgroupplot[
+        xmode=log,
+        log ticks with fixed point,
+        xmin=1.5,
+        xmax=150,
+        xtick={2,5,10,20,50,100},
+        xticklabels={2,5,10,20,50,100},
+        enlarge x limits=false,
+        yticklabels={Random,QFT,Reversible,Mixed gates},
+        xlabel={Runtime (ms, log scale)},
+        title={\textbf{(b) Runtime}---lower is better}
+      ]
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseHybridRuntimeMs,4) --
+          (axis cs:\OrbitSparseHybridDenseRuntimeMs,4);
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseReversibleRuntimeMs,3) --
+          (axis cs:\OrbitSparseReversibleDenseRuntimeMs,3);
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseQftRuntimeMs,2) --
+          (axis cs:\OrbitSparseQftDenseRuntimeMs,2);
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseAdverseRuntimeMs,1) --
+          (axis cs:\OrbitSparseAdverseDenseRuntimeMs,1);
+        \addplot[
+          only marks,
+          mark=*,
+          mark size=2.8pt,
+          OrbitBlue
+        ] coordinates {
+          (\OrbitSparseHybridRuntimeMs,4)
+          (\OrbitSparseReversibleRuntimeMs,3)
+          (\OrbitSparseQftRuntimeMs,2)
+          (\OrbitSparseAdverseRuntimeMs,1)
+        };
+        \addplot[
+          only marks,
+          mark=square*,
+          mark size=2.7pt,
+          mark options={fill=white,draw=OrbitGray},
+          OrbitGray
+        ] coordinates {
+          (\OrbitSparseHybridDenseRuntimeMs,4)
+          (\OrbitSparseReversibleDenseRuntimeMs,3)
+          (\OrbitSparseQftDenseRuntimeMs,2)
+          (\OrbitSparseAdverseDenseRuntimeMs,1)
+        };
+
+      \nextgroupplot[
+        xmin=0,
+        xmax=0.13,
+        xtick={0,0.04,0.08,0.12},
+        xticklabels={0,0.04,0.08,0.12},
+        enlarge x limits=false,
+        yticklabels=\empty,
+        xlabel={Throughput (million gates/s)},
+        scaled x ticks=false,
+        title={\textbf{(c) Throughput}---higher is better}
+      ]
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseHybridThroughput,4) --
+          (axis cs:\OrbitSparseHybridDenseThroughput,4);
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseReversibleThroughput,3) --
+          (axis cs:\OrbitSparseReversibleDenseThroughput,3);
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseQftThroughput,2) --
+          (axis cs:\OrbitSparseQftDenseThroughput,2);
+        \draw[OrbitGray!55,line width=0.8pt]
+          (axis cs:\OrbitSparseAdverseThroughput,1) --
+          (axis cs:\OrbitSparseAdverseDenseThroughput,1);
+        \addplot[
+          only marks,
+          mark=*,
+          mark size=2.8pt,
+          OrbitBlue
+        ] coordinates {
+          (\OrbitSparseHybridThroughput,4)
+          (\OrbitSparseReversibleThroughput,3)
+          (\OrbitSparseQftThroughput,2)
+          (\OrbitSparseAdverseThroughput,1)
+        };
+        \addplot[
+          only marks,
+          mark=square*,
+          mark size=2.7pt,
+          mark options={fill=white,draw=OrbitGray},
+          OrbitGray
+        ] coordinates {
+          (\OrbitSparseHybridDenseThroughput,4)
+          (\OrbitSparseReversibleDenseThroughput,3)
+          (\OrbitSparseQftDenseThroughput,2)
+          (\OrbitSparseAdverseDenseThroughput,1)
+        };
+    \end{groupplot}
   \end{tikzpicture}
-  \caption{Production C8 planner-off diagonal-path crossover.  Runtime is
-  cuStateVec/sparse (bars: 95\% intervals); capacity curves are dense/sparse
-  backend-requested bytes.  Every curve therefore favors sparse only above
-  the 1\(\times\) line, exposing separate runtime and peak-memory crossings.}
+  \caption{\textbf{Accuracy, runtime, and throughput on Jetson AGX Thor.}
+  Panel (a) uses final-state relative-\(L_2\) error and an independent scan for
+  missed nonzero amplitudes; every check passes.
+  \ifOrbitSparseAutoPromoted
+    Panels (b) and (c) compare automatic OrbitSparse with cuStateVec-only
+    execution.  Its largest family gap from the faster of sparse-only and
+    cuStateVec-only is
+    \pgfmathprintnumber[fixed,precision=1]
+      {\OrbitSparseWorstFamilyMedianRuntimeGapPercent}\% at the median and
+    \pgfmathprintnumber[fixed,precision=1]
+      {\OrbitSparseWorstFamilyPninetyfiveRuntimeGapPercent}\% at P95,
+    within the fixed 5\% and 10\% limits.
+  \else
+    Panels (b) and (c) show sparse-only OrbitSparse and cuStateVec-only
+    execution because automatic execution did not meet the fixed runtime
+    requirement.  Its largest family gap from the faster fixed mode is
+    \pgfmathprintnumber[fixed,precision=1]
+      {\OrbitSparseWorstFamilyMedianRuntimeGapPercent}\% at the median and
+    \pgfmathprintnumber[fixed,precision=1]
+      {\OrbitSparseWorstFamilyPninetyfiveRuntimeGapPercent}\% at P95
+    (limits: 5\% and 10\%).
+  \fi
+  Each performance point is the median of 25 executions per family and mode;
+  runtime and throughput use the same complete-circuit timer.  Compare points
+  only within the same circuit-family row.}
+  \label{fig:performance}
   \label{tab:performance}
+  \label{tab:correctness}
+  \label{tab:accuracy-contracts}
+  \label{tab:fidelity-smoke}
+  \input{figures/rq4-transfer}
+\end{figure*}
+}
+
+\newcommand{\OrbitScaleCappedWhisker}[4]{%
+  \draw[#1] (axis cs:#2,#4) -- (axis cs:#3,#4);
+  \draw[#1]
+    ([yshift=-1.6pt]axis cs:#2,#4) --
+    ([yshift=1.6pt]axis cs:#2,#4);
+  \draw[#1]
+    ([yshift=-1.6pt]axis cs:#3,#4) --
+    ([yshift=1.6pt]axis cs:#3,#4);
+}
+
+\begin{figure}[t!]
+  \centering
+  \begin{tikzpicture}[baseline=-0.6ex]
+    \fill[OrbitBlue] (0,0) circle[radius=2.2pt];
+    \node[anchor=west,font=\footnotesize] at (0.20,0)
+      {Automatic};
+    \draw[OrbitGray,fill=white,line width=0.65pt]
+      (1.80,-0.09) rectangle (1.98,0.09);
+    \node[anchor=west,font=\footnotesize] at (2.15,0) {cuStateVec};
+  \end{tikzpicture}
+  \par\vspace{0.6mm}
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=1 by 2,vertical sep=12mm},
+      orbit axis,
+      width=0.91\columnwidth,
+      height=3.35cm,
+      ymin=0.55,
+      ymax=4.45,
+      ytick={1,2,3,4},
+      xmajorgrids=true,
+      ymajorgrids=false,
+      enlarge x limits=false,
+      title style={font=\small\bfseries},
+      tick label style={font=\footnotesize}
+    ]
+      \nextgroupplot[
+        xmin=0,
+        xmax=30,
+        xtick={0,5,10,15,20,25,30},
+        yticklabels={Random,QFT,Mixed,Reversible},
+        xlabel={},
+        title={(a) Runtime (ms)---lower is better}
+      ]
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleReversibleCuStateVecRuntimePfiveMs}
+          {\OrbitScaleReversibleCuStateVecRuntimePninetyfiveMs}{4}
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleMixedCuStateVecRuntimePfiveMs}
+          {\OrbitScaleMixedCuStateVecRuntimePninetyfiveMs}{3}
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleQftCuStateVecRuntimePfiveMs}
+          {\OrbitScaleQftCuStateVecRuntimePninetyfiveMs}{2}
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleRandomCuStateVecRuntimePfiveMs}
+          {\OrbitScaleRandomCuStateVecRuntimePninetyfiveMs}{1}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleReversibleRuntimePfiveMs}
+          {\OrbitScaleReversibleRuntimePninetyfiveMs}{4}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleMixedRuntimePfiveMs}
+          {\OrbitScaleMixedRuntimePninetyfiveMs}{3}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleQftRuntimePfiveMs}
+          {\OrbitScaleQftRuntimePninetyfiveMs}{2}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleRandomRuntimePfiveMs}
+          {\OrbitScaleRandomRuntimePninetyfiveMs}{1}
+        \addplot[
+          only marks,
+          mark=square*,
+          mark size=3.2pt,
+          mark options={fill=white,draw=OrbitGray},
+          OrbitGray
+        ] coordinates {
+          (\OrbitScaleReversibleCuStateVecRuntimeMs,4)
+          (\OrbitScaleMixedCuStateVecRuntimeMs,3)
+          (\OrbitScaleQftCuStateVecRuntimeMs,2)
+          (\OrbitScaleRandomCuStateVecRuntimeMs,1)
+        };
+        \addplot[
+          only marks,mark=*,mark size=2.2pt,OrbitBlue
+        ] coordinates {
+          (\OrbitScaleReversibleRuntimeMs,4)
+          (\OrbitScaleMixedRuntimeMs,3)
+          (\OrbitScaleQftRuntimeMs,2)
+          (\OrbitScaleRandomRuntimeMs,1)
+        };
+
+      \nextgroupplot[
+        xmin=0,
+        xmax=140,
+        xtick={0,20,40,60,80,100,120,140},
+        scaled x ticks=false,
+        yticklabels={Random,QFT,Mixed,Reversible},
+        xlabel={Throughput (thousand gates/s)},
+        title={(b) Throughput---higher is better}
+      ]
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleReversibleCuStateVecThroughputPfive}
+          {\OrbitScaleReversibleCuStateVecThroughputPninetyfive}{4}
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleMixedCuStateVecThroughputPfive}
+          {\OrbitScaleMixedCuStateVecThroughputPninetyfive}{3}
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleQftCuStateVecThroughputPfive}
+          {\OrbitScaleQftCuStateVecThroughputPninetyfive}{2}
+        \OrbitScaleCappedWhisker{OrbitGray,line width=1.15pt}
+          {\OrbitScaleRandomCuStateVecThroughputPfive}
+          {\OrbitScaleRandomCuStateVecThroughputPninetyfive}{1}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleReversibleThroughputPfive}
+          {\OrbitScaleReversibleThroughputPninetyfive}{4}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleMixedThroughputPfive}
+          {\OrbitScaleMixedThroughputPninetyfive}{3}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleQftThroughputPfive}
+          {\OrbitScaleQftThroughputPninetyfive}{2}
+        \OrbitScaleCappedWhisker{OrbitBlue,line width=0.70pt}
+          {\OrbitScaleRandomThroughputPfive}
+          {\OrbitScaleRandomThroughputPninetyfive}{1}
+        \addplot[
+          only marks,
+          mark=square*,
+          mark size=3.2pt,
+          mark options={fill=white,draw=OrbitGray},
+          OrbitGray
+        ] coordinates {
+          (\OrbitScaleReversibleCuStateVecThroughput,4)
+          (\OrbitScaleMixedCuStateVecThroughput,3)
+          (\OrbitScaleQftCuStateVecThroughput,2)
+          (\OrbitScaleRandomCuStateVecThroughput,1)
+        };
+        \addplot[
+          only marks,mark=*,mark size=2.2pt,OrbitBlue
+        ] coordinates {
+          (\OrbitScaleReversibleThroughput,4)
+          (\OrbitScaleMixedThroughput,3)
+          (\OrbitScaleQftThroughput,2)
+          (\OrbitScaleRandomThroughput,1)
+        };
+    \end{groupplot}
+  \end{tikzpicture}
+  \caption{\textbf{Complete-circuit Runtime and Throughput on Jetson AGX
+  Thor.}  Each point is the median of 25 executions of the same workload;
+  horizontal lines span the 5th--95th percentile range.
+  The timer includes the automatic choice, selected-path setup, all gates, and
+  completion.  Throughput uses the same gate counts and timer; Automatic and
+  cuStateVec share each workload row.}
+  \label{fig:runtime-throughput}
 \end{figure}

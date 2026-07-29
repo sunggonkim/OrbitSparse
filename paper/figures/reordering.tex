@@ -1,58 +1,45 @@
+\ifdefined\OrbitSparseDesignFigureConsolidated
+\else
 \begin{figure}[t]
   \centering
   \begin{tikzpicture}[
-      font=\footnotesize,
-      implemented/.style={draw=black!75,line width=0.4pt,
-                           rounded corners=0.8mm,fill=green!9,
-                           minimum width=32mm,minimum height=9mm,align=center},
-      future/.style={draw=black!70,line width=0.4pt,densely dashed,
-                     rounded corners=0.8mm,fill=purple!6,
-                     minimum width=32mm,minimum height=9mm,align=center},
-      common/.style={draw=black!75,line width=0.4pt,rounded corners=0.8mm,
-                     fill=blue!7,minimum width=69mm,minimum height=9mm,
-                     align=center},
-      charge/.style={draw=black!80,line width=0.5pt,rounded corners=0.8mm,
-                     fill=orange!11,minimum width=69mm,minimum height=10mm,
-                     align=center},
-      data/.style={-{Latex[length=1.6mm]},line width=0.6pt,
-                   draw=black!80},
-      proof/.style={-{Latex[length=1.6mm]},densely dashed,
-                    line width=0.55pt,draw=black!75},
-      stepnum/.style={circle,draw=black,fill=black,text=white,
-                      minimum size=4.3mm,inner sep=0.7pt,
-                      font=\footnotesize\bfseries}]
-    \node[common] (input) at (0,2.48)
-      {gate sequence + exact dependencies + wire locality};
-    \node[stepnum] at (input.north west) {1};
+      x=1cm,y=1cm,font=\footnotesize,
+      stagebox/.style={draw=OrbitGray,line width=0.5pt,rounded corners=0.8mm,
+                      fill=OrbitBlue!6,minimum height=9mm,text width=65mm,
+                      align=center,inner sep=1.2mm},
+      branch/.style={draw=OrbitGray,line width=0.5pt,rounded corners=0.8mm,
+                     minimum height=16mm,text width=29mm,align=center,
+                     inner sep=1.2mm},
+      flow/.style={-{Latex[length=1.7mm]},line width=0.75pt,draw=OrbitGray}]
 
-    \node[implemented] (wire) at (-1.78,1.28)
-      {wire remapping\\implemented, exact};
-    \node[implemented] (schedule) at (1.78,1.28)
-      {dependency-safe schedule\\implemented, exact};
-    \node[future] (slot) at (-1.78,0.05)
-      {physical-slot reorder\\not implemented};
-    \node[future] (basis) at (1.78,0.05)
-      {basis rotation/truncation\\not implemented};
-    \node[stepnum] at (wire.north west) {2};
+    \node[stagebox] (input) at (0,2.20)
+      {\textbf{1. Read the next gate}\\and the current list of nonzero blocks};
+    \node[stagebox,fill=OrbitGray!6] (question) at (0,1.05)
+      {\textbf{2. Ask one question:}\\
+       does this gate only rename blocks or change their phase?};
+    \node[branch,fill=OrbitBlue!10] (short) at (-1.95,-0.65)
+      {\textbf{3a. Short path}\\
+       update block IDs or phase\\without moving payload};
+    \node[branch,fill=OrbitOrange!10] (full) at (1.95,-0.65)
+      {\textbf{3b. Full path}\\
+       gather all 1--4 distinct blocks\\that the gate can mix};
+    \node[stagebox,fill=OrbitGray!5] (result) at (0,-2.22)
+      {\textbf{4. Produce one exact next state}\\
+       after counting planning, movement, compute, and sorting};
 
-    \node[charge] (cost) at (0,-1.20)
-      {charge planning + conversion + payload motion + restoration};
-    \node[stepnum] at (cost.north west) {3};
-    \node[common] (choose) at (0,-2.40)
-      {choose original order or proved cheaper transform; otherwise widen};
-    \node[stepnum] at (choose.north west) {4};
-
-    \draw[data] (input.south) -- ++(0,-2mm) -| (wire.north);
-    \draw[data] (input.south) -- ++(0,-2mm) -| (schedule.north);
-    \draw[proof] (input.west) -- ++(-2mm,0) |- (slot.west);
-    \draw[proof] (input.east) -- ++(2mm,0) |- (basis.east);
-    \draw[proof] (wire) -- (cost.north west);
-    \draw[proof] (schedule) -- (cost.north east);
-    \draw[proof] (slot) -- (cost.north west);
-    \draw[proof] (basis) -- (cost.north east);
-    \draw[data] (cost) -- (choose);
+    \draw[flow] (input) -- (question);
+    \draw[flow,draw=OrbitBlue] (question.south west) -- ++(0,-2mm) -|
+      (short.north);
+    \draw[flow,draw=OrbitOrange] (question.south east) -- ++(0,-2mm) -|
+      (full.north);
+    \draw[flow,draw=OrbitBlue] (short.south) -- ++(0,-2mm) -|
+      (result.north west);
+    \draw[flow,draw=OrbitOrange] (full.south) -- ++(0,-2mm) -|
+      (result.north east);
   \end{tikzpicture}
-  \caption{Implemented wire and schedule transforms compete with original
-  order under charged costs; physical-slot and basis schemes remain future work.}
+  \caption{A gate that only renames blocks or changes phase takes the short
+  path; every mixing or unknown gate gathers all affected blocks before
+  producing the next exact state.}
   \label{fig:reordering}
 \end{figure}
+\fi

@@ -1,0 +1,141 @@
+\begin{figure*}[t]
+  \centering
+  \newcommand{\OrbitRuntimeRange}[5]{%
+    \draw[#1,line width=1.15pt]
+      (axis cs:#2,#3) -- (axis cs:#2,#5);
+    \draw[#1,line width=1.15pt]
+      (axis cs:{#2-0.08},#3) -- (axis cs:{#2+0.08},#3);
+    \draw[#1,line width=1.15pt]
+      (axis cs:{#2-0.08},#5) -- (axis cs:{#2+0.08},#5);
+  }
+  \begin{tikzpicture}[
+    orbit value/.style={
+      font=\footnotesize,
+      anchor=south,
+      fill=white,
+      inner sep=0.6pt,
+      yshift=2.5pt
+    }
+  ]
+    \begin{groupplot}[
+      group style={group size=4 by 1,horizontal sep=6.5mm},
+      orbit axis,
+      width=0.198\textwidth,
+      height=4.55cm,
+      xmin=0.55,
+      xmax=2.45,
+      xtick={1,2},
+      xticklabels={Auto,cuStateVec},
+      x tick label style={font=\footnotesize},
+      xmajorgrids=false,
+      clip=false
+    ]
+      \nextgroupplot[
+        title={Reversible},
+        ymin=0,
+        ymax=8,
+        ytick={0,2,4,6,8},
+        ylabel={Runtime (ms)}
+      ]
+        \OrbitRuntimeRange{OrbitBlue}{1}
+          {\AutoPaperReversibleAutomaticRuntimePfiveMs}
+          {\AutoPaperReversibleAutomaticRuntimeMedianMs}
+          {\AutoPaperReversibleAutomaticRuntimePninetyfiveMs}
+        \OrbitRuntimeRange{OrbitGray}{2}
+          {\AutoPaperReversibleCuStateVecRuntimePfiveMs}
+          {\AutoPaperReversibleCuStateVecRuntimeMedianMs}
+          {\AutoPaperReversibleCuStateVecRuntimePninetyfiveMs}
+        \addplot[orbit automatic,only marks] coordinates
+          {(1,\AutoPaperReversibleAutomaticRuntimeMedianMs)};
+        \addplot[orbit dense,only marks] coordinates
+          {(2,\AutoPaperReversibleCuStateVecRuntimeMedianMs)};
+        \node[orbit value,text=OrbitBlue]
+          at (axis cs:1,\AutoPaperReversibleAutomaticRuntimeMedianMs)
+          {2.44};
+        \node[orbit value,text=OrbitGray]
+          at (axis cs:2,\AutoPaperReversibleCuStateVecRuntimeMedianMs)
+          {6.92};
+
+      \nextgroupplot[
+        title={Mixed},
+        ymin=0,
+        ymax=8,
+        ytick={0,2,4,6,8}
+      ]
+        \OrbitRuntimeRange{OrbitBlue}{1}
+          {\AutoPaperMixedAutomaticRuntimePfiveMs}
+          {\AutoPaperMixedAutomaticRuntimeMedianMs}
+          {\AutoPaperMixedAutomaticRuntimePninetyfiveMs}
+        \OrbitRuntimeRange{OrbitGray}{2}
+          {\AutoPaperMixedCuStateVecRuntimePfiveMs}
+          {\AutoPaperMixedCuStateVecRuntimeMedianMs}
+          {\AutoPaperMixedCuStateVecRuntimePninetyfiveMs}
+        \addplot[orbit automatic,only marks] coordinates
+          {(1,\AutoPaperMixedAutomaticRuntimeMedianMs)};
+        \addplot[orbit dense,only marks] coordinates
+          {(2,\AutoPaperMixedCuStateVecRuntimeMedianMs)};
+        \node[orbit value,text=OrbitBlue]
+          at (axis cs:1,\AutoPaperMixedAutomaticRuntimeMedianMs)
+          {6.67};
+        \node[orbit value,text=OrbitGray]
+          at (axis cs:2,\AutoPaperMixedCuStateVecRuntimeMedianMs)
+          {6.99};
+
+      \nextgroupplot[
+        title={QFT},
+        ymin=0,
+        ymax=7,
+        ytick={0,2,4,6}
+      ]
+        \OrbitRuntimeRange{OrbitBlue}{1}
+          {\AutoPaperQftAutomaticRuntimePfiveMs}
+          {\AutoPaperQftAutomaticRuntimeMedianMs}
+          {\AutoPaperQftAutomaticRuntimePninetyfiveMs}
+        \OrbitRuntimeRange{OrbitGray}{2}
+          {\AutoPaperQftCuStateVecRuntimePfiveMs}
+          {\AutoPaperQftCuStateVecRuntimeMedianMs}
+          {\AutoPaperQftCuStateVecRuntimePninetyfiveMs}
+        \addplot[orbit automatic,only marks] coordinates
+          {(1,\AutoPaperQftAutomaticRuntimeMedianMs)};
+        \addplot[orbit dense,only marks] coordinates
+          {(2,\AutoPaperQftCuStateVecRuntimeMedianMs)};
+        \node[orbit value,text=OrbitBlue]
+          at (axis cs:1,\AutoPaperQftAutomaticRuntimeMedianMs)
+          {5.52};
+        \node[orbit value,text=OrbitGray]
+          at (axis cs:2,\AutoPaperQftCuStateVecRuntimeMedianMs)
+          {5.59};
+
+      \nextgroupplot[
+        title={Random},
+        ymin=0,
+        ymax=30,
+        ytick={0,10,20,30}
+      ]
+        \OrbitRuntimeRange{OrbitBlue}{1}
+          {\AutoPaperRandomAutomaticRuntimePfiveMs}
+          {\AutoPaperRandomAutomaticRuntimeMedianMs}
+          {\AutoPaperRandomAutomaticRuntimePninetyfiveMs}
+        \OrbitRuntimeRange{OrbitGray}{2}
+          {\AutoPaperRandomCuStateVecRuntimePfiveMs}
+          {\AutoPaperRandomCuStateVecRuntimeMedianMs}
+          {\AutoPaperRandomCuStateVecRuntimePninetyfiveMs}
+        \addplot[orbit automatic,only marks] coordinates
+          {(1,\AutoPaperRandomAutomaticRuntimeMedianMs)};
+        \addplot[orbit dense,only marks] coordinates
+          {(2,\AutoPaperRandomCuStateVecRuntimeMedianMs)};
+        \node[orbit value,text=OrbitBlue]
+          at (axis cs:1,\AutoPaperRandomAutomaticRuntimeMedianMs)
+          {26.28};
+        \node[orbit value,text=OrbitGray]
+          at (axis cs:2,\AutoPaperRandomCuStateVecRuntimeMedianMs)
+          {26.24};
+    \end{groupplot}
+  \end{tikzpicture}
+  \caption{\textbf{Automatic matches or improves on cuStateVec Runtime for
+  the workloads that select sparse execution, while dense selections remain
+  near cuStateVec.}  Points are medians of 25 complete executions; capped
+  lines span the 5th--95th percentiles.  Each panel starts at zero and uses a
+  workload-appropriate maximum; the numerical labels are milliseconds.}
+  \label{fig:runtime-results}
+\end{figure*}

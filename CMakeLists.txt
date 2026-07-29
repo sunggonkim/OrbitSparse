@@ -23,6 +23,7 @@ file(GLOB_RECURSE SPARSEQ_CORE_FINGERPRINT_FILES CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp")
 list(APPEND SPARSEQ_CORE_FINGERPRINT_FILES
      "${CMAKE_CURRENT_SOURCE_DIR}/apps/sparseq_run.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/apps/orbitscale_run.cpp"
      "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/micro/cpu_gate_bench.cpp"
      "${CMAKE_CURRENT_SOURCE_DIR}/scripts/calibrate_auto.py"
      "${CMAKE_CURRENT_SOURCE_DIR}/scripts/summarize_results.py"
@@ -52,6 +53,9 @@ string(SHA256 SPARSEQ_CORE_BUILD_FINGERPRINT
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(JSONC REQUIRED IMPORTED_TARGET json-c)
 find_package(Threads REQUIRED)
+if(SPARSEQ_BUILD_BENCHMARKS)
+  find_package(MPI COMPONENTS CXX QUIET)
+endif()
 
 execute_process(
   COMMAND git rev-parse --short=12 HEAD
@@ -70,14 +74,21 @@ add_library(sparseq_core
   src/core/approximation_policy.cpp
   src/core/block_geometry_planner.cpp
   src/core/budgeted_block_sparse_backend.cpp
+  src/core/certified_ownership.cpp
   src/core/circuit_io.cpp
+  src/core/exact_orbit_executor.cpp
+  src/core/gate_epoch.cpp
   src/core/gate_scheduler.cpp
   src/core/layout_planner.cpp
+  src/core/orbit_evidence.cpp
+  src/core/orbit_policy.cpp
+  src/core/orbitscale_adaptive_backend.cpp
   src/core/workloads.cpp
   src/core/dense_backend.cpp
   src/core/block_sparse_backend.cpp
   src/core/auto_backend.cpp
   src/core/strategy_estimator.cpp
+  src/core/virtual_rank_backend.cpp
 )
 add_library(sparseq::core ALIAS sparseq_core)
 target_include_directories(sparseq_core PUBLIC
@@ -288,6 +299,12 @@ target_compile_options(sparseq-run PRIVATE
   -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
 )
 
+add_executable(orbitscale-run apps/orbitscale_run.cpp)
+target_link_libraries(orbitscale-run PRIVATE sparseq_core)
+target_compile_options(orbitscale-run PRIVATE
+  -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
+)
+
 if(SPARSEQ_BUILD_TESTS)
   enable_testing()
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -312,14 +329,101 @@ if(SPARSEQ_BUILD_TESTS)
                    tests/differential/test_budgeted_block_sparse_backend.cpp)
   sparseq_add_test(test_gate_scheduler
                    tests/unit/test_gate_scheduler.cpp)
+  sparseq_add_test(test_gate_epoch tests/unit/test_gate_epoch.cpp)
+  sparseq_add_test(test_certified_ownership
+                   tests/unit/test_certified_ownership.cpp)
+  sparseq_add_test(test_exact_orbit_executor
+                   tests/unit/test_exact_orbit_executor.cpp)
   sparseq_add_test(test_layout_planner tests/unit/test_layout_planner.cpp)
+  sparseq_add_test(test_orbit_policy tests/unit/test_orbit_policy.cpp)
+  sparseq_add_test(test_orbit_evidence tests/unit/test_orbit_evidence.cpp)
+  sparseq_add_test(test_orbitscale_adaptive_backend
+                   tests/integration/test_orbitscale_adaptive_backend.cpp)
   sparseq_add_test(test_auto_backend tests/unit/test_auto_backend.cpp)
   sparseq_add_test(test_strategy_estimator
                    tests/unit/test_strategy_estimator.cpp)
   sparseq_add_test(test_block_sparse tests/differential/test_block_sparse.cpp)
   sparseq_add_test(test_randomized_differential
                    tests/differential/test_randomized_differential.cpp)
+  sparseq_add_test(test_gate_semantic_exactness
+                   tests/differential/test_gate_semantic_exactness.cpp)
+  sparseq_add_test(test_virtual_rank_backend
+                   tests/differential/test_virtual_rank_backend.cpp)
   sparseq_add_test(test_circuit_io tests/unit/test_circuit_io.cpp)
+  add_test(
+    NAME test_orbitscale_cli
+    COMMAND ${CMAKE_COMMAND} -E env
+            ORBITSCALE_RUN_BINARY=$<TARGET_FILE:orbitscale-run>
+            PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/integration/test_orbitscale_cli.py
+  )
+  set_tests_properties(test_orbitscale_cli PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_qasm2_converter
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_qasm2_converter.py
+  )
+  set_tests_properties(test_qasm2_converter PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_orbitscale_circuit_coverage
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_orbitscale_circuit_coverage.py
+  )
+  set_tests_properties(test_orbitscale_circuit_coverage PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_orbitscale_campaign
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_orbitscale_campaign.py
+  )
+  set_tests_properties(test_orbitscale_campaign PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_orbitscale_robustness
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_orbitscale_robustness.py
+  )
+  set_tests_properties(test_orbitscale_robustness PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_orbitscale_coefficient_boundary
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_orbitscale_coefficient_boundary.py
+  )
+  set_tests_properties(test_orbitscale_coefficient_boundary PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_orbitscale_mpi_transport_scripts
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_orbitscale_mpi_transport.py
+  )
+  set_tests_properties(test_orbitscale_mpi_transport_scripts PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_orbitscale_statistics
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_orbitscale_statistics.py
+  )
+  set_tests_properties(test_orbitscale_statistics PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
   add_test(
     NAME test_results_scripts
     COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
@@ -592,12 +696,30 @@ if(SPARSEQ_BUILD_TESTS)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(
+    NAME test_jetson_auto_policy_campaign
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_jetson_auto_policy_campaign.py
+  )
+  set_tests_properties(test_jetson_auto_policy_campaign PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
     NAME test_zero_estimator_sequence_summary
     COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
             ${Python3_EXECUTABLE} -m unittest -v
             tests/unit/test_zero_estimator_sequence_summary.py
   )
   set_tests_properties(test_zero_estimator_sequence_summary PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(
+    NAME test_orbitscale_paper_tex_generator
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE} -m unittest -v
+            tests/unit/test_orbitscale_paper_tex_generator.py
+  )
+  set_tests_properties(test_orbitscale_paper_tex_generator PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
   if(SPARSEQ_BUILD_BENCHMARKS)
@@ -612,6 +734,13 @@ if(SPARSEQ_BUILD_TESTS)
   endif()
   add_test(NAME test_secret_scan
            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/audit/scan_secrets.sh)
+  add_test(
+    NAME test_secret_scan_regressions
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_secret_scan.py
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/audit/scan_secrets.sh
+  )
 
   if(SPARSEQ_HAS_CUDA)
     add_executable(test_cuda_backend tests/integration/test_cuda_backend.cpp)
@@ -687,6 +816,98 @@ if(SPARSEQ_BUILD_TESTS)
 endif()
 
 if(SPARSEQ_BUILD_BENCHMARKS)
+  set(SPARSEQ_ORBITSCALE_MECHANISM_BENCH_SOURCE
+      "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/micro/orbitscale_mechanism_bench.cpp")
+  set_property(
+    DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${SPARSEQ_ORBITSCALE_MECHANISM_BENCH_SOURCE}"
+  )
+  file(SHA256 "${SPARSEQ_ORBITSCALE_MECHANISM_BENCH_SOURCE}"
+       SPARSEQ_ORBITSCALE_MECHANISM_BENCH_SOURCE_SHA256)
+  set(SPARSEQ_ORBITSCALE_MECHANISM_BENCH_BUILD_INPUT
+      "source=${SPARSEQ_ORBITSCALE_MECHANISM_BENCH_SOURCE_SHA256}|"
+      "core=${SPARSEQ_CORE_BUILD_FINGERPRINT}|"
+      "compiler=${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}|"
+      "flags=-O3,-Wall,-Wextra,-Wpedantic,-Wconversion,-Wshadow,-Werror")
+  string(SHA256 SPARSEQ_ORBITSCALE_MECHANISM_BENCH_BUILD_FINGERPRINT
+         "${SPARSEQ_ORBITSCALE_MECHANISM_BENCH_BUILD_INPUT}")
+  add_executable(orbitscale_mechanism_bench
+    "${SPARSEQ_ORBITSCALE_MECHANISM_BENCH_SOURCE}"
+  )
+  target_link_libraries(orbitscale_mechanism_bench PRIVATE sparseq_core)
+  target_compile_options(orbitscale_mechanism_bench PRIVATE
+    -O3 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
+  )
+  target_compile_definitions(orbitscale_mechanism_bench PRIVATE
+    SPARSEQ_ORBITSCALE_MECHANISM_BENCH_BUILD_FINGERPRINT="${SPARSEQ_ORBITSCALE_MECHANISM_BENCH_BUILD_FINGERPRINT}"
+  )
+  if(SPARSEQ_BUILD_TESTS)
+    add_test(
+      NAME test_orbitscale_mechanism_bench
+      COMMAND ${CMAKE_COMMAND} -E env
+              ORBITSCALE_MECHANISM_BENCH_BINARY=$<TARGET_FILE:orbitscale_mechanism_bench>
+              PYTHONDONTWRITEBYTECODE=1
+              ${Python3_EXECUTABLE} -m unittest -v
+              tests/integration/test_orbitscale_mechanism_bench.py
+    )
+    set_tests_properties(test_orbitscale_mechanism_bench PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      TIMEOUT 180
+    )
+  endif()
+
+  if(MPI_CXX_FOUND)
+    set(SPARSEQ_MPI_TRANSPORT_BENCH_SOURCE
+        "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/micro/orbitscale_mpi_transport_bench.cpp")
+    set_property(
+      DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${SPARSEQ_MPI_TRANSPORT_BENCH_SOURCE}"
+    )
+    file(SHA256 "${SPARSEQ_MPI_TRANSPORT_BENCH_SOURCE}"
+         SPARSEQ_MPI_TRANSPORT_BENCH_SOURCE_SHA256)
+    set(SPARSEQ_MPI_TRANSPORT_BENCH_BUILD_INPUT
+        "source=${SPARSEQ_MPI_TRANSPORT_BENCH_SOURCE_SHA256}|"
+        "mpi=${MPI_CXX_VERSION}|compiler=${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}|"
+        "flags=-O3,-Wall,-Wextra,-Wpedantic,-Wconversion,-Wshadow,-Werror|"
+        "scope=single-host-host-buffer-not-end-to-end")
+    string(SHA256 SPARSEQ_MPI_TRANSPORT_BENCH_BUILD_FINGERPRINT
+           "${SPARSEQ_MPI_TRANSPORT_BENCH_BUILD_INPUT}")
+    add_executable(orbitscale_mpi_transport_bench
+      "${SPARSEQ_MPI_TRANSPORT_BENCH_SOURCE}"
+    )
+    target_link_libraries(orbitscale_mpi_transport_bench PRIVATE
+      MPI::MPI_CXX
+    )
+    target_compile_options(orbitscale_mpi_transport_bench PRIVATE
+      -O3 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
+    )
+    target_compile_definitions(orbitscale_mpi_transport_bench PRIVATE
+      OMPI_SKIP_MPICXX=1
+      SPARSEQ_GIT_SHA="${SPARSEQ_GIT_SHA}"
+      SPARSEQ_MPI_TRANSPORT_BENCH_BUILD_FINGERPRINT="${SPARSEQ_MPI_TRANSPORT_BENCH_BUILD_FINGERPRINT}"
+    )
+    if(SPARSEQ_BUILD_TESTS)
+      add_test(
+        NAME test_orbitscale_mpi_transport_bench
+        COMMAND ${CMAKE_COMMAND} -E env
+                ORBITSCALE_MPI_TRANSPORT_BENCH_BINARY=$<TARGET_FILE:orbitscale_mpi_transport_bench>
+                SPARSEQ_MPIEXEC=${MPIEXEC_EXECUTABLE}
+                SPARSEQ_MPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}
+                PYTHONDONTWRITEBYTECODE=1
+                ${Python3_EXECUTABLE} -m unittest -v
+                tests/integration/test_orbitscale_mpi_transport_bench.py
+      )
+      set_tests_properties(test_orbitscale_mpi_transport_bench PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        PROCESSORS 2
+        TIMEOUT 60
+      )
+    endif()
+  else()
+    message(STATUS
+      "MPI CXX unavailable: skipping orbitscale_mpi_transport_bench")
+  endif()
+
   add_executable(cpu_gate_bench benchmarks/micro/cpu_gate_bench.cpp)
   target_link_libraries(cpu_gate_bench PRIVATE sparseq_core)
   target_compile_options(cpu_gate_bench PRIVATE

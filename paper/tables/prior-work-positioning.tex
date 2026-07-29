@@ -1,0 +1,30 @@
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Positioning against representative state-vector systems.}
+  Entries describe the systems' reported scope; ``semantic authority'' asks
+  what justifies omitting state, not whether a system is correct or useful.}
+  \label{tab:prior-work}
+  \footnotesize
+  \setlength{\tabcolsep}{4.3pt}
+  \renewcommand{\arraystretch}{1.12}
+  \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}
+      >{\raggedright\arraybackslash}p{0.13\textwidth}
+      >{\raggedright\arraybackslash}p{0.16\textwidth}
+      >{\centering\arraybackslash}p{0.075\textwidth}
+      >{\centering\arraybackslash}p{0.075\textwidth}
+      >{\raggedright\arraybackslash}p{0.24\textwidth}
+      >{\raggedright\arraybackslash}p{0.23\textwidth}@{}}
+    \toprule
+    System & Represented object & Exact & GPU & Semantic authority & Performance boundary \\
+    \midrule
+    Jaques--H{\"a}ner & Nonzero amplitudes; queued transforms & yes & no & Sparse amplitude map and exact transforms & CPU sparse execution \\
+    QPlayer & Nonzero amplitudes & yes & no & CPU map membership & CPU sparse execution \\
+    qblaze & Index--value state; queued gates & yes & no & Exact sparse state; prediction controls flushing & Sparse/dense profitability model \\
+    Q-GPU & Known-zero state regions & yes & yes & Region-level zero knowledge & GPU pruning and qubit reordering \\
+    Hyperion & Sparse CUDA chemistry state & yes & yes & Exact sparse representation in its sparse mode & Exact and separate approximate modes \\
+    BASS & Adapted-basis state & no & yes & Error-bounded truncation & Accuracy--memory tradeoff \\
+    cuStateVec & Full state vector & yes & yes & No state omission & Vendor dense kernels \\
+    \system & Packed active blocks & yes & yes & Complete gate orbit plus produced-payload witness & Charged sparse/cuStateVec crossover \\
+    \bottomrule
+  \end{tabular*}
+\end{table*}

@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "experiment": "orbitscale-coefficient-boundary-v1",
+  "purpose": "paper-grade adjacent-integer boundary audit for the OrbitScale fallback metadata coefficient",
+  "network_time_scope": "not_measured",
+  "traffic_scope": "emulated_semantic_state_bytes_and_messages",
+  "timing_scope": "measured_local_virtual_rank_orbit_kernel_steady_clock_only",
+  "robustness_anchor": {
+    "config_path": "configs/experiments/orbitscale-robustness.json",
+    "config_sha256": "5c60a5a2804801676a4cef99c89c90aaea5a232fd43c276f783ffd3941e7d5cd",
+    "experiment": "orbitscale-robustness-v1",
+    "excluded_random_reason": "measured_probe_827.75s_without_completion"
+  },
+  "runner": {
+    "binary_name": "orbitscale-run",
+    "controller_version": "orbitscale-certified-owner-controller-v3",
+    "subprocess_timeout_seconds": 300,
+    "environment": {
+      "LC_ALL": "C",
+      "LANG": "C",
+      "TZ": "UTC",
+      "PYTHONHASHSEED": "0"
+    },
+    "base_policy_coefficients": {
+      "uniform_remote_distance_cost": 1,
+      "ring_hop_distance_cost": 1,
+      "hierarchy_intra_group_distance_cost": 1,
+      "hierarchy_inter_group_distance_cost": 4,
+      "fallback_density_guard_enabled": true,
+      "fallback_density_numerator": 1,
+      "fallback_density_denominator": 2,
+      "fallback_routed_byte_weight": 1,
+      "fallback_message_weight": 1,
+      "fallback_migration_byte_weight": 1,
+      "fallback_rank_imbalance_weight": 1,
+      "fallback_metadata_byte_weight": 1,
+      "fallback_conversion_byte_weight": 1,
+      "fallback_minimum_savings": 1,
+      "metadata_bytes_per_block": 32,
+      "metadata_bytes_per_orbit": 32,
+      "controller_base_time_ns": 1,
+      "controller_time_per_orbit_ns": 1,
+      "controller_time_per_lookahead_orbit_ns": 1
+    }
+  },
+  "matrix": {
+    "workload": "hadamard-prefix",
+    "role": "sparse_to_dense",
+    "expected_conversion": true,
+    "qubits": 18,
+    "precision": "fp64",
+    "block_bits": 8,
+    "virtual_ranks": 4,
+    "controller_horizons": [4],
+    "topologies": ["ring", "two_group_hierarchical"],
+    "active_qubits": 18,
+    "epochs": 16,
+    "requested_depth": 18,
+    "generator_rule": "requested_depth_argument",
+    "timing_mode": "measured",
+    "seeds": [211, 233],
+    "fallback_metadata_byte_weights": [1, 23, 24, 26, 27]
+  },
+  "boundary_comparisons": [
+    {
+      "seed": 211,
+      "lower_weight": 26,
+      "upper_weight": 27
+    },
+    {
+      "seed": 233,
+      "lower_weight": 23,
+      "upper_weight": 24
+    }
+  ],
+  "execution_contract": {
+    "semantic_tasks": 10,
+    "policy_cells": 20,
+    "boundary_outcomes_are_observed_not_preregistered": true,
+    "decision_fields": [
+      "observed_conversion",
+      "first_conversion_epoch",
+      "fallback_reason"
+    ],
+    "traffic_fields": [
+      "fallback_policy_state_traffic_bytes",
+      "fallback_policy_messages"
+    ],
+    "correctness_fields": [
+      "exactness_failures",
+      "support_mismatch_total",
+      "zero_violation_totals"
+    ]
+  }
+}

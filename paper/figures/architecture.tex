@@ -1,73 +1,128 @@
+\long\def\OrbitScaleLegacyArchitecture{%
+\ifdefined\OrbitSparseDesignFigureConsolidated
+\else
 \begin{figure}[t]
   \centering
   \begin{tikzpicture}[
-      font=\footnotesize,
-      node distance=3.2mm and 3mm,
-      state/.style={draw=black!75,line width=0.4pt,rounded corners=0.8mm,
-                    align=center,minimum height=8.5mm,text width=28.5mm,
-                    fill=blue!7},
-      operation/.style={draw=black!75,line width=0.4pt,rounded corners=0.5mm,
-                        align=center,minimum height=8.5mm,
-                        text width=28.5mm,fill=orange!9},
-      commit/.style={draw=black!80,line width=0.55pt,rounded corners=0.8mm,
-                     align=center,minimum height=8.5mm,text width=28.5mm,
-                     fill=green!10},
-      ablation/.style={draw=black!70,line width=0.4pt,densely dashed,
-                       rounded corners=0.5mm,align=center,
-                       minimum height=8.5mm,text width=28.5mm,
-                       fill=purple!5},
-      flow/.style={-{Latex[length=1.8mm]},line width=0.65pt,
-                   draw=black!80},
-      metadata/.style={-{Latex[length=1.7mm]},densely dashed,
-                       line width=0.6pt,draw=black!80},
-      stepnum/.style={circle,draw=black,fill=black,text=white,inner sep=0.8pt,
-                     minimum size=4.5mm,font=\footnotesize\bfseries}]
-    \node[state] (input) {gate IR + controls\\sorted IDs + payload};
-    \node[operation,right=of input] (dispatch) {certificate dispatcher\\
-      proof gates omission};
-    \node[ablation,above=of dispatch] (estimator) {cost-only estimator\\
-      predict, never prune};
+    box/.style={
+      draw=OrbitGray,
+      rounded corners=1.1pt,
+      minimum width=0.285\columnwidth,
+      minimum height=15mm,
+      text width=0.25\columnwidth,
+      align=center,
+      inner xsep=2.5pt,
+      inner ysep=2.5pt,
+      font=\footnotesize
+    },
+    flow/.style={
+      -{Latex[length=1.7mm,width=1.2mm]},
+      OrbitGray,
+      line width=0.7pt
+    }
+  ]
+    \node[box,fill=OrbitBlue!6] (inputs)
+      {\textbf{All input blocks}\\
+       one to four distinct blocks;\\
+       each nonzero or zero};
+    \node[box,fill=OrbitBlue!6,right=2.5mm of inputs] (owner)
+      {\textbf{One owner}\\
+       checks the inputs and\\
+       computes the group once};
+    \node[box,fill=OrbitBlue!6,right=2.5mm of owner] (commit)
+      {\textbf{One update}\\
+       publish all outputs\\
+       together};
 
-    \node[state,below=of dispatch] (frame) {pending coordinate frame\\
-      affine ID + phase};
-    \node[state,left=of frame] (inverse) {validated sorted inverse\\
-      logical ID $\rightarrow$ slot};
+    \draw[flow] (inputs) -- (owner);
+    \draw[flow] (owner) -- (commit);
 
-    \node[operation,below=of inverse] (orbit) {complete-orbit fallback\\
-      canonical active-ID owners};
-    \node[operation,right=of orbit] (execute) {frame-aware payload gate\\
-      candidate tuples};
-
-    \node[operation,below=of execute] (sort) {candidate ID sort\\
-      deterministic order};
-    \node[operation,left=of sort] (compact) {exact flags + witness\\
-      scan + scatter};
-
-    \node[commit,below=of compact] (publish) {build/validate inverse\\
-      transactional publication};
-    \node[ablation,right=of publish] (directory)
-      {planner-off A/B only\\dense logical directory};
-
-    \node[stepnum] at (input.north west) {1};
-    \node[stepnum] at (dispatch.north west) {2};
-    \node[stepnum] at (frame.north west) {3};
-    \node[stepnum] at (orbit.north west) {4};
-    \node[stepnum] at (sort.north west) {5};
-    \node[stepnum] at (publish.north west) {6};
-
-    \draw[flow] (input) -- (dispatch);
-    \draw[metadata] (input.north) |- (estimator.west);
-    \draw[metadata] (estimator) -- (dispatch);
-    \draw[metadata] (dispatch) -- (frame);
-    \draw[flow] (frame) -- (inverse);
-    \draw[flow] (inverse) -- (orbit);
-    \draw[flow] (orbit) -- (execute);
-    \draw[flow] (execute) -- (sort);
-    \draw[flow] (sort) -- (compact);
-    \draw[flow] (compact) -- (publish);
-    \draw[metadata] (directory) -- (publish);
+    \node[
+      below=3.0mm of owner,
+      draw=OrbitOrange,
+      densely dashed,
+      rounded corners=1.0pt,
+      fill=OrbitOrange!5,
+      text width=0.74\columnwidth,
+      align=center,
+      inner sep=2.2pt,
+      font=\footnotesize
+    ] (failure)
+      {\textbf{Any missing, stale, or failed input:}\\
+       publish nothing and keep the previous state};
+    \draw[flow,draw=OrbitOrange] (owner) -- (failure);
   \end{tikzpicture}
-  \caption{Panel C zoom: proved metadata paths widen to complete-orbit
-  execution, deterministic compaction, and transactional sparse-state publication.}
+  \caption{How \system processes one gate group.  It gathers every block the
+  gate may change, lets one owner compute the result once, and publishes the
+  whole update or nothing.}
   \label{fig:overview}
 \end{figure}
+\fi
+}
+
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    stage/.style={
+      draw=OrbitGray,
+      line width=0.65pt,
+      rounded corners=1.2pt,
+      fill=OrbitBlue!5,
+      align=center,
+      minimum height=13mm,
+      text width=0.16\textwidth,
+      inner sep=3pt
+    },
+    choice/.style={
+      stage,
+      fill=OrbitOrange!8,
+      text width=0.20\textwidth
+    },
+    path/.style={
+      stage,
+      fill=white,
+      text width=0.16\textwidth
+    },
+    flow/.style={
+      -{Latex[length=1.8mm,width=1.25mm]},
+      draw=OrbitGray,
+      line width=0.70pt
+    },
+  ]
+    \node[stage] (schedule)
+      {\textbf{Circuit}\\gates in execution order};
+    \node[choice,right=9mm of schedule] (check)
+      {\textbf{One choice}\\mostly rearrange values\\or change phase?};
+    \node[path,right=12mm of check,yshift=10mm] (sparse)
+      {\textcolor{OrbitOrange}{yes}\\
+       \textbf{Sparse path}\\keep nonzero blocks};
+    \node[path,right=12mm of check,yshift=-10mm] (dense)
+      {\textcolor{OrbitOrange}{no or tie}\\
+       \textbf{cuStateVec}\\use the full state};
+    \node[stage,right=11mm of sparse,yshift=-10mm] (execute)
+      {\textbf{Whole circuit}\\run all gates};
+
+    \draw[flow] (schedule) -- (check);
+    \draw[flow] (check.east) -- (sparse.west);
+    \draw[flow] (check.east) -- (dense.west);
+    \draw[flow] (sparse.east) -- (execute.west);
+    \draw[flow] (dense.east) -- (execute.west);
+
+    \node[
+      draw=OrbitGray!70,
+      line width=0.55pt,
+      densely dashed,
+      rounded corners=1.5pt,
+      fit=(check)(sparse)(dense)(execute),
+      inner sep=4.5pt,
+      label={[font=\footnotesize,text=OrbitGray]below:
+        Runtime includes the choice, setup, all gates, and completion}
+    ] {};
+  \end{tikzpicture}
+  \caption{\textbf{\system chooses one path before execution and uses it for
+  the whole circuit.}  If most gates only rearrange values or change phase,
+  Automatic selects the sparse path; otherwise it selects cuStateVec.  The
+  Runtime timer starts before this choice.}
+  \label{fig:architecture}
+\end{figure*}

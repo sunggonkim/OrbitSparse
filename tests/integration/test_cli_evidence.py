@@ -137,6 +137,12 @@ def main() -> int:
             second_record = json.loads(second.stdout)
             require(first_record["status"] == "PASS", f"{builtin} did not pass")
             require(
+                first_record["power_profile"] == "sparseq-ctest-profile"
+                and second_record["power_profile"]
+                == "sparseq-ctest-profile",
+                f"{builtin} omitted normal-run power-profile provenance",
+            )
+            require(
                 first_record["accuracy_contract_id"] == "exact"
                 and first_record["accuracy_receipt_schema_version"] == 2
                 and first_record["accuracy_composition_rule"]
@@ -2047,7 +2053,7 @@ def main() -> int:
             )
         else:
             require(
-                "unknown backend: block_sparse_budgeted_cuda"
+                "unknown or unavailable backend: block_sparse_budgeted_cuda"
                 in cuda_fast.stderr,
                 "CUDA budgeted CLI test failed for an unexpected reason: "
                 + cuda_fast.stderr,

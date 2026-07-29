@@ -9,10 +9,153 @@
 > 명칭: 저장소 codename은 `sparseQ`, 논문 working name은 `OrbitSparse`다.
 > 둘 다 최종 name/trademark audit 전에는 공개 명칭으로 확정하지 않는다.
 
+## 2026-07-29 최종 Jetson 논문 실험
+
+현재 논문은 한 편의 local exact sparse-runtime paper로 고정한다. 독자가
+평가에서 직접 확인할 headline metric은 다음 셋뿐이다.
+
+1. **Accuracy:** dense replay 대비 relative-\(L_2\)와 false zero 수
+2. **Runtime:** 동일 회로의 end-to-end elapsed time
+3. **Throughput:** 초당 처리 gate 수
+
+최종 실험은 사전등록한 `Reversible`, `Mixed gates`(artifact key `hybrid`),
+seeded `QFT`, `Random`(artifact key `adverse`) 네 family, 서로 독립인
+held-out seed 5개, thermal batch 5개, 그리고
+`dense / certificate / auto` 세 실행 경로의 완전 교차 설계다. 따라서
+정확히 100개 matched circuit context와 300개 timed record가 있어야 한다.
+각 record에는 별도의 correctness replay와 support-trace replay가 따라야
+한다. 하나의 family, seed를 무시하는 QFT, 누락된 selector/conversion
+telemetry, 재구성되지 않는 schedule, 또는 열어 다시 hash하지 못하는
+sidecar가 있으면 결과를 논문에 승격하지 않는다.
+
+물리 multi-node 성능은 이 실험과 논문 claim에 포함하지 않는다. Jetson은
+single-device prototype의 정확성과 local 성능만 증명하며, 실제 분산
+측정은 Perlmutter handoff 이후 별도 artifact에서 수행한다.
+
+### 실행 상태와 fail-closed 재시작
+
+- v1 calibration은 gate timing에 finalization이 빠진 것을 검출해 held-out
+  실행 전에 폐기했다.
+- v2 calibration은 통과했지만 campaign 실행기가 근사 전용 CLI flag를 일반
+  sparse backend에도 붙였다. 첫 command의 argument parsing에서 종료했으므로
+  held-out timed record와 관측 성능값은 각각 0개다. v2는 audit trail로만
+  보존하며 resume하거나 calibration/binary를 재사용하지 않는다.
+- v3 immutable source는 commit
+  `766da473c552b432f563c956c7175b7d5806ee49`다. 세 production backend와
+  세 replay role을 모두 검사하는 회귀 테스트를 추가했고, fresh SM110
+  Release build와 75/75 CTest, 별도 36개 analysis test를 통과했다.
+- v3 calibration은 독립 해시·JSON·telemetry 감사까지 통과했다. 그러나
+  held-out campaign은 첫 timed record를 저장하기 전에 일반 실행 JSON의
+  `power_profile` 누락을 검출해 중단했다. 성능 record는 0개이며 실패
+  디렉터리는 audit trail로 보존한다.
+- v4 immutable source는 v3에서 일반 `WriteResult`의 power-profile provenance와
+  이를 강제하는 통합 회귀 테스트만 추가한 commit
+  `9441429ac5fe3a98b8b7bd97f4446ccb401c2a2e`다. 수정은 timer 종료 뒤의
+  serialization에만 있고 calibration semantics에는 영향이 없지만, git/binary
+  provenance가 달라졌으므로 보정부터 새로 수행한다.
+- v4는 fresh preflight와 75개 테스트를 통과했다. 새 calibration r1은
+  430개 artifact/2,320,830,321 bytes의 크기·SHA-256·FNV, 261개 JSON과
+  168개 JSONL, 6,889개 telemetry, 130/130 task join, 네 번의 clock
+  attestation을 공식 verifier와 독립 감사에서 모두 통과했다. Manifest
+  SHA-256은
+  `630c8a63b22d6a8afe88fbefd019250e17ac956581d72033ec6dc02eb3392cfe`다.
+- fresh campaign preflight가 PASS한 뒤 v4 held-out campaign r1을 invocation
+  `e78e5f9802c54a6483b1efa1b71965f1`로 시작했으나 thermal block 0의 첫
+  checkpoint 전에 selector-domain 검증이 중단시켰다. QFT seed
+  `9641798180386533261`에서 H 뒤 external diagonal 28개가 실제
+  runtime-scan을 필요로 했지만 preparation이 fresh-import
+  `known_finite_certificate` curve를 봉인한 것이 원인이다. schedule, density,
+  horizon은 모두 일치했고 thermal qualification도 정상이다. `records.jsonl`과
+  manifest는 생성되지 않았으며 성능값은 읽지 않았다. 실패 디렉터리는
+  audit trail로 보존하고 resume하지 않는다.
+- v5는 모든 gate microbenchmark에 `--finiteness-mode runtime-scan`을
+  요청한다. benchmark가 certificate 불필요 gate를 자동으로 domain `none`에
+  남기므로 의미 변화는 external diagonal curve에만 있으며, trace-off/on
+  모두 실제 scan 비용을 포함한다. 이 변경은 calibration semantics를
+  바꾸므로 v4 artifact를 재사용하지 않고 fresh immutable source, build,
+  전체 calibration, held-out campaign 순서로 다시 수행한다. 새 campaign도
+  300개 record와 100개 matched context를 봉인·독립 검증하기 전에는
+  성능값을 읽거나 논문 headline/graph에 넣지 않는다.
+- v5 immutable source는 commit
+  `e5a49ce6e0209b0cf19b8d6c0f709e90b3809021`이다. v4 대비 변경은
+  scan-inclusive calibration command, raw-row domain validator, 누락됐던
+  campaign 회귀의 CTest 등록뿐이며 selector acceptance 조건은 완화하지
+  않았다. fresh Release/SM110/cuStateVec build는 warning-as-error로
+  완성됐고 전체 76/76 CTest를 통과했다. read-only clock preflight와
+  calibration dry-run도 PASS했다. dry-run이 만든 9KB 계획 디렉터리를
+  production r1이 재사용하려다 startup guard에서 83ms 만에 거부됐고
+  측정 record는 0개다. r1은 보존한다. 새 preflight와 경로를 사용한
+  production calibration r2는 invocation
+  `a70f8991a48e4526957dc5a53e1a3e46`으로 정상 종료했다. Manifest SHA-256은
+  `db3dc332ede70e7697c5e21d46db4caf8d8993d0275f475812d02d6b3ce0182a`이며,
+  430개 sealed artifact, 6,929/6,929 telemetry, 130/130 task join,
+  4회 clock attestation, clock mismatch/throttle 0을 공식 verifier가 다시
+  계산해 PASS했다. 최고 온도는 49.625°C이고 최소 thermal margin은
+  59.469°C다. 실패했던 QFT seed `9641798180386533261`의 trace-off/on
+  portfolio는 critical external-diagonal key를 모두
+  `runtime_scan_included`로 봉인한다.
+- campaign 전에 성능값을 출력하지 않는 selector-domain qualification을
+  별도 실행한다. v1 결과 자체는 40개 context 모두 strict integer/float
+  type, coverage 1.0, signature/schedule/density/horizon OOD 0이었지만,
+  verifier predicate가 Python numeric coercion을 허용했고 내부 timing
+  validation을 `performance_fields_inspected:false`로 잘못 기술했다.
+  따라서 v1은 audit trail로만 보존하고 판정 근거에서는 supersede한다.
+  v2 결과도 실제 40개 값은 정상이었지만 wrapper 자체의 fail-closed
+  감사에서 추가 결함이 나와 supersede했다. 최종 v3는 Boolean/float count
+  위조, 무한대, `sparse > gates`, exact schema/중복/cardinality, literal
+  trace mapping, hook 횟수를 모두 검사한다. 또한 base, campaign, 세 local
+  helper의 고정 SHA와 captured source bytes를 검증한 뒤 그 bytes만
+  `compile/exec`하므로 pyc를 실행 증거로 신뢰하지 않는다. 전체 4 family ×
+  5 seed × trace-off/on 재검증은 `selector-domain-all-r5.json`
+  (`sha256:0bba2aaa2bdee4e7b0eda2ab6cb2bff893d987ad15523d767578734cf54c4d86`)에
+  PASS로 봉인됐다. timing field는 내부 schema validation에만 사용됐고
+  결과에는 성능값이 없다.
+  첫 `confirmation-campaign-r1`은 post-launch verifier 감사 때문에
+  calibration-manifest 확인 중 중단했으며 출력 디렉터리와 측정 record는
+  생성되지 않았다. 새 preflight
+  (`sha256:8bf9af68974769a8f861a6e5c7cfbc7e41a2fc255b1c63fb77c5caec57e3de8c`)
+  뒤 source-only controlled wrapper
+  (`sha256:0655feb8797cb8f8c4783aca885f475a4e2f39176140789d7444fa26e56c9250`)로
+  고유 경로 `confirmation-campaign-r2`의 실제 300-run campaign을
+  2026-07-29 09:00 KST에 시작해 PASS/claim-eligible로 종료했다. 최종
+  manifest SHA-256은
+  `dd1ac3ca15d8083124867dfc1019f4005bdf10726eeb499bd233642d7f2ac61a`다.
+  timed/correctness/support records는 각각 300/300/300, schedule은 100개
+  balanced triad, telemetry는 538 samples와 300/300 task join, throttle과
+  clock mismatch는 0, 최고 온도는 47.062°C, 최소 trip margin은 61.938°C다.
+  records/schedule/provenance/thermal/calibration inventory의 독립 hash
+  재계산도 PASS했다. Hardened summarizer의 첫 두 시도는 각각 current
+  runner-vs-frozen runner source와 role-command reconstruction 불일치를
+  출력 전에 fail-closed로 잡았다. `--source-root`를 명시하고 command
+  inventory에는 frozen v5 runner bytes, schema/statistics에는 hardened
+  summarizer bytes를 쓰는 controlled wrapper
+  (`sha256:2a597614a18cdc157bfc7fb96a1535a632d0f946d00764d1ac78d505ea43528c`)가
+  180개 role-command exact equality를 사전 검증한 뒤 최종 요약을 실행
+  중이다.
+- canonical 논문은 `paper/main.tex` 한 편뿐이다. 독자용 Figure 3은
+  Accuracy 표와 같은 family 행을 공유하는 Runtime/Throughput 두 plot으로
+  다시 만들었고, Figure 2는 `store nonzero blocks → apply the complete gate
+  → choose sparse or dense` 세 단계로 단순화했다. 두 결과 branch의 최신
+  7-page render는 blank/overlap/clip/overfull/undefined reference 없이
+  통과했고 모든 font가 embed됐다. Accuracy에는 통과 수, 최대 상대오차,
+  \(10^{-5}\) 한계, missed-nonzero 0을 직접 적었고, 캡션은 실제 worst-family
+  median/P95 gap과 5%/10% 한계를 함께 표시한다. Throughput 단위는
+  million gates/s로 정규화했다. synthetic 수치는 레이아웃 검사용일 뿐이며,
+  실제 tick과 축 범위는 봉인 campaign 요약 뒤 한 번만 고정한다. 그때
+  family별 25개 관측치로 crossed bootstrap median interval을 생성할 수 있는지
+  확인하고, 가독성을 해치지 않으면 horizontal whisker로 함께 표시한다.
+
+논문 독자에게 보이는 이름은 **OrbitSparse**, **cuStateVec**, **Accuracy**,
+**Runtime**, **Throughput**으로 제한한다. `certificate`, `portfolio`,
+`oracle`, `regret`, `OOD`, selector 내부 이름은 artifact 검증용 schema에만
+남긴다. 평가 첫 페이지는 Accuracy 표와 Runtime/Throughput 한 쌍의 정렬된
+plot을 사용하며, 같은 회로 행끼리만 비교한다.
+
 > 2026-07-27 방향 분리: `OrbitSparse`는 state support와 fidelity의 **semantic
-> authority**, `OrbitScale`은 committed support를 residency/I/O/network
-> lifecycle로 번역하는 future runtime working name이다. fresh J1–J5 artifact
-> 전에는 두 이름의 성능 claim을 합치지 않는다.
+> authority**, `OrbitScale`은 exact committed support 위에서
+> inter-node authoritative owner, route, migration, placement, densification을
+> 관리하는 future runtime working name이다. fresh multi-rank artifact 전에는
+> 두 이름의 성능 claim을 합치지 않는다.
 
 이 문서는 일정표가 아니라 **claim을 얻기 위한 checkpoint DAG**다. 구현했다는
 사실, artifact가 정상이라는 사실, 논문에서 일반화해 주장할 수 있다는 사실을
@@ -30,14 +173,31 @@
 | Track | 핵심 thesis | 현재 evidence | publication gate |
 |---|---|---|---|
 | `OrbitSparse` | complete-orbit exact omission과 receipt-bound approximation의 time–memory–accuracy boundary | C8 exact path와 exploratory tier artifacts | CP0–CP11-R; 현재 USENIX-style draft |
-| `OrbitScale` | **verified sparse support is a resource-management primitive**: certified absence에는 payload/cache/storage/network/prefetch lifecycle 자체가 없다 | architecture-only, J0 OPEN | J0–J5 뒤 SC/HPCA 우선; SOSP는 released GPU 재할당과 cluster JCT/throughput 개선까지 측정한 경우만 |
+| `OrbitScale` | gate semantics가 인증한 active block만 fenced/versioned inter-node owner를 가지며, lookahead가 `route / migrate / rebalance / densify`를 선택한다 | architecture hypothesis only, J0 OPEN | J0–J5와 PM1–PM5 뒤 SC/HPCA 우선; SOSP는 E0–E4의 실제 GPU 반환과 cluster JCT/throughput 개선까지 측정한 경우만 |
 
 `AbsentExactZero`와 lower tier에 존재하는 `Present` block은 절대 같은 상태가
 아니다. cache/storage miss는 zero certificate가 아니며 zero-filled payload를
-만들 권한이 없다. OrbitScale의 central claim 후보는
-“we turn verified absence into a resource-management signal” 하나다. fresh J5
-artifact 전에는 tiering speedup, capacity, recovery, Perlmutter 수치를 쓰지
-않는다.
+만들 권한이 없다. 그러나 “verified support를 resource signal로 쓴다”는 넓은
+문장도 Q-GPU의 structural-zero pruning/transfer 회피 때문에 novelty가 아니다.
+OrbitScale의 bounded central claim 후보는 다음 **결합** 하나다.
+
+> Among the audited systems, none combines arbitrary runtime exact-support
+> certificates with a sharded, epoch/versioned inter-node authoritative-owner
+> directory and a gate-lookahead policy that chooses remote routing,
+> authoritative-owner migration, rebalancing, or densification while
+> preventing stale or duplicate gate application.
+
+이는 `first` claim이 아니라 현재 bounded audit에서 검증할 differentiation
+hypothesis다. static exact-sparse owner 또는 route-only baseline을 이기지 못하면
+KILL한다. fresh physical multi-rank artifact 전에는 ownership speedup, network
+saving, recovery, elasticity, Perlmutter 수치를 쓰지 않는다.
+
+**명시적 non-contributions:** sparse/exact sparse/GPU sparse/multi-GPU sparse/
+distributed sparse, zero-block compute·transfer suppression, ownership/residency
+분리, gate reordering, sparse+dense fallback, sparse+NVMe/GDS/tiering,
+fidelity-controlled sparse 실행 자체는 새 기여로 주장하지 않는다. qblaze,
+Q-GPU, Hyperion, ScaleQsim, AURORA-Q, qstvec, BMQSim과 generic migratable-object
+runtime이 이미 각 범위를 차지한다.
 
 기존 exact/F99.99/F99/F95/F90 연구는 폐기하지 않지만 OrbitScale J1–J5
 integration의 deletion policy에는 넣지 않는다. J track은 exact committed
@@ -46,6 +206,8 @@ generation만 이동한다. accuracy-budgeted pruning은 별도 CP6–CP10 track
 cross-product overhead를 새 artifact에서 다시 닫아야 한다.
 
 ### 1.1 핵심 연구 질문
+
+#### 1.1A OrbitSparse accuracy track
 
 같은 회로, 같은 precision, 같은 GPU, 같은 timing scope에서 다음을 답한다.
 
@@ -65,6 +227,31 @@ cross-product overhead를 새 artifact에서 다시 닫아야 한다.
 목표는 “가장 큰 qubit”이나 “항상 가장 빠른 sparse simulator”가 아니다.
 favorable, transitional, adverse workload와 음성 결과를 모두 포함해 **언제,
 왜, 얼마나 skip 가능한지**를 밝히는 것이 목표다.
+
+#### 1.1B OrbitScale distributed-ownership track
+
+OrbitScale은 approximation을 끈 exact mode에서 별도로 다음을 답한다.
+
+1. 동일 semantic support trace를 static contiguous range, hash, static-balanced
+   owner에 replay했을 때 support lifetime/churn, cross-owner orbit cut, topology
+   distance, rank work/memory skew, future-interaction predictability에 재현 가능한
+   opportunity law가 있는가?
+2. `SupportSnapshot(g)`와 sharded `OwnershipDirectory(g)`가 exactly-one writer,
+   monotonically fenced owner epoch, exactly-once orbit execution, all-or-nothing
+   gate publication을 stale/duplicate/lost message와 fault 아래 보장하는가?
+3. 미래 gate interaction만 보는 online controller가 strongest static/route-only
+   exact baseline보다 route byte, migration amortization, max-rank stall, end-to-end
+   time을 줄이며, 이득이 사라지면 charged distributed dense path로 전환하는가?
+4. Perlmutter에서 결과가 1 GPU가 아닌 4/16/64 GPU까지 유지되는가? network,
+   directory, temporary peak, imbalance, tail epoch latency를 모두 charge했는가?
+5. SOSP extension에서 실제 active GPU set을 shrink/grow하고 반환된 GPU를 다른
+   job이 사용해 cluster throughput/JCT를 개선하는가? idle rank는 반환으로
+   계산하지 않는다.
+
+OrbitScale v1 core는 exact support, versioned owner directory, gate-epoch
+transaction, route/migrate/rebalance/densify다. fidelity deletion, NVMe/Lustre
+tiering, codec, process/node-crash checkpoint recovery는 core 밖이다. 전송 실패의
+rollback/idempotence와 fail-closed behavior만 core correctness에 남긴다.
 
 ### 1.2 Accuracy contract
 
@@ -309,15 +496,18 @@ CP0 + CP1 + promoted(CP4/CP9/CP10) ─▶ CP11-R reviewer closure ─▶ CP11 pa
 CP1–CP4 + CP6 + CP9 + mandatory(CP11-R) ─▶ CP12/PM0 Perlmutter eligibility
 
 CP1–CP4 semantic authority ─▶ J0 architecture/provenance
-                              └─▶ J1 trace-only opportunity
-                                   └─▶ J2 exact logical residency
-                                        └─▶ J3 generation-bound NVMe
-                                             └─▶ J4 support lifecycle controller
-                                                  └─▶ J5 Jetson qualification
-                                                       └─▶ CP12/PM0 OrbitScale eligibility
+                              └─▶ J1 virtual-rank trace opportunity
+                                   └─▶ J2 owner-epoch transaction
+                                        └─▶ J3 static-owner route-only baseline
+                                             └─▶ J4 lookahead migrate/rebalance/densify
+                                                  └─▶ J5 Jetson mechanism preflight
+                                                       └─▶ PM0–PM5 physical distributed evidence
+                                                            ├─▶ S0–S2 optional storage/recovery
+                                                            └─▶ E0–E4 optional SOSP elasticity
 ```
 
-CP5, CP5D, basis adaptation, codec, NVMe는 optional `PASS-or-KILL` branch다.
+CP5, CP5D, basis adaptation, codec, NVMe/Lustre/full recovery는 optional
+`PASS-or-KILL` branch다.
 기한 내 gate를 못 넘으면 main controller와 paper contribution에서 제거하고
 future work로 남긴다. optional branch 실패가 core exact/retained-mass paper를
 막지는 않는다.
@@ -341,12 +531,14 @@ future work로 남긴다. optional branch 실패가 core exact/retained-mass pap
 | CP11-R | SOSP reviewer closure | **OPEN; 아래 RC1–RC12가 정본** | mandatory row는 모두 PASS, optional row는 명시적 PASS-or-KILL |
 | CP11 | paper artifact freeze | **DRAFT STRICT BUILD PASS; promoted-result freeze OPEN** | every claim→hash, RQ별 data figure, visual/citation/page/release audit |
 | CP12 | Perlmutter | **PM0 GATED** | A100 재보정, 2/4-rank semantic preflight, 4→16→64 GPU 승격 |
-| J0 | OrbitScale architecture/provenance | **PARTIAL: docs + presets + reference pins present** | machine-readable capability probe/schema, OrbitSparse license decision, adapter file audit OPEN |
-| J1 | trace-only opportunity | **OPEN** | virtual capacity, lifetime/churn/reuse; no payload movement |
-| J2 | exact logical residency | **OPEN** | Jetson logical Device↔Host class, transactional stage/evict/fault tests |
-| J3 | generation-bound local NVMe | **OPEN optional after J2** | checksum/recovery/async I/O; no GDS claim without evidence |
-| J4 | support lifecycle controller | **OPEN** | LFU/reuse/static/full/oracle/fallback, every transfer cost charged |
-| J5 | Jetson OrbitScale qualification | **GATED by J1–J4** | exact/fault PASS + held-out opportunity law + fresh reproducible artifact |
+| J0 | OrbitScale thesis/consistency/provenance | **PARTIAL: old residency-oriented contract exists; rewrite in this pass** | bounded claim, snapshot/directory authority split, gate-synchronous v1, capability/license/adapter audit |
+| J1 | virtual-rank trace-only opportunity | **OPEN** | range/hash/balanced mappings, cut/skew/lifetime/churn/lookahead; no payload movement |
+| J2 | exact owner-epoch transaction | **OPEN** | sharded directory, fencing, owner CAS, exactly-once orbit, epoch rollback under injected faults |
+| J3 | static-owner route-only baseline | **OPEN** | 2/4 virtual ranks, active-only routing, no migration, complete cost counters |
+| J4 | lookahead ownership controller | **OPEN** | local/route/migrate/rebalance/densify against static/reactive/oracle; future trace leakage forbidden |
+| J5 | Jetson mechanism preflight | **GATED by J1–J4** | virtual-rank correctness/fault/opportunity artifact only; distributed performance claim forbidden |
+| S0–S2 | NVMe/Lustre/full recovery | **OPTIONAL, outside v1 core** | only after PM ownership value; failure does not block distributed compute paper |
+| E0–E4 | scheduler-facing elasticity | **OPTIONAL SOSP gate** | real GPU return/reacquire + concurrent-job JCT/throughput; idle GPU is not release |
 
 ### 3.3 CP11-R — SOSP reviewer-closure matrix
 
@@ -411,18 +603,20 @@ text에서 검증하지 못한 layout·restore·runtime-switch 세부를 추론�
 | Family | 이미 차지한 scope | sparseQ가 반드시 비교할 축 |
 |---|---|---|
 | qblaze, Jaques–Häner | native multicore-CPU sparse array, phase/permutation queue; qblaze의 sampled support-change estimate에 따른 eager-flush 시점 선택 | native CPU common-circuit 결과와 GPU mechanism-matched queue/flush/materialization을 분리; sample은 cost/schedule policy일 뿐 deletion authority가 아님 |
-| Q-GPU | zero chunk, qubit involvement, reorder, compression | structural interval vs runtime support |
+| Q-GPU | structural-zero chunk, qubit involvement, forward gate reorder, proactive CPU–GPU transfer, dynamic GPU buffer, lossless compression, multi-GPU | structural interval vs arbitrary runtime support; inter-node fenced owner는 별도 검증 |
 | GraFeyn/SparQSim/QPlayer | exact sparse/hybrid state simulation | common-circuit time, peak, gate coverage |
+| Hyperion | exact CUDA sparse SpMSpV와 multi-node chemistry; sparse state replicate + Hamiltonian-row distribution | sharded state ownership이라고 부르지 않고 common serializable chemistry scope에서 비교 |
 | QuIDD/QMDD/MQT DDSIM/FlatDD/LIMDD; BQSim | canonical sharing, variable order; circuit/gate-DD GPU batch task graph | payload interning/COW와 uniqueness cost; operator/circuit structure를 runtime state support와 분리 |
 | Lazy Qubit Reordering | dependency-preserving distributed reorder | Perlmutter communication baseline |
-| Ferreira/qstvec, TruSTS | retained-mass/top-\(k\) sparse state/tensor; 현재 paper-matched GPU substrate 미확정 | achieved-\(F\), vectorization/accelerator mode, sort/temp support를 artifact가 실제 제공하는 substrate별 비교 |
+| Ferreira/qstvec, TruSTS | retained-mass/top-\(k\) sparse state/tensor; qstvec는 public CuPy GPU backend 보유, immutable paper tag는 미고정 | achieved-\(F\), CPU/GPU vectorization, sort/temp support를 pinned artifact별 비교 |
 | Qrack | exact/approximate representation switching, SDRP/TruSTS 인접 truncation | exact/approx mode를 분리한 same-circuit fallback·accuracy baseline |
 | QDAO/SnuQS | dense state의 storage traversal/tiering | zero suppression과 무관한 I/O traversal denominator |
 | Atlas/ScaleQsim | distributed dense staging, mapping, kernel/communication optimization | Perlmutter mapping·communication·cuStateVec Ex denominator; runnable artifact 또는 explicit exclusion |
+| AURORA-Q | fixed node-level dense subset owner + dynamic local GPU/DRAM/Lustre residency, per-task map, async cache | dynamic inter-node active owner와 분리; tier/LFU는 S branch baseline |
 | Randomized truncation | deterministic pure-state top-\(k\)와 randomized mixed-state trace-distance bound | pure-state fidelity oracle와 mixed-state baseline을 분리 |
 | Schwarz–Van den Nest sparse-output theory | selected circuit family의 approximately sparse final measurement distribution promise | final output sparsity를 every-gate state-vector support/lifetime과 분리 |
 | BASS | local basis adaptation + top-\(k\) | RDM/conjugation/restore charged cost |
-| AALC/SC19/BMQSim | lossy state compression | iso-fidelity/iso-memory codec cost |
+| AALC/SC19/BMQSim | lossy state compression; BMQSim의 compressed block, multi-GPU group, GDS lifecycle | iso-fidelity/iso-memory codec cost; OrbitScale ownership novelty로 재포장 금지 |
 | Maestro/affine tracker | support/backend prediction | cost-only selector regret |
 | cuStateVec/cuStateVec Ex | dense single/distributed GPU | fastest validated dense denominator |
 
@@ -436,8 +630,9 @@ publication을 승인한다.
 가장 가까운 exact sparse baseline qblaze는 우선 **native CPU baseline**으로
 봉인하고, 그 queue/flush 아이디어를 GPU에 옮긴 경우에는
 `mechanism_matched_reimplementation`으로 별도 표기한다. Ferreira/qstvec는
-retained-mass sparse-state baseline이지만 paper-matched accelerator와 immutable
-ref를 확인하기 전에는 “GPU baseline”으로 부르지 않는다. 각 공개 artifact의
+retained-mass sparse-state baseline이며 공개 CuPy GPU path가 있다. 따라서
+GPU 기능을 부정하지 않고, paper-matched immutable ref가 없다는 재현성 제한만
+명시한다. 각 공개 artifact의
 commit, submodule, compiler/CUDA, build flag, circuit 변환, gate coverage,
 output contract와 timing scope를 고정한다. 같은 substrate가 아니면 hardware
 절대시간 승패가 아니라 mechanism/algorithm comparison으로 분리한다. 현재
@@ -1408,129 +1603,362 @@ paper acceptance:
 
 ---
 
-## 13. OrbitScale J0–J5 — certified support lifecycle
+## 13. OrbitScale J0–J5 — support-driven distributed ownership
 
-### 13.1 Ownership과 상태 machine
+### 13.1 Paper thesis, prior-art boundary, and kill rule
 
-OrbitSparse만 amplitude support, gate semantics, exact witness, sparse generation,
-publication의 authority다. OrbitScale residency layer는 committed generation
-옆에 붙으며 semantic state를 대신 publish하지 않는다.
+Sparse representation is the substrate, not the OrbitScale contribution.
+OrbitSparse alone decides whether an amplitude block exists. OrbitScale tests
+whether a **time-varying exact active universe** can safely replace a static
+dense or static sparse inter-node ownership universe.
+
+The paper claim is intentionally narrower than “support-aware resource
+management”:
+
+> OrbitScale binds every certified-present block to one fenced, versioned
+> authoritative owner at each gate epoch and uses circuit lookahead to choose
+> local execution, remote routing, owner migration, rebalancing, or one-way
+> densification; certified-absent blocks never enter the ownership/data plane.
+
+The novelty unit is the quantum-specific conjunction of (1) arbitrary runtime
+exact-support certification, (2) gate-epoch exactly-once owner publication, and
+(3) lookahead route-versus-migrate-versus-densify. A versioned directory,
+migratable object, sparse message, zero transfer suppression, or planner alone
+is prior systems technique.
+
+| Closest scope | Already occupied | OrbitScale must add and measure |
+|---|---|---|
+| qblaze | exact nonzero-only multicore CPU state and schedule/flush prediction | not a sparse-first claim; distributed owner lifecycle is outside qblaze's evaluated scope |
+| Q-GPU | structural-zero chunk pruning, proactive CPU–GPU transfer, forward gate reordering, dynamic GPU buffers, multi-GPU execution | arbitrary runtime exact support plus inter-node owner fencing; compare structural interval and runtime support |
+| Hyperion | exact CUDA sparse SpMSpV and multi-node chemistry; sparse state is replicated while Hamiltonian rows are distributed | do not call it sharded sparse-state ownership; use common chemistry circuits only if serializable |
+| ScaleQsim | full dense state evenly partitioned into static node/GPU ranges, distributed communication and adaptive kernels | dynamic active universe and dynamic owner; use as dense distributed fallback/baseline |
+| AURORA-Q | full-state subset universe, fixed node-level owner ranges, dynamic node-local GPU/DRAM/Lustre residency, on-demand subset generation and async cache policy | owner itself changes across nodes according to exact support/gate interaction; LFU/tiering are optional baselines, not novelty |
+| qstvec | public CPU/CuPy GPU sparse top-\(k\)/\(p\)-mass implementation and gate blocking/fusion | approximation is outside OrbitScale v1; use in OrbitSparse accuracy track |
+| BMQSim | fidelity-controlled compressed full-state blocks, multi-GPU grouping and GDS lifecycle | compression/storage is outside OrbitScale core |
+| AMReX/Charm++/Legion-like runtimes | active-block remapping, migratable objects, logical/physical versions | quantum gate-orbit safety and measured comparison remain required; generic mechanisms are not claimed new |
+
+No row proves novelty by absence. The bounded conjunction remains `OPEN` until
+the primary-source ledger, J1 trace gate, J2 correctness, and PM experiments
+all pass. If strongest static exact-sparse or route-only ownership matches or
+beats J4 after all migration/directory costs, the dynamic-owner contribution
+is `KILL`; the result is not rescued by NVMe, approximation, or a weaker
+baseline.
+
+### 13.2 Authority split and consistency model
+
+Three namespaces are deliberately separate.
 
 ```text
-SparseSupportDirectory
-  BlockKey  = {logical_block_id, semantic_generation}
-  Presence  = AbsentExactZero | Present | InFlight
-  Metadata  = {owner, payload_version, certificate, checksum,
-               dirty, pin, residency, last_use, next_use_hint}
+SupportSnapshot(g)                         # OrbitSparse authority
+  semantic_generation = g
+  exact_active_ids
+  certificate_digest
+  complete = true | false
 
-TieredBlockStore
-  Jetson     = DeviceResident | HostPinnedOrManaged | LocalNVMe
-  Perlmutter = HBM | HostDRAM | Lustre
-  API        = Stage | Prefetch | Evict | Commit | Recover
+DirectoryShardHome(block_id)               # stable metadata location
+  deterministic_hash(block_id, directory_generation)
 
-TransferEngine
-  prepare -> transfer -> checksum/validate -> publish residency version
-          -> retire old copy
-
-DenseBackend
-  custom_dense_cuda | direct_cuStateVec |
-  cuStateVec_Ex(capability-gated) |
-  ScaleQsimDenseAdapter(Perlmutter-only)
+OwnershipDirectory(g)                      # OrbitScale authority
+  BlockKey = {state_uuid, g, logical_block_id}
+  Entry    = {directory_shard, owner_rank, owner_epoch,
+              writer_fencing_token, routing_epoch, payload_version,
+              residency_version, checksum, status, placement_reason}
+  Status   = Stable | RoutePinned | MigrationPrepared |
+             CommitPrepared | Forwarding | Retired
 ```
 
-semantic generation과 residency version은 다른 counter다. transfer completion은
-residency metadata만 바꾸며 gate generation을 advance하지 않는다.
-candidate payload는 witness, directory validation, semantic publication이
-끝날 때까지 pinned다. 다음은 즉시 fatal/rollback 대상이다.
+`DirectoryShardHome` stores metadata and is not necessarily `owner_rank`.
+`owner_rank` owns the only write-authoritative payload. A read shadow, receive
+buffer, cache copy, or migration target has zero write authority until the
+owner fencing token commits. v1 has no persistent replication.
 
-- absent directory entry를 lower-tier cache miss와 혼동
-- miss에서 zero-filled payload 생성
-- `InFlight` candidate eviction
-- stale/duplicate completion의 version publish
-- checksum/owner/generation이 다른 payload의 promotion
-- transfer success를 semantic commit으로 기록
+The absence rules are fail-closed:
 
-Jetson의 device와 host는 물리적으로 같은 SoC DRAM이므로
-`DeviceResident`/`HostPinnedOrManaged`는 **logical residency class**다.
-Jetson 결과를 HBM–DRAM tiering, PCIe transfer, GDS result라고 부르지 않는다.
+- `SupportSnapshot(g).complete=true` and `id ∉ exact_active_ids` means
+  `AbsentExactZero`;
+- a missing directory entry for an ID that is present in the support snapshot
+  is corruption or `Unknown`, never zero;
+- timeout, missing shard, stale routing epoch, checksum mismatch, or unavailable
+  owner is `Unknown` and aborts the epoch;
+- an ownership policy cannot add/delete support or advance semantic generation.
 
-### 13.2 Reference provenance와 adapter boundary
+v1 deliberately chooses a **gate-synchronous global epoch**. Every gate sees
+one immutable support snapshot and one immutable committed ownership directory.
+This is simpler and more expensive than asynchronous per-orbit commits, but it
+gives an auditable correctness baseline. Async epochs are future work only
+after the synchronous implementation and cost baseline pass.
 
-- OrbitSparse: sole semantic authority; packed payload, active ID, directory,
-  phase frame, witness, generation, publication을 재사용
-- AURORA-Q: ownership/residency 분리, async staging, admission/eviction,
-  double buffering, telemetry의 policy/data-plane reference만 사용
-- ScaleQsim: Perlmutter dense distributed/topology reference와 future narrow
-  `DenseBackend` adapter만 사용
+Required invariants:
 
-Qsim fork, AURORA-Q의 fixed dense-subset ownership, hard-coded topology/path,
-storage miss→zero behavior, ScaleQsim의 rank-0 broadcast/static dense
-partitioning을 복사하지 않는다. reference repository commit, license, 읽은
-file, 가져온 concept, copied code `none`을 provenance note에 기록한다.
+1. every `Present` block has exactly one authoritative writer at committed
+   epoch \(g\);
+2. `owner_epoch` and fencing tokens increase monotonically and prevent ABA;
+3. each complete gate orbit executes exactly once against the versions named by
+   the plan;
+4. \(g\rightarrow g+1\) output payload, support snapshot, and ownership
+   directory publish all-or-nothing;
+5. before owner-CAS the source is authoritative; after owner-CAS the source is
+   fenced and can only forward or retire;
+6. stale route, stale read, duplicate message/completion, double apply, lost
+   active block, and false-zero counts are all zero;
+7. an abort preserves the complete committed state at \(g\).
 
-### 13.3 Platform capability contract
+### 13.3 Gate-epoch and owner-migration transactions
 
-`Capability` record는 architecture, OS, CUDA, cuQuantum/cuStateVec, memory
-model, MPI ABI, P2P, storage/filesystem, topology, build/source fingerprint를
-가진다.
+Each gate partitions the logical block universe into disjoint complete
+interaction orbits. The canonical orbit ID, coordinator, and proposed execution
+owner are deterministic functions of the circuit digest, gate epoch, committed
+support snapshot, committed directory, and allowed topology view.
 
-| preset | architecture | CUDA/cuQuantum | MPI | 허용 scope |
-|---|---|---|---|---|
-| `jetson-thor` | ARM64/SBSA, `sm_110` | CUDA 13, validated SDK 26.06/cuStateVec 1.14 exact pin | OFF | single-process logical residency |
-| `perlmutter-a100` | x86_64, `sm_80` | site-matched pinned modules | capability-gated Cray MPICH | HBM/DRAM/Lustre + distributed |
+```text
+freeze SupportSnapshot(g) + OwnershipDirectory(g)
+  -> enumerate complete active/possibly-created gate orbits
+  -> plan execute_local | route_operands | migrate_owner | rebalance | densify
+  -> pin and validate every input {owner_epoch, payload_version, checksum}
+  -> route inputs or prepare owner target; source writer remains authoritative
+  -> execute each orbit exactly once and exact-certify all candidate outputs
+  -> prepare SupportSnapshot(g+1) + sharded OwnershipDirectory(g+1)
+  -> collective validate counts/digests/capacity and commit epoch g+1
+  -> fence old writers, install bounded forwarding tombstones, retire old copies
+```
 
-repository의 `CMakePresets.json`은 두 이름을 실제 configure/build/test
-preset으로 제공한다. 2026-07-27 `jetson-thor` preset은 이 장비에서 CUDA
-13.0.48, `sm_110`, cuQuantum 26.06/cuStateVec 1.14 root로 configure/build되고
-55/55 CTest를 통과했다. `perlmutter-a100`은 로컬에서 schema/list만
-검증했으며 MPI와 cuStateVec Ex를 지원한다고 주장하지 않는다. preset은
-architecture와 build option을 고정할 뿐 실제 SDK/ABI를 스스로 증명하지
-않으므로, J0 PASS에는 version/hash/MPI capability probe와 fail-closed
-machine-readable record가 여전히 필요하다.
+Owner migration has its own linearization point:
 
-source IR, circuit trace, correctness vector, trace schema와 certificate는
-portable하다. binary, calibration, preset, threshold는 platform-specific다.
-cuStateVec direct API는 dense exact oracle/fallback이다. Ex는 dense
-multi-device/process fallback이며 sparse store가 아니다. MVP sparse→dense는
-canonical wire order, versioned one-way transaction이다. Ex bundled MPI ABI가
-site MPI와 다르면 custom communicator adapter를 구현하고, silent
-single-process fallback을 금지한다.
+```text
+prepare target
+  -> transfer and validate candidate payload
+  -> compare-and-swap {owner_rank, owner_epoch, writer_token}
+  -> publish routing_epoch / forwarding record
+  -> fence source writer
+  -> retire source after all g readers acknowledge
+```
 
-### 13.4 J0–J5 phase gates
+Routing moves operands for one orbit but keeps authority at the source.
+Migration changes future write authority and must amortize its transfer,
+directory, temporary-peak, and forwarding cost. Rebalancing is a set of fenced
+migrations. Residency movement within one owner is orthogonal and not a v1
+paper contribution.
 
-| Phase | 구현/실험 | PASS gate와 stop condition |
+The one-way distributed dense handoff freezes \(g\), collectively verifies a
+canonical dense shard map, allocates all dense destination shards before
+freeing sparse payload, scatters every present block, zero-fills only
+snapshot-certified absent ranges, validates norm/digest/layout, commits one
+backend/generation on every rank, and then remains dense. Failure retains the
+sparse state. Conversion time, network byte, synchronization, and simultaneous
+sparse+dense peak are charged. Until E0–E4, all allocated ranks remain in the
+control communicator; unused ranks are not claimed as released resources.
+
+### 13.4 J1 trace-first opportunity contract
+
+J1 moves no payload and makes no performance claim. It extracts one semantic
+support/orbit trace, then replays that same trace under at least:
+
+1. ScaleQsim-compatible contiguous range ownership;
+2. deterministic hash ownership;
+3. offline static-balanced ownership built only from training traces;
+4. route-only owner-computes;
+5. topology-blind dynamic placement;
+6. topology-aware lookahead for \(H\in\{1,2,4,8,16\}\);
+7. full-trace offline oracle, evaluation only.
+
+This prevents a poor single partition from manufacturing a false opportunity.
+The online policy may inspect the known future circuit/gate schedule and the
+current committed support, but never future realized amplitudes, future support
+snapshots, or held-out trace outcomes.
+
+Minimum per-epoch/orbit record:
+
+```text
+circuit/seed/gate/epoch/block/orbit IDs
+support_generation + certificate digest
+active create/delete, lifetime, churn, reuse distance
+owner_mapping_id, directory shard, input owners, proposed output owner
+interaction edges, cut/fanout, route byte, topology hop-weighted byte
+per-rank active blocks, work, memory, send/recv byte, stall lower bound
+max/mean, CV and Gini work/memory skew
+owner stability/change, migration byte, temporary peak, dwell time
+predicted next use/action/cost, realized next use/action cost, horizon
+metadata/directory/digest/densify cost and offline-oracle action
+```
+
+The preregistered J1 opportunity law must hold on held-out natural circuits, not
+only synthetic basis/GHZ cases. To continue, the best implementable fixed
+horizon must, relative to the strongest static/route-only mapping:
+
+- achieve a positive paired-bootstrap 95% lower bound for predicted
+  critical-path benefit and at least 10% geometric-mean benefit in at least two
+  registered favorable/transitional workload families;
+- reduce topology-weighted route byte by at least 20% after charging predicted
+  migration and directory traffic;
+- capture at least 70% of the offline oracle's reducible modeled cost;
+- keep adverse modeled overhead at or below 5%;
+- show the sign of the result across 4/16/64 virtual ranks and at least two
+  block sizes.
+
+These are continuation gates, not paper results. If calibration cannot map
+bytes/operations to a conservative time interval, only the byte opportunity is
+reported and J2 may proceed for correctness, but performance-paper promotion
+stops. If the law fails, J2+ performance work stops and the negative trace
+result is retained.
+
+### 13.5 J0–J5 phase gates
+
+| Phase | Core output | PASS gate / stop condition |
 |---|---|---|
-| J0 architecture first | `docs/orbitscale-architecture.md`, provenance note, capability/preset schema | ownership/state machine/recovery invariant review PASS; 기존 claim 변경 없음 |
-| J1 trace-only | active density/lifetime/churn/reuse distance/orbit size/anticipated stage byte/conversion/support expansion/planner overhead; `--virtual-device-block-cap` | persistent-sparse, sparse→dense, adverse held-out trace에서 staging+metadata를 상각할 reproducible opportunity law. 없으면 J2 STOP |
-| J2 exact logical residency | DeviceResident↔HostPinnedOrManaged, CUDA event ordering, prepare/publish/retire | stale/duplicate/failed promote-demote/checksum/rollback fault tests + false-zero 0 |
-| J3 local NVMe | `{state UUID,generation,block ID,length,checksum,version}` record; async I/O는 J2 뒤 | reopen/recover/partial commit PASS; byte/op/queue/stall report. Nsight 없이 GDS/overlap claim 금지 |
-| J4 semantic controller | exact-no-tier, LFU, reuse-score, support-aware, cuStateVec fallback | keep/prefetch/demote/evict/sparse/densify 전 비용 charge; held-out oracle regret와 adverse dense fallback |
-| J5 Jetson qualification | CPU/custom dense/cuStateVec/sparse differential + migration/fault + fresh artifact | false-zero 0, canonical densify PASS, opportunity law 재현, adverse silent regression 0, platform/build/source/version/policy/timer/memory/transfer/correctness complete |
+| J0 thesis and contract | this plan, `docs/orbitscale-architecture.md`, primary-source/provenance ledger, capability schema | bounded claim/non-claims, authority split, synchronous consistency, transaction linearization and adapter boundary reviewed; no performance claim |
+| J1 trace-only opportunity | multi-mapping virtual-rank trace and held-out analysis | §13.4 opportunity law or explicit negative STOP; no payload movement |
+| J2 owner-epoch transaction | sharded virtual directory, fencing/CAS, epoch prepare/commit/abort, deterministic replay | 2/4 virtual-rank randomized/adversarial differential; false-zero/lost/double-apply/stale-writer 0 under duplicate/drop/reorder/timeout/checksum faults |
+| J3 static owner + route-only | exact active-only payload routing with contiguous/hash/static-balanced owners | common-circuit correctness, directory/network/temp-peak/P50/P99 counters complete; no migration |
+| J4 lookahead ownership | reactive and lookahead owner migration, rebalance, one-way densify | online future-leak audit; static/route/reactive/topology-blind/oracle comparison; every directory/route/migration/conversion cost charged |
+| J5 Jetson preflight | fresh clean virtual-rank mechanism artifact on real CUDA kernels | J1–J4 correctness/fault/schema/adverse gates pass; explicitly **no physical distributed speedup or network claim** |
 
-J1은 payload를 움직이지 않는다. virtual cap 아래에서 policy가 예상한
-stage/evict byte, stall lower bound, metadata와 support lifetime을 계산하고
-capacity sweep을 그린다. locality/lifetime이 transfer와 metadata를 상각하지
-못하면 positive system을 만들려고 eviction을 구현하지 않고 음성 결과와
-STOP decision을 남긴다.
+J2 may be implemented after J1 solely as a bounded correctness prototype even
+when the opportunity law fails, but J3–J5 and paper promotion remain stopped.
+Approximation/fidelity deletion is disabled throughout J0–J5 and receipt count
+must be zero.
 
-J4는 approximation/fidelity deletion을 사용하지 않는다. lower tier eviction은
-payload를 보존하는 exact residency action이다. CP6–CP10 code가 같은 binary에
-남아도 OrbitScale experiment config는 deliberate deletion을 disable하고
-receipt count 0을 검증한다.
+### 13.6 Controller actions, baselines, and cost scope
 
-### 13.5 OrbitScale evaluation graph contract
+The core action space is:
 
-fresh J5 전에는 아래 panel에 수치를 넣지 않는다.
+```text
+execute_local | route_operands | migrate_owner | rebalance | densify
+```
 
-1. support density/lifetime/churn/reuse-distance CDF와 virtual-cap opportunity
-2. policy별 runtime–logical residency current/peak–stage byte Pareto
-3. avoided zero-block payload/cache/storage operations와 nonzero eviction byte
-4. metadata/transfer/checksum/commit/fallback breakdown, P50/P99 epoch latency
-5. oracle regret, OOD/adverse densification, fault detection/recovery latency
+`prefetch/demote/evict` belong to optional S0–S2 storage experiments. The v1
+lookahead controller charges:
 
-각 figure는 `AbsentExactZero`, `Present lower-tier`, `InFlight`를 다른 색과
-marker로 표시한다. “avoided zero byte”와 “evicted present byte”를 하나의
-compression/savings 수치로 합치지 않는다.
+\[
+T_{\mathrm{epoch}} =
+T_{\mathrm{support}} + T_{\mathrm{directory}} + T_{\mathrm{plan}} +
+T_{\mathrm{route}} + T_{\mathrm{migrate}} + T_{\mathrm{compute}} +
+T_{\mathrm{barrier}} + T_{\mathrm{imbalance}} +
+T_{\mathrm{commit}} + T_{\mathrm{densify}}.
+\]
+
+It also charges bytes/messages, allocation and simultaneous-copy peak, owner
+changes, forwarding entries, max-rank work/stall, and failed speculation.
+Migration requires minimum dwell/hysteresis and a conservative break-even
+horizon. OOD/cost uncertainty declines migration and chooses route-only or
+dense; a predictor never authorizes support deletion.
+
+Required physical baselines:
+
+1. dense direct cuStateVec (1 GPU), cuStateVec Ex and ScaleQsim (distributed);
+2. exact sparse contiguous-range owner;
+3. exact sparse deterministic-hash owner;
+4. exact sparse offline static-balanced owner;
+5. route-only owner-computes, no migration;
+6. reactive \(H=1\) migration;
+7. topology-blind rebalance;
+8. topology-aware gate-lookahead;
+9. full-trace oracle, evaluation only.
+
+LFU, reuse-score, AURORA-like tiering, NVMe/Lustre, codec, and recovery are not
+core baselines unless S0–S2 is explicitly opened.
+
+### 13.7 Paper boundary and PreviousPapers grammar
+
+The current `paper/` remains the **OrbitSparse** Jetson exact/accuracy paper.
+It must not acquire owner/routing claims or placeholder distributed results.
+Its F99.99/F99/F95/F90 analysis remains valid only for that paper and is not an
+OrbitScale contribution.
+
+An OrbitScale manuscript is created only after J1 passes and physical
+multi-rank evidence exists. It follows
+`paper/PreviousPapers/{icdcs,sigmetrics}` and the current USENIX section split:
+one main TeX, separate Abstract/Introduction/Background/Design/Implementation/
+Evaluation/Related Work/Conclusion files, code-native figure sources, and the
+same `Question → data figure → mechanism → negative condition → Answer`
+evaluation grammar. It does not copy venue template files or old result
+images.
+
+The OrbitScale introduction must state in its first page that exact sparse,
+GPU zero pruning, and multi-GPU sparse execution are prior art. Its bounded
+comparison table uses rows for qblaze, Q-GPU, Hyperion, ScaleQsim/cuStateVec
+Ex/Atlas, AURORA-Q/SnuQS/QDAO, BMQSim, generic migratable runtimes, and
+OrbitScale, with these columns:
+
+| Required column | Meaning |
+|---|---|
+| exact support authority | gate semantics, not prediction, proves absence |
+| dynamic active universe | present block IDs change with runtime state |
+| single authoritative owner | exactly one inter-node writer for each present block |
+| epoch/version transaction | stale/double gate application is fenced |
+| topology-aware lookahead | only legal future gate schedule is inspected |
+| route / owner migrate | both alternatives are implemented and charged |
+| absent-block data-plane elimination | no network/cache/tier record for certified absence |
+| charged distributed densification | conversion and simultaneous peak included |
+| real GPU release | mark only after E0–E4, never for idle ranks |
+
+Every table mark comes from a primary-source ledger entry; family-envelope
+marks and `first` wording are forbidden. The main four-panel logical figure is:
+
+```text
+A. OrbitSparse SupportSnapshot(g)
+  -> B. sharded fenced OwnershipDirectory(g)
+  -> C. lookahead keep/route/migrate/rebalance data plane
+  -> D. all-or-nothing epoch commit or charged dense handoff
+```
+
+The paper RQs are (1) opportunity law, (2) ownership/exactly-once correctness,
+(3) policy causal comparison, (4) Perlmutter scaling/network/tail behavior,
+and only for an SOSP version (5) actual GPU reallocation and cluster
+throughput/JCT. NVMe, approximation, and full recovery do not appear in the
+core contribution list.
+
+### 13.8 Optional storage and SOSP elasticity branches
+
+S0–S2 opens only after PM3 demonstrates dynamic-owner value:
+
+| Optional phase | Scope | Rule |
+|---|---|---|
+| S0 | generation-bound host/NVMe/Lustre block record | packed present blocks only; not a core prerequisite |
+| S1 | async prefetch/writeback and LFU/reuse baselines | measure queue/stall/byte/checksum; no GDS claim without profiler evidence |
+| S2 | process/node-crash manifest recovery | separate storage/recovery paper row; failure cannot be hidden as exact zero |
+
+E0–E4 opens only after PM5 and is required before any SOSP/elastic claim:
+
+| Elastic phase | Required mechanism/evidence |
+|---|---|
+| E0 | compact support and compute a safe active-GPU target; idle rank is still allocated |
+| E1 | quiesce gate epoch, migrate/fence owners, shrink communicator/worker set, prove no lost/double apply |
+| E2 | return GPUs through a real scheduler or allocation-internal pilot/worker pool and run another job on them |
+| E3 | reacquire/grow before support expansion or dense fallback; record wait, migration, fairness and fallback delay |
+| E4 | compare static allocation, reactive right-sizing, scheduler/pilot baseline and offline oracle on concurrent mixes |
+
+E4 reports cluster throughput, mean/P95/P99 JCT, makespan, useful/idle GPU time,
+fairness/starvation, shrink/grow overhead, and dense-fallback delay. An SOSP
+claim requires a preregistered statistically significant cluster benefit
+(target: at least 15% throughput or mean-JCT improvement with 95% CI excluding
+no improvement), no more than 5% P95-JCT regression for the protected job
+class, and no correctness/fairness violation. Otherwise the venue remains
+SC/HPCA and elasticity is KILL/future work.
+
+### 13.9 Platform and evidence contract
+
+`Capability` records architecture, OS, CUDA, cuQuantum/cuStateVec, memory
+model, MPI ABI, CUDA-aware transport, rank/GPU binding, topology,
+storage/filesystem, build/source fingerprint, and calibration digest.
+
+| preset | architecture | CUDA/cuQuantum | MPI | evidence scope |
+|---|---|---|---|---|
+| `jetson-thor` | ARM64/SBSA, `sm_110` | CUDA 13, validated SDK 26.06/cuStateVec 1.14 pin | OFF | single-process CUDA plus virtual-rank transaction/trace only |
+| `perlmutter-a100` | x86_64, `sm_80` | site-matched pinned modules | capability-gated Cray MPICH | physical owner routing/migration and dense distributed baselines |
+
+The `jetson-thor` preset configured/built and passed 55/55 CTests on 2026-07-27
+with CUDA 13.0.48 and the validated cuQuantum root. `perlmutter-a100` is only
+schema/list checked locally and proves neither MPI nor cuStateVec Ex support.
+Machine-readable probing must fail closed on MPI ABI, CUDA-aware transfer,
+P2P, topology, or backend mismatch. Silent single-process fallback is
+forbidden.
+
+No OrbitScale number enters a manuscript until a fresh, clean, hash-sealed
+artifact records support/directory/owner/routing generations; action and
+fencing tokens; all compute/network/directory/migration/conversion costs;
+max-rank memory and tail latency; fault outcomes; source/build/platform
+capability; and raw→processed→figure provenance. Jetson evidence validates
+mechanisms only. Physical distributed claims begin at PM2.
 
 ---
 
@@ -1539,8 +1967,20 @@ compression/savings 수치로 합치지 않는다.
 ### 14.1 Promotion precondition
 
 CP1–CP4 local correctness/observability와 CP9 두 production slice가 닫히기 전에는
-OrbitSparse accuracy-track Perlmutter claim을 시작하지 않는다. OrbitScale은
-J5와 mandatory RC1–RC3/RC7–RC9/RC11–RC12가 별도로 PASS해야 PM0에 진입한다.
+OrbitSparse accuracy-track Perlmutter claim을 시작하지 않는다.
+
+OrbitScale은 accuracy-track CP9/RC4에 의존하지 않는다. 대신 J0–J5와 다음
+dedicated release gate를 모두 닫아야 PM0에 진입한다.
+
+| OS gate | 필수 조건 |
+|---|---|
+| OS-R1 novelty | qblaze/Q-GPU/Hyperion/ScaleQsim/AURORA-Q/BMQSim/generic runtime primary-source matrix; broad `first` claim 0 |
+| OS-R2 opportunity | held-out J1 multi-mapping trace, future-leak audit, GO/STOP decision |
+| OS-R3 correctness | J2 fencing/exactly-once/epoch rollback fault matrix violation 0 |
+| OS-R4 baseline | J3 static contiguous/hash/balanced + route-only common cost schema |
+| OS-R5 artifact | fresh clean source/build/platform/schema/raw/processed hash chain |
+| OS-R6 claim | Jetson은 virtual-rank mechanism only라고 명시; physical result placeholder 0 |
+
 account, QOS, constraint, scratch는 environment variable로 받고 절대경로로
 하드코딩하지 않는다.
 
@@ -1561,15 +2001,15 @@ Jetson과 A100의 방향이 같은지 비교하되 absolute speedup 재현을 �
 
 ### 14.3 PM0–PM6 scaling ladder
 
-| PM | 단계 | dense/lifecycle baseline | 필수 gate |
+| PM | 단계 | baseline/policy | 필수 gate |
 |---|---|---|---|
-| PM0 | local eligibility | Jetson exact/no-tier | J5, required RC, artifact candidate PASS; 아니면 allocation 금지 |
-| PM1 | 1×A100 | direct cuStateVec, exact sparse/no-tier | `sm_80` clean manifest, small-q replay, A100-only \(b\)/density/gate calibration; false-zero 0 |
-| PM2 | 2/4-rank semantic preflight | cuStateVec Ex + custom exact | cross-shard target/control, generation-bound directory route, retry/fault; distributed approximation은 global rounded receipt 전까지 disabled |
-| PM3 | 1 node / 4 GPU | cuStateVec Ex, ScaleQsim dense, static sparse tier | rank당 GPU 1, strong efficiency ≥60%, correctness 0 violation |
-| PM4 | 4 node / 16 GPU | + topology-blind/full support policy | efficiency ≥50%, bitmap/payload/MPI/sync/imbalance accounting complete |
-| PM5 | 16 node / 64 GPU | + AURORA-like LFU/reuse when reproducible | efficiency ≥40%, adverse overhead ≤15%, correctness/retry violation 0 |
-| PM6 | 256 GPU optional | validated PM5 set | PM5 PASS와 preregistered allocation/statistics 필요 |
+| PM0 | local eligibility | J1–J5 virtual-rank artifact | OS-R1–OS-R6 PASS; 아니면 allocation 금지 |
+| PM1 | 1×A100 | direct cuStateVec + exact packed sparse | `sm_80` clean manifest, Jetson digest replay, A100-only block/density/gate calibration; false-zero 0 |
+| PM2 | 2/4 physical ranks | static contiguous/hash/balanced + route-only + migrate | cross-shard target/control, sharded directory, unique-writer token, owner CAS/fence, stale route, duplicate/drop/reorder/double-apply fault; violation 0 |
+| PM3 | 1 node / 4 GPU | PM2 set + cuStateVec Ex/ScaleQsim dense + reactive/lookahead | common end-to-end schema and all temporary peaks; policy mechanism isolation; strong efficiency ≥60%; no headline speedup required |
+| PM4 | 4 nodes / 16 GPU | strongest static/route/reactive/topology-blind vs lookahead | favorable/transitional geometric-mean speedup ≥1.20× and paired 95% CI lower \(>1\), topology-weighted network byte ≥20% lower, adverse overhead ≤10%, efficiency ≥50% |
+| PM5 | 16 nodes / 64 GPU | PM4 confirmatory set | PM4 benefit sign and correctness repeat, efficiency ≥40%, directory/MPI/imbalance/P99 accounting complete |
+| PM6 | 256 GPU optional | validated PM5 cells only | PM5 PASS, preregistered allocation/statistics and capacity need; a largest-scale run alone is not a contribution |
 
 strong efficiency는 같은 circuit과 validated \(p_0\)에 대해
 \(E(p;p_0)=T(p_0)p_0/(T(p)p)\)로 고정한다. \(p_0\)에 문제 자체가 들어가지
@@ -1579,24 +2019,34 @@ scaling, independent-case throughput을 서로 다른 plot과 denominator로
 보고한다.
 
 효율 기준은 해당 단계 직전의 validated baseline과 single-circuit strong scaling에
-적용한다. independent-case throughput은 별도 plot과 denominator로 보고한다.
-gate 미달이면 다음 규모를 **KILL**하고 원인을 payload imbalance, bitmap summary,
-MPI latency/bandwidth, conversion, HBM pressure로 분해한다.
+적용한다. 효율만으로 strongest baseline 대비 우월성을 주장하지 않는다.
+independent-case throughput은 별도 plot과 denominator로 보고한다. gate 미달이면
+다음 규모를 **KILL**하고 원인을 support churn, directory traffic, route/migration
+byte, owner skew, MPI latency/bandwidth, conversion, HBM pressure로 분해한다.
 
 분산 설계:
 
-- rank당 GPU 1개, rank-local bitmap/active-ID가 정본
-- global target gate는 partner bitmap summary를 먼저 교환
-- 필요한 active payload만 CUDA-aware Cray MPICH로 전송
-- global affected-index broadcast와 rank-0 full-directory broadcast 금지
-- compute/communication overlap과 temporary receive peak를 계측
-- topology/GPU count마다 controller를 재calibration
-- HBM/host DRAM/Lustre에서 absent zero block의 transfer/read/write 0을 별도 검증
-- PM plot: strong/weak scaling, sparse-vs-dense network byte,
-  compute/MPI/stage/checksum/commit breakdown, HBM current/peak, imbalance와
-  P99 gate epoch
-- NVMe/Lustre store는 분산 compute와 분리된 optional branch이며 storage
-  claim이 없으면 exact distributed compute row를 막지 않음
+- rank당 GPU 1개. OrbitSparse `SupportSnapshot(g)`가 semantic support의 정본,
+  sharded `OwnershipDirectory(g)`가 exactly-one writer/routing의 정본이다.
+  rank-local bitmap은 snapshot cache일 뿐 단독 authority가 아니다.
+- metadata shard home과 payload owner를 분리한다. global affected-index 또는
+  rank-0 full-directory broadcast를 금지하며, lookup failure는 zero가 아니다.
+- global-target orbit은 snapshot summary와 owner/version token을 먼저 교환한 뒤
+  필요한 active payload만 CUDA-aware Cray MPICH로 route/migrate한다.
+- owner handoff는 prepare→transfer/validate→CAS/fence→forward/retire이고,
+  gate \(g\rightarrow g+1\)은 collective all-or-nothing publication이다.
+- compute/communication overlap, directory op/byte, route/migration byte,
+  temporary send/receive/candidate peak, forwarding lifetime를 계측한다.
+- topology/GPU count마다 controller를 재calibration하고 online policy에 future
+  realized support를 노출하지 않는다.
+- controlled axes는 density × churn × lifetime × cross-owner cut × rank skew ×
+  lookahead predictability이며, natural workload와 함께 보고한다.
+- weak scaling은 logical amplitudes/GPU와 active blocks/GPU를 별도 정의한다.
+- PM plot은 strong/weak/capacity scaling, strongest-baseline speedup,
+  sparse-vs-dense network byte, directory/MPI/migration/compute/commit/densify
+  breakdown, max-rank HBM current/peak, skew와 P50/P99/P99.9 gate epoch를 가진다.
+- NVMe/Lustre/recovery는 S0–S2 optional branch다. storage claim이 없다고 exact
+  distributed ownership row가 막히지 않는다.
 
 ---
 
@@ -1637,18 +2087,25 @@ MPI latency/bandwidth, conversion, HBM pressure로 분해한다.
    넘기 전 learned predictor를 headline에 넣지 않는다.
 12. promoted result만 paper plot/table/claim manifest에 연결하고 전체
     build/test/visual/citation/secret audit를 다시 수행한다.
-13. **OrbitScale J0:** architecture/provenance/capability/preset contract를
-    source edit보다 먼저 봉인한다.
-14. **OrbitScale J1:** virtual capacity trace로 support lifetime/churn/reuse와
-    anticipated transfer byte를 측정한다. opportunity law가 없으면 J2를 STOP한다.
-15. J1이 PASS한 경우에만 J2 logical residency와 fault-injected transaction을
-    구현하고, 그 뒤에만 J3 NVMe를 연다.
-16. J4 policy는 exact-no-tier/LFU/reuse/static/support-aware/dense fallback/trace
-    oracle를 같은 cost scope에서 비교한다. approximation은 disable한다.
-17. J5 fresh Jetson artifact가 exact/fault/opportunity/adverse gate를 모두 닫은
-    뒤에만 OrbitScale PM1 1-GPU A100 recalibration을 시작한다.
+13. **OrbitScale J0:** bounded conjunction/non-contributions, immutable
+    `SupportSnapshot`, sharded fenced `OwnershipDirectory`, gate-synchronous
+    transaction과 provenance/capability contract를 source edit보다 먼저 봉인한다.
+14. **OrbitScale J1:** 동일 semantic trace를 range/hash/static-balanced mapping과
+    4/16/64 virtual rank에 replay해 lifetime/churn/cross-owner cut/skew/lookahead
+    predictability를 측정한다. §13.4 opportunity law가 없으면 performance path를
+    STOP한다.
+15. J1 GO 뒤 J2 virtual-rank owner CAS/fencing/exactly-once/epoch rollback을
+    duplicate/drop/reorder/timeout/checksum fault로 검증한다.
+16. J3 static-owner route-only denominator를 먼저 구현하고, J4에서만
+    reactive/lookahead migrate·rebalance와 charged densify를 추가한다.
+    approximation은 disable하고 receipt count 0을 검증한다.
+17. J5 fresh Jetson artifact는 virtual-rank mechanism preflight일 뿐이다.
+    OS-R1–OS-R6 뒤 PM1 A100 recalibration, PM2 physical ranks, PM3–PM5 scaling
+    순서로만 승격한다.
 18. OrbitSparse accuracy track은 별도로 CP9/CP10/CP11-R를 닫은 뒤에만
     Perlmutter accuracy experiment를 연다.
+19. NVMe/Lustre/full recovery는 PM3 뒤 S0–S2, 실제 GPU shrink/grow와
+    concurrent-job 재할당은 PM5 뒤 E0–E4에서만 연다.
 
 sealed q10 build는 기존 CMake cache를 재사용하지 않는다. repository `build/`
 아래 존재하지 않는 새 directory만 받아 explicit Ninja/Release/CUDA
@@ -1698,3 +2155,84 @@ pin되었다”고 주장하지 않는다.
 - current C9 q8 smoke를 production, Pareto frontier 또는 paper-promoted
   accuracy result로 부르지 않는다.
 - measured, modelled, extrapolated result를 한 curve에서 명확히 구분한다.
+
+---
+
+## 17. 2026-07-29 실제 최종 측정과 v6 수정
+
+### 17.1 v5는 development-only HOLD
+
+clean source `e5a49ce6e0209b0cf19b8d6c0f709e90b3809021`에서 실행한
+100 balanced triad/300 timed run은 schema·hash·thermal·correctness 감사를
+통과했지만 performance gate는 HOLD였다.
+
+- accuracy replay와 support replay는 각각 300/300 PASS, 최대 relative-\(L_2\)
+  \(1.78754\times10^{-6}<10^{-5}\), structural false zero 0이다.
+- 전체 median/P95 runtime gap은 \(+257.80\%\)/\(+729.63\%\)로
+  5%/10% gate를 넘었다.
+- auto는 100/100 run에서 sparse로 시작한 뒤 dense로 변환했고, 실제
+  whole-run wrong-attempt proxy도 100/100이었다.
+- per-gate calibration이 매 gate마다 `ApplyGate+Finalize`를 측정해 실제
+  full-run의 deferred monomial batching과 workspace reuse를 반복 과금한 것이
+  원인이다. conversion calibration도 warm process를 측정해 one-shot campaign
+  conversion을 과소평가했다.
+
+이 20개 circuit과 모든 v5 performance 값은 이후 selector의
+**development evidence only**다. 논문 최종 수치나 v6 held-out 평가로
+재사용하지 않는다.
+
+### 17.2 동결할 v6 pre-run rule
+
+`auto_cuda_cuquantum_plan`은 timer 전에 scheduled logical circuit의 gate
+algebra만 한 번 센다.
+
+1. deferred monomial epoch와 affine phase compiler가 모두 enabled이고
+   signed-monomial gate가 strict majority이면 `block_sparse_cuda`와
+   planned layout을 선택한다.
+2. 그 외와 정확한 tie는 `dense_cuquantum`과 identity layout을 선택한다.
+3. 선택 후 실제 child backend를 직접 반환한다. runtime per-gate selector와
+   host-staged conversion은 모두 0회다.
+4. 선택 O(\(N\)) 비용은 primary runtime 밖의 transformation preprocessing에
+   명시적으로 포함한다.
+5. policy id, gate counts, selected backend/layout, scheduled semantic digest는
+   execution-policy digest와 timed/correctness/support replay seal에 포함한다.
+
+이 규칙은 등록한 네 workload family용 conservative gate-mix rule이다.
+모든 signed-monomial gate가 임의 layout에서 deferred fast path를 탄다는
+일반적 주장은 하지 않는다.
+
+### 17.3 v6 test-set 봉인
+
+selector 코드와 threshold를 먼저 immutable implementation commit C0로
+봉인한다. C0 SHA에서 domain-separated SHA-256으로 새 5개 instance seed와
+campaign seed를 생성하고, v5/reference/calibration seed 전체와 충돌하지
+않음을 검증한 뒤 config-only commit C1에 고정한다. C0 이후 selector나
+threshold가 바뀌면 seed set을 폐기하고 새 C0에서 다시 파생한다.
+
+v6 acceptance gate는 변경하지 않는다.
+
+- 4 families × 5 unseen circuits × 5 batches = 100 paired contexts
+- 300 timed records, 300 correctness replay, 300 support replay
+- overall와 family별 median gap \(\le 5\%\), P95 gap \(\le 10\%\)
+- relative-\(L_2\le10^{-5}\), exact-support agreement, false zero 0
+- selector replay digest 일치, conversion/representation conversion 0
+- clock mismatch/throttle 0, complete hash/inventory chain
+
+v6 결과를 본 뒤 같은 seed에서 rule을 조정하지 않는다. 실패하면 그대로
+HOLD하고 다음 rule은 다시 새 development/test split에서 평가한다.
+
+### 17.4 논문과 그림의 단일 독자-facing 축
+
+최종 논문은 하나의 `paper/main.tex`만 유지하며 평가의 상위 용어를 다음
+세 개로 제한한다.
+
+- **Accuracy:** relative-\(L_2\), support agreement, false zero
+- **Runtime:** milliseconds, lower is better
+- **Throughput:** million gates/s, higher is better
+
+Figure 3은 네 workload row를 동일 순서로 정렬한다. Runtime은 log 축,
+Throughput은 linear 축을 사용하고, 자동 생성 scientific tick이나 근거 없는
+CI/error bar를 넣지 않는다. 내부 용어인 oracle/regret/OOD/certificate/controller는
+본문의 독자-facing plot label에서 제거하고 필요한 방법론·감사 설명에만
+국한한다. 새 v6 실측 summary가 PROMOTE되기 전에는 canonical PDF를
+synthetic 또는 v5 HOLD macro로 덮어쓰지 않는다.

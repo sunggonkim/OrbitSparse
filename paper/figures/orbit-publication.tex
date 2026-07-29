@@ -1,0 +1,54 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    stage/.style={
+      draw=OrbitGray,
+      line width=0.75pt,
+      rounded corners=1.5pt,
+      minimum height=14mm,
+      text width=0.155\textwidth,
+      align=center,
+      inner sep=3pt
+    },
+    flow/.style={-{Latex[length=2mm,width=1.4mm]},draw=OrbitBlue,line width=1pt},
+    rollback/.style={-{Latex[length=2mm,width=1.4mm]},draw=OrbitOrange,densely dashed,line width=0.9pt}
+  ]
+    \node[stage,fill=OrbitPaleBlue] (old) {
+      \textbf{1. Snapshot}\\[-0.2mm]
+      sorted \(S_g\), payload,\\inverse, logical frame};
+    \node[stage,fill=white,right=4.5mm of old] (enumerate) {
+      \textbf{2. Complete orbit}\\[-0.2mm]
+      canonical key; enumerate\\all 2/4 block members};
+    \node[stage,fill=white,right=4.5mm of enumerate] (execute) {
+      \textbf{3. Execute}\\[-0.2mm]
+      load present members;\\supply certified zeros};
+    \node[stage,fill=OrbitPaleOrange,right=4.5mm of execute] (scan) {
+      \textbf{4. Witness}\\[-0.2mm]
+      component-wise output\\scan and compaction};
+    \node[stage,fill=OrbitPaleBlue,right=4.5mm of scan] (new) {
+      \textbf{5. Commit}\\[-0.2mm]
+      atomically expose\\generation \(S_{g+1}\)};
+
+    \draw[flow] (old) -- (enumerate);
+    \draw[flow] (enumerate) -- (execute);
+    \draw[flow] (execute) -- (scan);
+    \draw[flow] (scan) -- (new);
+
+    \node[draw=OrbitOrange,fill=OrbitPaleOrange,rounded corners=1.2pt,
+      align=center,font=\footnotesize,text width=0.37\textwidth]
+      (failure) at ($(execute.south)+(0,-12mm)$)
+      {allocation, kernel, scan, or validation failure:\\publish nothing; generation \(g\) remains authoritative};
+    \draw[rollback] (scan.south) |- (failure.east);
+    \draw[rollback] (failure.west) -| (old.south);
+
+    \node[font=\footnotesize,text=OrbitBlue,anchor=south]
+      at ($(old.north)!0.5!(new.north)+(0,1.6mm)$)
+      {immutable source generation \hfill private candidate generation};
+  \end{tikzpicture}
+  \caption{\textbf{Generation-bound exact publication.}  Gate execution
+  consumes an immutable support snapshot, materializes every member of each
+  complete orbit, witnesses the values actually produced, and commits IDs,
+  payload, and index together.  Failures cannot expose a partial state.}
+  \label{fig:orbit-publication}
+\end{figure*}

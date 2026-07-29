@@ -37,7 +37,7 @@ except ImportError:  # Direct execution adds this script's directory to sys.path
     )
 
 
-PORTFOLIO_SCHEMA_VERSION = 1
+PORTFOLIO_SCHEMA_VERSION = 2
 CALIBRATION_SCHEMA_VERSION = 3
 CONVERSION_INPUT_SCHEMA_VERSION = 1
 CONVERSION_RECORD_TYPE = "cuda_custatevec_conversion_raw"
@@ -46,16 +46,29 @@ PORTFOLIO_KIND = "sparseq.auto-calibration-portfolio"
 CALIBRATION_KIND = "sparseq.auto-calibration"
 SPARSE_BACKEND = "block_sparse_cuda"
 DENSE_BACKEND = "dense_cuquantum"
-GATE_TIMING_SCOPE = "host_wall_Backend::ApplyGate"
+GATE_TIMING_SCOPE = (
+    "host_wall_Backend::ApplyGate_plus_Backend::Finalize"
+)
 CONVERSION_TIMING_SCOPE = (
     "host_wall_CudaBackend::ExportState_plus_"
     "CuStateVecBackend::Initialize_plus_ImportState"
 )
 PRODUCTION_WARMUPS = 10
 PRODUCTION_SAMPLES = 100
+CONVERSION_AGGREGATIONS = frozenset({
+    "p50_of_complete_case_p50_ns",
+    "conservative_max_case_p99_ns",
+})
 
 GATE_DIGEST_PATTERN = re.compile(r"^fnv1a64-gate-v1:[0-9a-f]{16}$")
 STATE_DIGEST_PATTERN = re.compile(r"^fnv1a64:[0-9a-f]{16}$")
+QUBIT_PATTERN = re.compile(r"^(0|[1-9][0-9]*)$")
+ALGEBRA_CLASSES = {
+    "signed_monomial",
+    "general_diagonal",
+    "general_monomial",
+    "mixing",
+}
 
 STRING_COMMON_FIELDS = (
     "precision",
@@ -91,12 +104,15 @@ POLICY_FIELDS = (
     "block_phase_frame",
     "active_id_orbit_planner",
     "sorted_inverse_publication_fast_path",
+    "gate_scratch_reuse",
     "zero_estimator_shadow",
 )
 COMMON_CURVE_FIELDS = (
     *STRING_COMMON_FIELDS,
     *INTEGER_COMMON_FIELDS,
     *POLICY_FIELDS,
+    "backend_order_protocol",
+    "density_order_protocol",
     "timing_scope",
 )
 CONVERSION_MATCH_FIELDS = (
@@ -107,6 +123,18 @@ CONVERSION_MATCH_FIELDS = (
 EVIDENCE_POLICY_FIELDS = POLICY_FIELDS + (
     "max_deferred_monomial_actions",
 )
+PLAN_PROHIBITED_FIELDS = frozenset({
+    "gate_traces",
+    "elapsed_ns",
+    "timing_scope",
+    "active_blocks",
+    "nonzero_amplitudes",
+    "exact_support_digest",
+    "exact_support_amplitudes",
+    "final_state_amplitudes",
+    "final_state_digest",
+    "portfolio_selector_telemetry",
+})
 
 
 def _reject_duplicate_keys(
@@ -189,6 +217,14 @@ def _canonical_sha256(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def fnv1a64_file(path: Path) -> str:
+    value = 14695981039346656037
+    for byte in path.read_bytes():
+        value ^= byte
+        value = (value * 1099511628211) & ((1 << 64) - 1)
+    return f"fnv1a64:{value:016x}"
+
+
 def _load_object(path: Path, description: str) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"missing {description}: {path}")
@@ -211,9 +247,98 @@ def _require_production_protocol(
         )
 
 
+def _target_qubits(
+    signature: str, qubits: int, arity: int, location: str
+) -> list[int]:
+    if arity not in {1, 2}:
+        raise ValueError(f"{location}: arity must be 1 or 2")
+    tokens = signature.split(",")
+    if len(tokens) != arity or any(
+        QUBIT_PATTERN.fullmatch(token) is None for token in tokens
+    ):
+        raise ValueError(
+            f"{location}: target_signature is not canonical"
+        )
+    targets = [int(token) for token in tokens]
+    if (
+        any(target >= qubits for target in targets)
+        or len(set(targets)) != len(targets)
+    ):
+        raise ValueError(
+            f"{location}: target_signature has an out-of-range or "
+            "duplicate target"
+        )
+    return targets
+
+
+def _control_qubits(
+    signature: str,
+    qubits: int,
+    control_count: int,
+    targets: Sequence[int],
+    location: str,
+) -> list[int]:
+    if control_count == 0:
+        if signature != "none":
+            raise ValueError(
+                f"{location}: zero controls require signature none"
+            )
+        return []
+    entries = signature.split(",")
+    if len(entries) != control_count:
+        raise ValueError(
+            f"{location}: control_signature does not match control_count"
+        )
+    controls: list[int] = []
+    for entry in entries:
+        pieces = entry.split("=")
+        if (
+            len(pieces) != 2
+            or QUBIT_PATTERN.fullmatch(pieces[0]) is None
+            or pieces[1] not in {"0", "1"}
+        ):
+            raise ValueError(
+                f"{location}: control_signature is not canonical"
+            )
+        controls.append(int(pieces[0]))
+    if (
+        any(control >= qubits for control in controls)
+        or len(set(controls)) != len(controls)
+        or set(controls).intersection(targets)
+    ):
+        raise ValueError(
+            f"{location}: control_signature has an out-of-range, "
+            "duplicate, or target-overlapping control"
+        )
+    return controls
+
+
+def cost_class_key(
+    block_bits: int,
+    algebra_class: str,
+    targets: Sequence[int],
+    controls: Sequence[int],
+) -> str:
+    """Return the runtime-compatible deterministic coarse cost-class key."""
+
+    if algebra_class not in ALGEBRA_CLASSES:
+        raise ValueError(f"unsupported algebra_class: {algebra_class}")
+    target_pattern = "".join(
+        "I" if target < block_bits else "E" for target in targets
+    )
+    control_pattern = "".join(
+        "I" if control < block_bits else "E" for control in controls
+    )
+    return (
+        f"sparseq-cost-class-v1:b={block_bits}"
+        f"|a={algebra_class}|r={len(targets)}|t={target_pattern}"
+        f"|c={len(controls)}|u={control_pattern or 'none'}"
+    )
+
+
 def validate_curve(
     curve: object, location: str
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, str, dict[str, Any]]:
     """Validate one executable schema-v3 gate calibration."""
 
     if not isinstance(curve, dict):
@@ -306,16 +431,12 @@ def validate_curve(
     target_signature = _nonempty_string(
         domain, "target_signature", domain_location
     )
-    targets = target_signature.split(",")
-    if (
-        len(targets) != arity
-        or any(not value.isdecimal() for value in targets)
-        or len(set(targets)) != len(targets)
-        or int(targets[0]) != target
-        or any(int(value) >= qubits for value in targets)
-    ):
+    targets = _target_qubits(
+        target_signature, qubits, arity, domain_location
+    )
+    if targets[0] != target:
         raise ValueError(
-            f"{domain_location}: target_signature is not canonical"
+            f"{domain_location}: target_signature does not match target"
         )
     control_count = _nonnegative_integer(
         domain, "control_count", domain_location
@@ -323,11 +444,19 @@ def validate_curve(
     control_signature = _nonempty_string(
         domain, "control_signature", domain_location
     )
-    if control_count == 0 and control_signature != "none":
-        raise ValueError(
-            f"{domain_location}: zero controls require signature none"
-        )
-    _nonempty_string(domain, "algebra_class", domain_location)
+    controls = _control_qubits(
+        control_signature,
+        qubits,
+        control_count,
+        targets,
+        domain_location,
+    )
+    algebra_class = _nonempty_string(
+        domain, "algebra_class", domain_location
+    )
+    key = cost_class_key(
+        block_bits, algebra_class, targets, controls
+    )
     digest = _nonempty_string(
         domain, "gate_semantic_digest", domain_location
     )
@@ -378,7 +507,7 @@ def validate_curve(
             )
         _positive_integer(point, "matched_context_count", point_location)
         previous_ratio = ratio
-    return digest, domain
+    return digest, key, domain
 
 
 def load_curves(
@@ -386,13 +515,13 @@ def load_curves(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if not paths:
         raise ValueError("at least one --curve is required")
-    curves_by_digest: dict[str, dict[str, Any]] = {}
+    curves_by_cost_class: dict[str, dict[str, Any]] = {}
     reference_domain: dict[str, Any] | None = None
     for path in paths:
         curve = _load_object(path, "gate calibration")
-        digest, domain = validate_curve(curve, str(path))
-        if digest in curves_by_digest:
-            raise ValueError(f"duplicate gate curve digest: {digest}")
+        _digest, key, domain = validate_curve(curve, str(path))
+        if key in curves_by_cost_class:
+            raise ValueError(f"duplicate gate cost class: {key}")
         if reference_domain is None:
             reference_domain = domain
         else:
@@ -402,13 +531,143 @@ def load_curves(
                         "gate curves do not share one common "
                         f"platform/build/geometry/policy domain: {field}"
                     )
-        curves_by_digest[digest] = curve
+        sealed_curve = copy.deepcopy(curve)
+        sealed_curve["cost_class_key"] = key
+        curves_by_cost_class[key] = sealed_curve
     if reference_domain is None:
         raise AssertionError("non-empty curve paths produced no domain")
     ordered = [
-        curves_by_digest[digest] for digest in sorted(curves_by_digest)
+        curves_by_cost_class[key]
+        for key in sorted(curves_by_cost_class)
     ]
     return ordered, reference_domain
+
+
+def validate_balanced_curve_evidence(
+    curves: Sequence[Mapping[str, Any]],
+) -> None:
+    for index, curve in enumerate(curves):
+        location = f"curve[{index}]"
+        domain = curve.get("domain")
+        evidence = curve.get("order_evidence")
+        if (
+            not isinstance(domain, dict)
+            or domain.get("backend_order_protocol")
+            != "paired_mirrored_dense_sparse_v1"
+            or domain.get("density_order_protocol")
+            != "seeded_density_permutation_v1"
+            or not isinstance(evidence, dict)
+            or evidence.get("schema")
+            != "balanced-gate-calibration-order-v1"
+            or evidence.get("backend_order_protocol")
+            != "paired_mirrored_dense_sparse_v1"
+            or evidence.get("density_order_protocol")
+            != "seeded_density_permutation_v1"
+        ):
+            raise ValueError(
+                f"{location} lacks sealed balanced order evidence"
+            )
+        points = curve.get("points")
+        if not isinstance(points, list) or not points:
+            raise ValueError(f"{location} has no calibration points")
+        density_count = evidence.get("density_count")
+        if type(density_count) is not int or density_count != len(points):
+            raise ValueError(
+                f"{location} balanced evidence has the wrong density_count"
+            )
+        total_samples_per_backend = 0
+        point_ratios: set[str] = set()
+        for point_index, point in enumerate(points):
+            point_location = f"{location}.points[{point_index}]"
+            if not isinstance(point, dict):
+                raise ValueError(f"{point_location} must be an object")
+            samples = _positive_integer(
+                point, "samples_per_backend", point_location
+            )
+            total_samples_per_backend += samples
+            ratio = _finite_number(
+                point.get("active_block_ratio"),
+                "active_block_ratio",
+                point_location,
+            )
+            point_ratios.add(str(ratio))
+
+        mirrored_cases = evidence.get(
+            "mirrored_case_count_per_density"
+        )
+        representative_count = evidence.get("representative_count")
+        aggregation = curve.get("aggregation")
+        if isinstance(mirrored_cases, dict):
+            if representative_count is not None or (
+                aggregation != "p50_of_matched_context_p50_ns"
+            ):
+                raise ValueError(
+                    f"{location} mixes exact and conservative order evidence"
+                )
+            if set(mirrored_cases) != point_ratios or any(
+                type(count) is not int or count != 1
+                for count in mirrored_cases.values()
+            ):
+                raise ValueError(
+                    f"{location} requires exactly one case per mirrored "
+                    "order and density"
+                )
+            expected_samples = 2 * PRODUCTION_SAMPLES
+            expected_contexts = 2
+        elif type(representative_count) is int and (
+            representative_count >= 2
+        ):
+            if aggregation != (
+                "conservative_min_sparse_p50_max_dense_p50_across_"
+                "frozen_exact_contexts"
+            ):
+                raise ValueError(
+                    f"{location} has unknown conservative aggregation"
+                )
+            digests = evidence.get("exact_gate_semantic_digests")
+            if (
+                not isinstance(digests, list)
+                or len(digests) != representative_count
+                or len(set(digests)) != representative_count
+                or any(
+                    not isinstance(digest, str)
+                    or GATE_DIGEST_PATTERN.fullmatch(digest) is None
+                    for digest in digests
+                )
+            ):
+                raise ValueError(
+                    f"{location} conservative representatives are not "
+                    "uniquely sealed"
+                )
+            expected_samples = (
+                2 * PRODUCTION_SAMPLES * representative_count
+            )
+            expected_contexts = 2 * representative_count
+        else:
+            raise ValueError(
+                f"{location} has an unknown balanced evidence shape"
+            )
+
+        for point_index, point in enumerate(points):
+            assert isinstance(point, dict)
+            if (
+                point.get("samples_per_backend") != expected_samples
+                or point.get("matched_context_count")
+                != expected_contexts
+            ):
+                raise ValueError(
+                    f"{location}.points[{point_index}] has inconsistent "
+                    "sample/context counts"
+                )
+        selected_record_count = curve.get("selected_record_count")
+        if (
+            type(selected_record_count) is not int
+            or selected_record_count != 2 * total_samples_per_backend
+        ):
+            raise ValueError(
+                f"{location} selected_record_count is inconsistent with "
+                "its per-backend samples"
+            )
 
 
 def load_conversion_records(
@@ -571,8 +830,13 @@ def _validate_conversion_record(
 def aggregate_conversion(
     records: Iterable[Mapping[str, Any]],
     reference_domain: Mapping[str, Any],
+    *,
+    aggregation: str = "p50_of_complete_case_p50_ns",
 ) -> dict[str, Any]:
     """Validate and aggregate production conversion measurements."""
+
+    if aggregation not in CONVERSION_AGGREGATIONS:
+        raise ValueError(f"unsupported conversion aggregation: {aggregation}")
 
     by_case: dict[str, list[tuple[int, float, Mapping[str, Any]]]] = (
         defaultdict(list)
@@ -658,9 +922,33 @@ def aggregate_conversion(
         )
 
     p50_ns = percentile(case_medians, 0.50)
+    conservative_ns = max(
+        float(summary["p99_ns"]) for summary in case_summaries
+    )
+    if aggregation == "conservative_max_case_p99_ns":
+        ratio = next(iter(ratios))
+        seeds = {summary["seed"] for summary in case_summaries}
+        state_digests = {
+            summary["source_state_digest"] for summary in case_summaries
+        }
+        if (
+            not math.isclose(ratio, 1.0, rel_tol=0.0, abs_tol=1e-15)
+            or len(case_summaries) < 2
+            or len(seeds) != len(case_summaries)
+            or len(state_digests) != len(case_summaries)
+        ):
+            raise ValueError(
+                "conservative conversion requires full density and at "
+                "least two cases with distinct seeds and source states"
+            )
+    selected_ns = (
+        conservative_ns
+        if aggregation == "conservative_max_case_p99_ns"
+        else p50_ns
+    )
     return {
-        "elapsed_ns": p50_ns,
-        "aggregation": "p50_of_complete_case_p50_ns",
+        "elapsed_ns": selected_ns,
+        "aggregation": aggregation,
         "active_block_ratio": next(iter(ratios)),
         "case_count": len(case_summaries),
         "sample_count": len(all_elapsed),
@@ -668,6 +956,7 @@ def aggregate_conversion(
         "measured_iterations_per_case": PRODUCTION_SAMPLES,
         "percentiles_ns": {
             "p50_of_case_p50": p50_ns,
+            "max_case_p99": conservative_ns,
             "raw_sample_p50": percentile(all_elapsed, 0.50),
             "raw_sample_p99": percentile(all_elapsed, 0.99),
             "raw_sample_p99_9": percentile(all_elapsed, 0.999),
@@ -705,11 +994,11 @@ def _select_evidence_record(path: Path) -> dict[str, Any]:
         value
         for value in candidates
         if isinstance(value, dict)
-        and value.get("record_type") in {"run", "plan"}
+        and value.get("record_type") == "plan"
     ]
     if len(records) != 1:
         raise ValueError(
-            f"{path}: expected exactly one sparseq-run plan/evidence record"
+            f"{path}: expected exactly one sparseq-run --plan-only record"
         )
     return records[0]
 
@@ -733,22 +1022,35 @@ def extract_planned_gate_digests(
     evidence: Mapping[str, Any],
     reference_domain: Mapping[str, Any],
     location: str,
-) -> tuple[list[str], dict[str, Any]]:
+) -> tuple[list[str], list[str], dict[str, Any]]:
     """Extract the final scheduled-and-layout-transformed gate order."""
 
     if type(evidence.get("schema_version")) is not int or (
         evidence["schema_version"] != 1
     ):
         raise ValueError(f"{location}: unsupported evidence schema_version")
-    if evidence.get("record_type") not in {"run", "plan"}:
-        raise ValueError(f"{location}: unsupported evidence record_type")
-    if "status" in evidence and evidence.get("status") != "PASS":
-        raise ValueError(f"{location}: schedule evidence did not PASS")
-    if evidence.get("record_type") == "run":
-        false_zero = evidence.get("structural_false_zero_events")
-        if type(false_zero) is not int or false_zero != 0:
+    if evidence.get("record_type") != "plan":
+        raise ValueError(
+            f"{location}: schedule evidence must come from --plan-only"
+        )
+    if evidence.get("status") != "PASS":
+        raise ValueError(f"{location}: plan evidence did not PASS")
+    for field in evidence:
+        if field in PLAN_PROHIBITED_FIELDS or field.endswith("_elapsed_ns"):
             raise ValueError(
-                f"{location}: run evidence has structural false-zero events"
+                f"{location}: plan evidence contains prohibited dynamic "
+                f"field {field}"
+            )
+    for field, expected in (
+        ("backend_constructed", False),
+        ("backend_initialized", False),
+        ("gates_executed", 0),
+        ("state_observations", 0),
+        ("calibration_digest", None),
+    ):
+        if evidence.get(field) != expected:
+            raise ValueError(
+                f"{location}: plan-only proof field {field} is invalid"
             )
 
     for field in ("precision", "qubits", "block_bits"):
@@ -770,6 +1072,9 @@ def extract_planned_gate_digests(
         "hostname": "hostname",
         "git_sha": "git_sha",
         "version": "version",
+        "compiler": "compiler",
+        "build_type": "build_type",
+        "power_profile": "power_profile",
         "compiled_cuda_architectures": "compiled_cuda_architectures",
         "cuda_runtime_version": "cuda_runtime_version",
         "cuda_driver_version": "cuda_driver_version",
@@ -811,14 +1116,17 @@ def extract_planned_gate_digests(
             f"{location}.planned_gate_semantic_digests",
         )
 
-    traces_value = evidence.get("gate_traces")
+    traces_value = evidence.get("planned_gates")
     traced: list[str] | None = None
+    traced_cost_classes: list[str] | None = None
     if traces_value is not None:
         if not isinstance(traces_value, list) or not traces_value:
-            raise ValueError(f"{location}: gate_traces must be non-empty")
-        indexed: list[tuple[int, str]] = []
+            raise ValueError(f"{location}: planned_gates must be non-empty")
+        indexed: list[tuple[int, str, str]] = []
+        qubits = int(reference_domain["qubits"])
+        block_bits = int(reference_domain["block_bits"])
         for trace_index, trace in enumerate(traces_value):
-            trace_location = f"{location}.gate_traces[{trace_index}]"
+            trace_location = f"{location}.planned_gates[{trace_index}]"
             if not isinstance(trace, dict):
                 raise ValueError(f"{trace_location}: trace must be an object")
             index = _nonnegative_integer(trace, "gate_index", trace_location)
@@ -829,13 +1137,47 @@ def extract_planned_gate_digests(
                 raise ValueError(
                     f"{trace_location}: non-canonical gate digest"
                 )
-            indexed.append((index, digest))
+            target_signature = _nonempty_string(
+                trace, "target_signature", trace_location
+            )
+            target_tokens = target_signature.split(",")
+            targets = _target_qubits(
+                target_signature,
+                qubits,
+                len(target_tokens),
+                trace_location,
+            )
+            control_signature = _nonempty_string(
+                trace, "control_signature", trace_location
+            )
+            control_count = (
+                0
+                if control_signature == "none"
+                else len(control_signature.split(","))
+            )
+            controls = _control_qubits(
+                control_signature,
+                qubits,
+                control_count,
+                targets,
+                trace_location,
+            )
+            algebra_class = _nonempty_string(
+                trace, "algebra_class", trace_location
+            )
+            key = cost_class_key(
+                block_bits, algebra_class, targets, controls
+            )
+            indexed.append((index, digest, key))
         indexed.sort()
-        if [index for index, _ in indexed] != list(range(len(indexed))):
+        if [index for index, _, _ in indexed] != list(
+            range(len(indexed))
+        ):
             raise ValueError(
                 f"{location}: gate trace indices are not contiguous"
             )
-        traced = [digest for _, digest in indexed]
+        traced = [digest for _, digest, _ in indexed]
+        traced_cost_classes = [key for _, _, key in indexed]
         if len(traced) != trace_reserve:
             raise ValueError(
                 f"{location}: incomplete post-schedule gate trace horizon"
@@ -854,6 +1196,19 @@ def extract_planned_gate_digests(
         raise ValueError(
             f"{location}: planned horizon differs from gate_trace_reserve"
         )
+    if traced_cost_classes is None:
+        raise ValueError(
+            f"{location}: schema-v2 sealing requires full planned_gates "
+            "to derive cost classes"
+        )
+    direct_cost_classes = evidence.get("planned_gate_cost_class_keys")
+    if (
+        not isinstance(direct_cost_classes, list)
+        or direct_cost_classes != traced_cost_classes
+    ):
+        raise ValueError(
+            f"{location}: planned cost-class horizon is missing or changed"
+        )
 
     execution_digest = _nonempty_string(
         evidence, "execution_circuit_semantic_digest", location
@@ -870,9 +1225,10 @@ def extract_planned_gate_digests(
         "gate_schedule": evidence.get("gate_schedule"),
         "wire_layout": evidence.get("wire_layout"),
         "wire_layout_digest": evidence.get("wire_layout_digest"),
+        "platform_digest": evidence.get("platform_digest"),
         "gate_count": len(sequence),
     }
-    return sequence, schedule_metadata
+    return sequence, traced_cost_classes, schedule_metadata
 
 
 def build_portfolio(
@@ -880,26 +1236,33 @@ def build_portfolio(
     reference_domain: Mapping[str, Any],
     conversion: Mapping[str, Any],
     planned_gate_digests: Sequence[str],
+    planned_gate_cost_class_keys: Sequence[str],
     schedule_metadata: Mapping[str, Any],
     *,
     curve_sha256: Mapping[str, str],
     conversion_sha256: Mapping[str, str],
     schedule_sha256: Mapping[str, str],
 ) -> dict[str, Any]:
-    curve_digests = {
-        str(curve["domain"]["gate_semantic_digest"]) for curve in curves
+    if len(planned_gate_digests) != len(
+        planned_gate_cost_class_keys
+    ):
+        raise ValueError(
+            "planned semantic and cost-class horizons differ in length"
+        )
+    curve_cost_classes = {
+        str(curve["cost_class_key"]) for curve in curves
     }
-    planned_set = set(planned_gate_digests)
-    missing = planned_set.difference(curve_digests)
-    unused = curve_digests.difference(planned_set)
+    planned_set = set(planned_gate_cost_class_keys)
+    missing = planned_set.difference(curve_cost_classes)
+    unused = curve_cost_classes.difference(planned_set)
     if missing:
         raise ValueError(
-            "planned horizon contains uncalibrated gate signatures: "
+            "planned horizon contains uncalibrated cost classes: "
             + ", ".join(sorted(missing))
         )
     if unused:
         raise ValueError(
-            "portfolio contains curves unused by the bound horizon: "
+            "portfolio contains cost classes unused by the bound horizon: "
             + ", ".join(sorted(unused))
         )
 
@@ -926,6 +1289,9 @@ def build_portfolio(
         "curves": list(curves),
         "conversion": conversion_evidence,
         "planned_gate_semantic_digests": list(planned_gate_digests),
+        "planned_gate_cost_class_keys": list(
+            planned_gate_cost_class_keys
+        ),
         "schedule_evidence": dict(schedule_metadata),
         "input_sha256": {
             "curve_files": dict(sorted(curve_sha256.items())),
@@ -978,11 +1344,30 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="one sparseq-run plan/evidence JSON or JSONL record",
     )
+    parser.add_argument(
+        "--conversion-aggregation",
+        choices=sorted(CONVERSION_AGGREGATIONS),
+        default="p50_of_complete_case_p50_ns",
+        help=(
+            "conversion scalar policy; conservative_max_case_p99_ns "
+            "delays one-way switching"
+        ),
+    )
+    parser.add_argument(
+        "--require-balanced-calibration",
+        action="store_true",
+        help="require sealed mirrored-backend and density-order evidence",
+    )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument(
         "--source-root",
         type=Path,
         help="store portable relative input labels and reject outsiders",
+    )
+    parser.add_argument(
+        "--platform-profile",
+        type=Path,
+        help="bind plan evidence to this exact platform profile",
     )
     return parser.parse_args()
 
@@ -993,18 +1378,39 @@ def main() -> int:
         raise NotADirectoryError(f"invalid --source-root: {args.source_root}")
 
     curves, reference_domain = load_curves(args.curve)
+    if args.require_balanced_calibration:
+        validate_balanced_curve_evidence(curves)
     conversion_records = load_conversion_records(
         args.conversion_jsonl, source_root=args.source_root
     )
     conversion = aggregate_conversion(
-        conversion_records, reference_domain
+        conversion_records,
+        reference_domain,
+        aggregation=args.conversion_aggregation,
     )
     evidence = _select_evidence_record(args.schedule_evidence)
-    planned_gate_digests, schedule_metadata = (
-        extract_planned_gate_digests(
-            evidence, reference_domain, str(args.schedule_evidence)
-        )
+    if args.platform_profile is not None:
+        if not args.platform_profile.is_file():
+            raise FileNotFoundError(
+                f"missing platform profile: {args.platform_profile}"
+            )
+        expected_platform_digest = fnv1a64_file(args.platform_profile)
+        if evidence.get("platform_digest") != expected_platform_digest:
+            raise ValueError(
+                "schedule plan platform digest differs from "
+                "--platform-profile"
+            )
+    (
+        planned_gate_digests,
+        planned_gate_cost_class_keys,
+        schedule_metadata,
+    ) = extract_planned_gate_digests(
+        evidence, reference_domain, str(args.schedule_evidence)
     )
+    if args.platform_profile is not None:
+        schedule_metadata["platform_profile_sha256"] = sha256_file(
+            args.platform_profile
+        )
 
     curve_hashes = _hash_inputs(args.curve, args.source_root)
     conversion_hashes = _hash_inputs(
@@ -1018,6 +1424,7 @@ def main() -> int:
         reference_domain,
         conversion,
         planned_gate_digests,
+        planned_gate_cost_class_keys,
         schedule_metadata,
         curve_sha256=curve_hashes,
         conversion_sha256=conversion_hashes,

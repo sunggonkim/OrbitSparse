@@ -2,26 +2,30 @@
   \centering
   \begin{tikzpicture}[
       font=\footnotesize,
-      active/.style={draw,rounded corners,align=center,minimum height=9mm,
+      nonzero/.style={draw,line width=0.55pt,rounded corners,align=center,minimum height=9mm,
                      text width=19mm,fill=black!8},
-      absent/.style={draw,dashed,rounded corners,align=center,minimum height=9mm,
+      zero/.style={draw,line width=0.55pt,dashed,rounded corners,align=center,minimum height=9mm,
                      text width=19mm},
-      op/.style={draw,circle,align=center,minimum size=10mm,fill=white},
+      op/.style={draw,line width=0.55pt,rounded corners,align=center,minimum height=22mm,
+                     text width=12mm,fill=white},
       flow/.style={-{Latex[length=1.8mm]},thick}]
-    \node[active] (in0) {active input\\block $j$};
-    \node[absent,below=3mm of in0] (in1) {absent input\\block $j\oplus2^{t-b}$};
+    \node[nonzero] (in0) {input block A\\nonzero};
+    \node[zero,below=3mm of in0] (in1) {input block B\\zero};
     \coordinate (inmid) at ($(in0)!0.5!(in1)$);
-    \node[op,right=7mm of inmid] (gate) {$U_O$};
-    \node[active,right=7mm of gate,yshift=6mm] (out0) {possibly nonzero\\output $j$};
-    \node[active,below=3mm of out0] (out1) {possibly nonzero\\partner output};
-    \draw[flow] (in0) -- (gate);
-    \draw[flow] (in1) -- (gate);
-    \draw[flow] (gate) -- (out0);
-    \draw[flow] (gate) -- (out1);
+    \node[op,anchor=west] (gate) at ($(inmid)+(18mm,0)$) {gate};
+    \node[nonzero,right=7mm of gate,yshift=6mm] (out0) {output A\\compute};
+    \node[nonzero,below=3mm of out0] (out1) {output B\\compute};
+    \coordinate (gate-in-a) at ($(gate.west)+(0,6mm)$);
+    \coordinate (gate-in-b) at ($(gate.west)+(0,-6mm)$);
+    \coordinate (gate-out-a) at ($(gate.east)+(0,6mm)$);
+    \coordinate (gate-out-b) at ($(gate.east)+(0,-6mm)$);
+    \draw[flow] (in0.east) -- (gate-in-a);
+    \draw[flow] (in1.east) -- (gate-in-b);
+    \draw[flow] (gate-out-a) -- (out0.west);
+    \draw[flow] (gate-out-b) -- (out1.west);
   \end{tikzpicture}
-  \caption{Orbit-safe pruning for a target outside the block.  An active block
-  and an absent partner form one input orbit, and $U_O$ may populate either
-  output.  The dashed block is therefore not safe to skip by itself; the whole
-  orbit is omitted only when both inputs are absent.}
+  \caption{A gate can make a zero block nonzero when another affected input is
+  nonzero.  Therefore \system computes both outputs unless both inputs are
+  zero.}
   \label{fig:orbit-safety}
 \end{figure}

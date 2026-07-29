@@ -1,57 +1,48 @@
+\ifdefined\OrbitSparseDesignFigureConsolidated
+\else
 \begin{figure*}[t]
   \centering
   \begin{tikzpicture}[
-      font=\footnotesize,
-      stage/.style={draw=black!75,line width=0.4pt,rounded corners=0.9mm,
-                    minimum height=23mm,text width=23.5mm,align=center,
-                    inner sep=1.2mm},
-      route/.style={draw=black!75,line width=0.4pt,rounded corners=0.9mm,
-                    minimum height=23mm,text width=25.5mm,align=center,
-                    inner sep=1.2mm,fill=orange!10},
-      data/.style={-{Latex[length=1.7mm]},line width=0.65pt,
-                   draw=black!80},
-      proof/.style={-{Latex[length=1.7mm]},densely dashed,
-                    line width=0.6pt,draw=black!80},
-      stepnum/.style={circle,draw=black,fill=black,text=white,
-                      minimum size=4.5mm,inner sep=0.8pt,
-                      font=\footnotesize\bfseries}]
-    \node[stage,fill=blue!7] (contract)
-      {\textbf{Rational contract}\\
-       exact or $p/q$\\policy digest};
-    \node[stage,fill=green!8,right=1.8mm of contract] (mass)
-      {\textbf{Mass interval}\\
-       state norm lower\\removed mass upper};
-    \node[stage,fill=purple!7,right=1.8mm of mass] (authority)
-      {\textbf{Authority}\\
-       exact certificate or\\admitted receipt};
-    \node[stage,fill=yellow!12,right=1.8mm of authority] (rank)
-      {\textbf{Cost-only rank}\\
-       density + locality\\charged calibration};
-    \node[route,right=1.8mm of rank] (portfolio)
-      {\textbf{Execution route}\\
-       exact orbit\\admitted projection\\one-way dense};
-    \node[stage,fill=red!6,right=1.8mm of portfolio] (publish)
-      {\textbf{Atomic outcome}\\
-       state/receipt commit\\or veto to exact};
+      x=1cm,y=1cm,font=\footnotesize,
+      stagebox/.style={draw=OrbitGray,line width=0.55pt,rounded corners=0.9mm,
+                      fill=OrbitBlue!6,minimum height=15mm,text width=36mm,
+                      align=center,inner sep=1.4mm},
+      compare/.style={stagebox,fill=OrbitGray!6,text width=42mm},
+      result/.style={draw=OrbitGray,line width=0.55pt,rounded corners=0.9mm,
+                     minimum height=13mm,text width=37mm,align=center,
+                     inner sep=1.3mm},
+      flow/.style={-{Latex[length=1.8mm]},line width=0.8pt,draw=OrbitGray},
+      note/.style={draw=OrbitGray,line width=0.45pt,densely dashed,
+                   rounded corners=0.8mm,fill=OrbitGray!4,
+                   text width=132mm,minimum height=14mm,
+                   align=center,inner sep=1.3mm}]
 
-    \node[stepnum] at (contract.north west) {1};
-    \node[stepnum] at (mass.north west) {2};
-    \node[stepnum] at (authority.north west) {3};
-    \node[stepnum] at (rank.north west) {4};
-    \node[stepnum] at (portfolio.north west) {5};
-    \node[stepnum] at (publish.north west) {6};
+    \node[stagebox] (facts) at (-5.25,0.72)
+      {\textbf{1. Read current facts}\\
+       nonzero blocks and owners\\next gates and fixed cost settings};
+    \node[compare] (cost) at (0,0.72)
+      {\textbf{2. Compare both paths}\\
+       memory now + total time over the same gate window\\
+       including movement and conversion};
+    \node[result,fill=OrbitBlue!10] (sparse) at (5.25,1.48)
+      {\textbf{3a. Stay sparse}\\
+       move only nonzero blocks\\then publish the next state};
+    \node[result,fill=OrbitOrange!10] (dense) at (5.25,-0.04)
+      {\textbf{3b. Switch once to dense}\\
+       keep the old state until\\conversion succeeds};
 
-    \draw[proof] (contract) -- (mass);
-    \draw[proof] (mass) -- (authority);
-    \draw[proof] (authority) -- (rank);
-    \draw[proof] (rank) -- (portfolio);
-    \draw[data] (portfolio) -- (publish);
-    \draw[proof] (publish.south) -- ++(0,-3mm) -|
-      node[pos=0.30,below,align=center]{stale generation, nonfinite mass,
-      exhausted budget, or failed publication}
-      (authority.south);
+    \draw[flow] (facts) -- (cost);
+    \draw[flow,draw=OrbitBlue] (cost.north east) -- (sparse.west);
+    \draw[flow,draw=OrbitOrange] (cost.south east) -- (dense.west);
+
+    \node[note] at (0,-1.55)
+      {\textbf{Fairness}\\
+       Current state only; no future outputs.\\
+       Each path pays its own movement and conversion costs.};
   \end{tikzpicture}
-  \caption{The controller separates rational accuracy authority from
-  cost-only ranking, then atomically commits an authorized route or retains exact state.}
+  \caption{Sparse-or-dense decision.  \system reads only current facts,
+  compares both paths over the same gate window, and either stays sparse or
+  switches once to dense; both choices include movement and conversion cost.}
   \label{fig:accuracy-controller}
 \end{figure*}
+\fi

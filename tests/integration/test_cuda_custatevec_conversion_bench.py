@@ -16,7 +16,56 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
-def run_case(binary: Path, precision: str, density: str) -> None:
+def on_off(value: bool) -> str:
+    return "on" if value else "off"
+
+
+def check_help(binary: Path) -> None:
+    completed = subprocess.run(
+        [str(binary), "--help"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    require(completed.returncode == 0, completed.stderr)
+    for option in (
+        "[--trace-orbit-activity on|off]",
+        "[--affine-phase-compiler on|off]",
+        "[--active-id-orbit-planner on|off]",
+    ):
+        require(option in completed.stdout, f"help omitted {option}")
+    require(
+        "trace-orbit-activity=on" in completed.stdout
+        and "affine-phase-compiler=off" in completed.stdout
+        and "active-id-orbit-planner=off" in completed.stdout,
+        "help omitted conversion policy defaults",
+    )
+
+
+def check_invalid_policy(binary: Path) -> None:
+    completed = subprocess.run(
+        [str(binary), "--trace-orbit-activity", "invalid"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    require(completed.returncode == 1, "invalid policy value was accepted")
+    require(
+        "--trace-orbit-activity must be 'on' or 'off'"
+        in completed.stderr,
+        "invalid policy diagnostic is incomplete",
+    )
+
+
+def run_case(
+    binary: Path,
+    precision: str,
+    density: str,
+    *,
+    trace_orbit_activity: bool,
+    affine_phase_compiler: bool,
+    active_id_orbit_planner: bool,
+) -> None:
     environment = dict(os.environ)
     environment["SPARSEQ_POWER_PROFILE"] = "CTEST-SMOKE"
     completed = subprocess.run(
@@ -36,6 +85,12 @@ def run_case(binary: Path, precision: str, density: str) -> None:
             "2",
             "--seed",
             "41",
+            "--trace-orbit-activity",
+            on_off(trace_orbit_activity),
+            "--affine-phase-compiler",
+            on_off(affine_phase_compiler),
+            "--active-id-orbit-planner",
+            on_off(active_id_orbit_planner),
         ],
         text=True,
         capture_output=True,
@@ -86,7 +141,11 @@ def run_case(binary: Path, precision: str, density: str) -> None:
         )
         require(
             record["external_diagonal_support_fast_path"] is True
-            and record["sorted_inverse_publication_fast_path"] is True,
+            and record["sorted_inverse_publication_fast_path"] is True
+            and record["trace_orbit_activity"] is trace_orbit_activity
+            and record["affine_phase_compiler"] is affine_phase_compiler
+            and record["active_id_orbit_planner"]
+            is active_id_orbit_planner,
             "conversion calibration row omitted an exact sparse policy",
         )
         digests = {
@@ -131,8 +190,24 @@ def main() -> int:
         )
     binary = Path(sys.argv[1]).resolve()
     require(binary.is_file(), f"missing benchmark binary: {binary}")
-    run_case(binary, "fp32", "0.5")
-    run_case(binary, "fp64", "1.0")
+    check_help(binary)
+    check_invalid_policy(binary)
+    run_case(
+        binary,
+        "fp32",
+        "0.5",
+        trace_orbit_activity=False,
+        affine_phase_compiler=True,
+        active_id_orbit_planner=False,
+    )
+    run_case(
+        binary,
+        "fp64",
+        "1.0",
+        trace_orbit_activity=True,
+        affine_phase_compiler=False,
+        active_id_orbit_planner=True,
+    )
     print("CUDA/cuStateVec conversion benchmark smoke test passed")
     return 0
 

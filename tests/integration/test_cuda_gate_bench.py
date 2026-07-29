@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -211,6 +212,115 @@ def main() -> int:
             len({row.get("pre_state_digest") for row in case_rows}) == 1,
             f"{case_id}: dense and sparse did not receive the same input state",
         )
+
+    boundary_completed = subprocess.run(
+        [
+            str(benchmark), "--qubits", "8", "--block-bits", "0",
+            "--target", "7", "--gate", "x", "--precision", "fp32",
+            "--warmup", "0", "--iterations", "1",
+            "--trace-orbit-activity", "off",
+            "--certified-support", "on",
+            "--deferred-monomial-epoch", "on",
+            "--affine-phase-compiler", "on",
+            "--measurement-boundary", "apply-gate-finalize",
+            "--dense-backend",
+            "dense_cuquantum" if has_cuquantum else "dense_cuda",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=environment,
+    )
+    require(boundary_completed.returncode == 0, boundary_completed.stderr)
+    boundary_rows = [
+        json.loads(line)
+        for line in boundary_completed.stdout.splitlines()
+        if json.loads(line).get("record_type") == "cuda_gate_raw"
+    ]
+    boundary_dense_backend = (
+        "dense_cuquantum" if has_cuquantum else "dense_cuda"
+    )
+    require(boundary_rows, "boundary-inclusive run emitted no raw rows")
+    require(
+        all(
+            row.get("measurement_boundary")
+            == "apply_gate_then_finalize_v1"
+            and row.get("timing_scope")
+            == "host_wall_Backend::ApplyGate_plus_Backend::Finalize"
+            and row.get("boundary_finalize_invoked") is True
+            and row.get(
+                "post_boundary_metadata_program_actions_pending"
+            )
+            == 0
+            and math.isclose(
+                float(row["elapsed_ns"]),
+                float(row["apply_gate_elapsed_ns"])
+                + float(row["boundary_finalize_elapsed_ns"]),
+                rel_tol=1e-12,
+                abs_tol=1e-6,
+            )
+            for row in boundary_rows
+        ),
+        "boundary-inclusive timing proof is incomplete or inconsistent",
+    )
+    sparse_boundary_rows = [
+        row
+        for row in boundary_rows
+        if row.get("backend") == "block_sparse_cuda"
+    ]
+    dense_boundary_rows = [
+        row
+        for row in boundary_rows
+        if row.get("backend") == boundary_dense_backend
+    ]
+    require(
+        sparse_boundary_rows
+        and all(
+            row.get("data_motion")
+            in {"metadata_program_append", "metadata_affine_compose"}
+            and row.get("metadata_program_actions_pending") == 1
+            and row.get("boundary_finalization_actions") == 1
+            and row.get(
+                "boundary_finalization_metadata_bytes_read"
+            )
+            > 0
+            and row.get(
+                "boundary_finalization_metadata_bytes_written"
+            )
+            > 0
+            and row.get(
+                "boundary_backend_finalization_elapsed_ns"
+            )
+            > 0.0
+            and row.get(
+                "boundary_backend_finalization_elapsed_ns"
+            )
+            <= row.get("boundary_finalize_elapsed_ns") + 1.0
+            for row in sparse_boundary_rows
+        ),
+        "sparse boundary did not preserve and then materialize its append",
+    )
+    require(
+        dense_boundary_rows
+        and all(
+            row.get("metadata_program_actions_pending") == 0
+            and row.get("boundary_finalization_actions") == 0
+            and row.get(
+                "boundary_finalization_metadata_bytes_read"
+            )
+            == 0
+            and row.get(
+                "boundary_finalization_metadata_bytes_written"
+            )
+            == 0
+            and row.get(
+                "boundary_backend_finalization_elapsed_ns"
+            )
+            == 0.0
+            for row in dense_boundary_rows
+        ),
+        "dense boundary fabricated deferred metadata work",
+    )
 
     shadow_completed = subprocess.run(
         [

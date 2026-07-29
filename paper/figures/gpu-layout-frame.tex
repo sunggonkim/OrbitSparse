@@ -1,0 +1,52 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    cell/.style={draw=OrbitGray,line width=0.65pt,minimum height=7.5mm,
+      minimum width=11mm,align=center},
+    box/.style={draw=OrbitGray,line width=0.75pt,rounded corners=1.4pt,
+      align=center,inner sep=3pt},
+    flow/.style={-{Latex[length=1.9mm,width=1.35mm]},draw=OrbitGray,line width=0.85pt}
+  ]
+    \node[anchor=west,font=\footnotesize\bfseries] at (0,1.18)
+      {(a) Packed physical substrate};
+    \node[cell,fill=OrbitBlue!14] (l0) at (0.58,0.48) {ID 1};
+    \node[cell,fill=white,right=0pt of l0] (l1) {ID 2\\absent};
+    \node[cell,fill=OrbitBlue!14,right=0pt of l1] (l2) {ID 5};
+    \node[cell,fill=white,right=0pt of l2] (l3) {ID 6\\absent};
+    \node[anchor=north,font=\footnotesize,text=OrbitGray] at ($(l1.south)!0.5!(l2.south)+(0,-1mm)$)
+      {logical block space};
+
+    \node[box,fill=OrbitPaleBlue,text width=0.14\textwidth]
+      (ids) at (0.87,-0.85) {sorted IDs\\\([1,5]\)};
+    \node[box,fill=OrbitPaleBlue,text width=0.17\textwidth,right=3.5mm of ids]
+      (payload) {contiguous payload\\\([\psi_1\mid\psi_5]\)};
+    \node[box,fill=white,text width=0.13\textwidth,right=3.5mm of payload]
+      (inverse) {ID \(\rightarrow\) packed\\position};
+    \draw[flow] ($(l0.south)!0.5!(l2.south)$) -- ($(payload.north)+(0,0.5mm)$);
+
+    \draw[OrbitLightGray,line width=0.7pt] (6.05,-1.45) -- (6.05,1.45);
+    \node[anchor=west,font=\footnotesize\bfseries] at (6.35,1.18)
+      {(b) Bounded logical frame};
+    \node[box,fill=OrbitPaleOrange,text width=0.16\textwidth]
+      (logical) at (7.22,0.25) {logical request\\block \(x\), phase 0};
+    \node[box,fill=OrbitPaleOrange,text width=0.18\textwidth,right=4mm of logical]
+      (frame) {map \(Mx\oplus c\)\\phase \(i^{p(x)}\)};
+    \node[box,fill=OrbitPaleBlue,text width=0.16\textwidth,right=4mm of frame]
+      (physical) {packed payload\\lookup};
+    \draw[flow,draw=OrbitOrange] (logical) -- (frame);
+    \draw[flow,draw=OrbitOrange] (frame) -- (physical);
+
+    \node[box,draw=OrbitBlue,fill=white,text width=0.28\textwidth]
+      (boundary) at ($(frame.south)+(0,-10mm)$)
+      {mixing, export, dense conversion, unsupported operation, or capacity limit\\
+       \textbf{reconcile frame before the next certificate}};
+    \draw[flow,draw=OrbitBlue] (frame.south) -- (boundary.north);
+  \end{tikzpicture}
+  \caption{\textbf{GPU representation and logical-frame boundary.}
+  Packed IDs make active payload contiguous while an inverse map resolves
+  orbit partners.  Supported phase/permutation operations may remain logical,
+  but every support-changing or external-observation boundary reconciles the
+  frame before exact absence is evaluated.}
+  \label{fig:gpu-layout-frame}
+\end{figure*}

@@ -57,7 +57,7 @@ using sparseq::Precision;
 int failures = 0;
 
 constexpr std::string_view kCalibrationTimingScope =
-    "host_wall_Backend::ApplyGate";
+    "host_wall_Backend::ApplyGate_plus_Backend::Finalize";
 
 class ScopedPowerProfile {
  public:

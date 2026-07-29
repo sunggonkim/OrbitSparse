@@ -1,0 +1,78 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    block/.style={
+      draw=OrbitGray,
+      line width=0.7pt,
+      minimum width=12mm,
+      minimum height=8.5mm,
+      align=center
+    },
+    box/.style={
+      draw=OrbitGray,
+      line width=0.8pt,
+      rounded corners=1.1pt,
+      align=center,
+      inner sep=4pt
+    },
+    flow/.style={
+      -{Latex[length=1.9mm,width=1.3mm]},
+      draw=OrbitGray,
+      line width=0.9pt
+    }
+  ]
+    \node[anchor=west,font=\footnotesize\bfseries] at (-8.1,2.55)
+      {(a) Keep only nonzero blocks};
+    \node[block,fill=OrbitPaleBlue] (b0) at (-7.3,1.82)
+      {\(B_0\)\\nonzero};
+    \node[block,fill=OrbitLightGray!22,right=1.2mm of b0] (b1)
+      {\(B_1\)\\zero};
+    \node[block,fill=OrbitPaleBlue,right=1.2mm of b1] (b2)
+      {\(B_2\)\\nonzero};
+    \node[block,fill=OrbitLightGray!22,right=1.2mm of b2] (b3)
+      {\(B_3\)\\zero};
+    \node[box,fill=white,text width=58mm] (packed) at (-5.0,0.45)
+      {\textbf{Sorted IDs}\quad \([0,2]\)\\[0.5mm]
+       \textbf{Packed values}\quad \([B_0\;\vert\;B_2]\)};
+    \draw[flow,draw=OrbitBlue] (b0.south) -- (packed.north west);
+    \draw[flow,draw=OrbitBlue] (b2.south) -- (packed.north east);
+    \node[anchor=north,text=OrbitGray] at (-5.0,-0.18)
+      {missing ID \(\Rightarrow\) the whole block is exact zero};
+
+    \draw[OrbitLightGray,line width=0.8pt] (-1.25,-0.45) -- (-1.25,2.7);
+
+    \node[anchor=west,font=\footnotesize\bfseries] at (-0.72,2.55)
+      {(b) Process every block a gate can read};
+    \node[box,fill=OrbitPaleOrange,text width=28mm,minimum height=13mm]
+      (lookup) at (0.95,1.45)
+      {\textbf{Look up group}\\up to four input blocks};
+    \node[box,fill=white,text width=24mm,minimum height=13mm]
+      (allzero) at (4.0,1.45)
+      {\textbf{All zero?}\\skip only if yes};
+    \node[box,fill=OrbitPaleBlue,text width=27mm,minimum height=13mm]
+      (compute) at (6.95,1.45)
+      {\textbf{Otherwise compute}\\every output block};
+    \draw[flow] (lookup) -- (allzero);
+    \draw[flow] (allzero) --
+      node[midway,above,yshift=0.8mm,font=\footnotesize] {no} (compute);
+    \draw[flow,draw=OrbitOrange] (allzero.south) -- ++(0,-7mm)
+      node[midway,right,xshift=1mm,font=\footnotesize,text=OrbitOrange]
+      {yes: no output};
+
+    \node[box,fill=white,text width=31mm,minimum height=12mm]
+      (compact) at (6.95,-0.55)
+      {\textbf{Pack next state}\\remove only all-zero outputs};
+    \draw[flow,draw=OrbitBlue] (compute) -- (compact);
+    \node[box,fill=OrbitPaleBlue,text width=34mm,minimum height=12mm]
+      (replace) at (1.75,-0.55)
+      {\textbf{Publish together}\\replace state after success};
+    \draw[flow,draw=OrbitBlue] (compact) -- (replace);
+  \end{tikzpicture}
+  \caption{\textbf{The sparse path saves storage without weakening gate
+  semantics.}  Sorted IDs identify the packed nonzero blocks.  For each
+  independent gate group, the path finds every input block, skips only an
+  all-zero group, computes every required output otherwise, and replaces the
+  current state only after the next packed state is complete.}
+  \label{fig:sparse-path}
+\end{figure*}
