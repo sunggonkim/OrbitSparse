@@ -1,0 +1,42 @@
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      orbit axis,
+      width=0.70\columnwidth,
+      height=3.65cm,
+      xmode=log,
+      xmin=1e-8,
+      xmax=2.2e-5,
+      ymin=0.55,
+      ymax=2.45,
+      xlabel={Maximum relative \(L_2\) error},
+      ytick={1,2},
+      yticklabels={Density path,Complete circuits},
+      xtick={1e-8,1e-7,1e-6,1e-5},
+      xticklabels={\(10^{-8}\),\(10^{-7}\),\(10^{-6}\),\(10^{-5}\)},
+      xmajorgrids=true,
+      ymajorgrids=false,
+      clip=false
+    ]
+      \draw[OrbitOrange,densely dashed,line width=1.1pt]
+        (axis cs:1e-5,0.58) -- (axis cs:1e-5,2.42);
+      \node[anchor=south east,font=\footnotesize,text=OrbitOrange]
+        at (axis cs:1e-5,2.30) {declared limit};
+      \addplot[orbit automatic,only marks]
+        coordinates {(\CExactMaxRelativeLTwo,1)
+                     (\ConfirmationMaxRelativeLTwo,2)};
+      \node[anchor=south west,font=\footnotesize,text=OrbitBlue]
+        at (axis cs:\CExactMaxRelativeLTwo,1.04) {\(3.53{\times}10^{-8}\)};
+      \node[anchor=south west,font=\footnotesize,text=OrbitBlue]
+        at (axis cs:\ConfirmationMaxRelativeLTwo,2.04)
+        {\(1.79{\times}10^{-6}\)};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{\textbf{Complete-state differentials pass with margin.}
+  The density path covers \CExactDifferentials{} comparisons and reports zero
+  false zeros; the circuit artifact covers \ConfirmationReplayRecordCount{}
+  independent replays and \ConfirmationPairedSupportDigestMatches{} paired
+  support matches.}
+  \label{fig:accuracy-summary}
+\end{figure}

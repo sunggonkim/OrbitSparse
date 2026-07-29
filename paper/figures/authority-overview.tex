@@ -1,0 +1,55 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    lane/.style={
+      rounded corners=2pt,
+      line width=0.85pt,
+      minimum height=14mm,
+      text width=0.145\textwidth,
+      align=center,
+      inner sep=3.5pt
+    },
+    semantic/.style={lane,draw=OrbitBlue,fill=OrbitPaleBlue},
+    economic/.style={lane,draw=OrbitOrange,fill=OrbitPaleOrange},
+    result/.style={lane,draw=OrbitGray,fill=white},
+    blueflow/.style={-{Latex[length=2mm,width=1.4mm]},draw=OrbitBlue,line width=1pt},
+    orangeflow/.style={-{Latex[length=2mm,width=1.4mm]},draw=OrbitOrange,line width=1pt}
+  ]
+    \node[anchor=east,font=\footnotesize\bfseries,text=OrbitBlue]
+      at (0.35,0.88) {Correctness authority};
+    \node[semantic] (snapshot) at (2.25,0.88)
+      {stable generation\\support \(S_g\)};
+    \node[semantic] (orbit) at (5.50,0.88)
+      {enumerate and compute\\the complete gate orbit};
+    \node[result] (publish) at (8.75,0.88)
+      {scan produced payload;\\commit exact \(S_{g+1}\)};
+    \draw[blueflow] (snapshot) -- (orbit);
+    \draw[blueflow] (orbit) -- (publish);
+    \node[font=\footnotesize\bfseries,text=OrbitBlue,anchor=south]
+      at ($(orbit.north)!0.5!(publish.north)+(0,1.4mm)$)
+      {only semantic evidence may omit a block};
+
+    \node[anchor=east,font=\footnotesize\bfseries,text=OrbitOrange]
+      at (0.35,-0.88) {Profitability only};
+    \node[economic] (features) at (2.25,-0.88)
+      {density, gate class,\\remaining work};
+    \node[economic] (charge) at (5.50,-0.88)
+      {charge lookup, witness,\\compaction, conversion};
+    \node[result] (choose) at (8.75,-0.88)
+      {choose sparse, materialize,\\or use cuStateVec};
+    \draw[orangeflow] (features) -- (charge);
+    \draw[orangeflow] (charge) -- (choose);
+    \node[font=\footnotesize\bfseries,text=OrbitOrange,anchor=north]
+      at ($(charge.south)!0.5!(choose.south)+(0,-1.4mm)$)
+      {a wrong choice changes time, never state};
+
+    \draw[OrbitGray!60,dashed,line width=0.65pt]
+      (0.52,0) -- (10.20,0);
+  \end{tikzpicture}
+  \caption{\textbf{\system separates semantic authority from economic
+  choice.}  Complete-orbit and produced-payload evidence determine which
+  blocks logically exist.  Cost logic may select among exact executions, but
+  a prediction error can affect runtime only---never the quantum state.}
+  \label{fig:authority-overview}
+\end{figure*}

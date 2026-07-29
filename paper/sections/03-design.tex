@@ -1,329 +1,170 @@
-\long\def\OrbitScaleLegacyDesign{%
-\input{figures/strategy-overview}
-
 \section{Design}
 \label{sec:design}
 
-\paragraph{Overview.}
-\system follows three numbered actions: read the nonzero blocks, run the next
-gate completely, and compare the total cost of the sparse and dense paths.
-Figure~\ref{fig:strategy-overview} then shows one of two outcomes: keep the
-state sparse or switch once to cuStateVec.  Either outcome replaces the state
-only after the new representation is complete.
+\subsection{Overview and invariants}
 
-\subsection{Sparse state}
-\label{sec:design-state}
+\system maintains one committed state generation at a time.  Generation
+\(g\) consists of a sorted support set \(S_g\), packed payloads for exactly
+those blocks, and any logical phase/permutation frame that has not yet been
+materialized.  The design maintains four invariants:
 
-For \(n\) qubits and \(B=2^b\), the logical state contains
-\(L=2^{n-b}\) blocks.  The physical sparse state packs the IDs and values of
-only the \(A\) nonzero blocks.  A sorted list supports deterministic lookup.
-A block absent from this checked list is zero; a listed block without its
-values is an error.
+\begin{enumerate}
+  \item \textbf{Representation.}  A block is absent from \(S_g\) iff every
+        logical amplitude in that block is exactly zero.
+  \item \textbf{Complete input.}  Every executed gate sees all members of
+        each complete orbit; an absent member is supplied as a certified zero.
+  \item \textbf{Witnessed output.}  A candidate output is omitted only after
+        a component-wise scan of the produced payload finds no nonzero value.
+  \item \textbf{Atomic publication.}  \(S_{g+1}\), its payload, and its index
+        become visible together; failure leaves generation \(g\) authoritative.
+\end{enumerate}
 
-The first numbered box in Figure~\ref{fig:state-layout} lists the nonzero IDs and
-values and states that a missing block means zero.
+The first three invariants define correctness authority.  Performance logic
+can select an implementation path or request a dense transition, but cannot
+relax them.  Figure~\ref{fig:orbit-publication} follows one gate from a
+generation-stable snapshot to publication.
 
-\input{figures/state-layout}
+\input{figures/orbit-publication}
 
-\newcommand{\OrbitSparseApproximationDesignAccuracy}{%
-\paragraph{Accuracy rule.}
-Every reported path is exact: a nonzero amplitude is never deliberately
-removed.  The optional, unevaluated API measures approximation using
-Eq.~\ref{eq:fidelity} and accepts a removal only within
-Eq.~\ref{eq:error-ledger}.  Its cumulative bound remains
-Eq.~\ref{eq:error-ledger}; no performance predictor can turn that budget into
-an exact-zero proof.
-}
+\subsection{Complete-orbit certificates}
+\label{sec:design-certificate}
 
-\subsection{Gate execution}
-\label{sec:design-transform}
+\paragraph{Orbit construction.}
+For every stored input block that a gate can touch, the runtime clears the
+external target bits of its block ID to obtain a canonical orbit key.  It
+deduplicates these keys, expands each key over all external-target bit
+patterns, and looks up every resulting block ID.  Internal targets do not add
+block members but do add within-block amplitude partners.  This construction
+handles one- and two-target gates uniformly and prevents the same orbit from
+executing once per stored member.
 
-Each gate follows the second action in Figure~\ref{fig:reordering}: skip the
-work only when every affected input is zero, and otherwise process every input
-block.  Within that exact rule, a permutation or phase-only gate may update
-block IDs and phases without moving values, while a mixing gate gathers and
-executes on all one to four affected blocks.
+The support snapshot is immutable during construction.  A successful lookup
+returns a packed slot and payload belonging to generation \(g\); a confirmed
+miss means exact zero by the representation invariant.  An invalid index,
+stale generation, missing payload for a listed ID, duplicate ID, or non-finite
+value aborts the gate.  Such errors are never reinterpreted as zeros.
 
-\input{figures/reordering}
+\paragraph{Skip and allocation rules.}
+If every member of a block orbit is absent, then every corresponding amplitude
+orbit is zero and Eq.~\ref{eq:safe-skip} authorizes a skip.  Otherwise, the
+runtime supplies zero tiles for absent members and executes the complete dense
+tile.  It allocates capacity for all candidate outputs before launching the
+gate.  Capacity is a safety upper bound rather than a prediction of which
+blocks will survive.
 
-\paragraph{Gates that do not move values.}
-Phase and permutation gates can often update block IDs or phases without
-copying amplitudes.  \system combines compatible updates until the next
-mixing gate, then applies them before processing that gate's complete input
-set.  This optimization changes where values are found; it never permits
-skipping a possibly nonzero input.
+After the kernel, a separate predicate scans every real and imaginary
+component of every candidate output.  Signed zero counts as zero; NaN or
+infinity is an error.  A block enters \(S_{g+1}\) iff this exact scan finds at
+least one nonzero component.  This post-gate witness captures both support
+growth and destructive interference without predicting either.
 
-\newcommand{\OrbitSparseValueMovementDetails}{%
-\subsubsection{Gates that do not move values}
+\paragraph{Soundness.}
+\textbf{Lemma 1 (orbit skip soundness).}
+If generation \(g\) satisfies the representation invariant, skipping an
+orbit under Eq.~\ref{eq:safe-skip} produces the same mathematical output as
+executing the gate on a dense zero orbit.
 
-Write an amplitude index as block ID \(h\) and position \(\ell\) within that
-block.  A gate can avoid value movement only if
+\emph{Proof sketch.}  Complete construction enumerates every amplitude the
+gate matrix can read.  The certificate establishes that the input vector for
+that matrix is the zero vector.  Linearity gives \(U\mathbf{0}=\mathbf{0}\),
+so emitting no output block is equivalent to dense execution. \(\square\)
+
+\textbf{Lemma 2 (generation preservation).}
+If generation \(g\) satisfies the four invariants and one gate completes,
+the published generation \(g+1\) represents the dense gate result.
+
+\emph{Proof sketch.}  Complete orbits partition the gate's amplitude domain.
+Lemma~1 covers skipped orbits.  Every non-skipped orbit is computed in full,
+and the output witness omits exactly those blocks whose produced components
+are all zero.  Atomic publication exposes the complete union of the remaining
+outputs or exposes none of them.  Induction from the basis-state
+initialization proves exact omission for a supported circuit, modulo ordinary
+floating-point roundoff in the executed kernels. \(\square\)
+
+These lemmas permit conservative implementations.  A certificate may fail to
+recognize a zero and execute extra work; it may not declare a possibly
+nonzero member absent.  This asymmetry is why prediction can improve cost but
+never receives deletion authority.
+
+\subsection{Packed GPU substrate}
+\label{sec:design-substrate}
+
+Figure~\ref{fig:gpu-layout-frame} shows the state layout.  The device stores
+strictly increasing logical block IDs and a contiguous payload array in the
+same packed order.  A sparse inverse maps a logical ID to its packed slot.  It
+is built and validated before publication; no \(O(L)\) dense directory is
+required.  Within a stored block, amplitudes remain contiguous and gate
+kernels retain coalesced access.
+
+\input{figures/gpu-layout-frame}
+
+Gate execution uses reusable candidate-ID, candidate-payload, nonzero-flag,
+and compaction-index arrays.  Candidate IDs are canonicalized and ordered
+deterministically.  A prefix sum assigns packed positions only to witnessed
+nonzero outputs; a final kernel writes the new IDs and payloads.  Sort and
+scan may share scratch space because their lifetimes do not overlap.  The old
+arrays remain valid until the new inverse, IDs, payload, and counts all pass
+validation.
+
+This structure exposes three costs.  Sparse inverse lookup grows with active
+blocks and loses locality as partner IDs spread.  Candidate payload can
+temporarily approach the dense state even when the final support is small.
+Finally, compaction reads flags and writes a second packed representation.
+Transactional peak memory therefore includes current state, candidate state,
+metadata, and workspace; Eq.~\ref{eq:sparse-memory} alone is not a peak bound.
+
+\subsection{Logical phase/permutation frame}
+\label{sec:design-frame}
+
+For supported monomial gates, \system can represent a sequence as
 \begin{equation}
-  G\lvert h,\ell\rangle =
-  \omega(h,\ell)
-  \lvert F_H(h,\ell),F_L(h,\ell)\rangle ,
-  \label{eq:block-monomial}
+  \lvert x\rangle \longmapsto
+  i^{p(x)}\lvert Mx\oplus c\rangle,
+  \label{eq:affine-phase-frame}
 \end{equation}
-where \(F_H(h,\ell)=f(h)\) is one-to-one and independent of \(\ell\).
-If \(F_L(h,\ell)=\ell\), values remain in place and
-\(\omega(h,\ell)\) records an exact sign or phase.  X/Y/Z/S and some SWAP
-placements meet these conditions; unknown cases execute the full gate group.
+where \(M\) is invertible over \(\mathrm{GF}(2)\), \(c\) is a bit vector, and
+\(p(x)\) is a bounded phase polynomial modulo four.  A block-local diagonal
+operation may instead update a per-block phase descriptor.  In both cases,
+the payload remains stationary while logical lookup composes with the frame.
 
-Compatible ID and phase changes are combined as
-\begin{equation}
-  \begin{aligned}
-    \lvert x\rangle &\mapsto i^{p(x)}\lvert Mx\oplus c\rangle,\\
-    p(x)&=p_0+\sum_i l_ix_i+
-      2\sum_{i<j}q_{ij}x_ix_j\pmod 4 ,
-  \end{aligned}
-  \label{eq:affine-phase}
-\end{equation}
-where \(M\) is invertible over \(\mathrm{GF}(2)\) and
-\(x\in\{0,1\}^{m}\).  Applying \(E\le1024\) changes separately costs
-\(O(AE)\); the combined form costs \(O(Am)\) after \(O(Em^2)\) setup and
-\(O(m^2)\) storage.  Equation~\ref{eq:affine-phase} is a data-movement
-optimization, not permission to skip a mixing gate.
-}
+The frame does not change correctness authority.  A certificate is evaluated
+in logical coordinates: block IDs and target/control bits are mapped through
+the frame before lookup.  A support-changing gate must see concrete amplitudes
+in its complete orbit, so the runtime reconciles any incompatible frame before
+the mixing kernel.  Export, sampling, conversion, an unsupported gate, and a
+fixed frame-capacity limit are also materialization boundaries.  Reconciliation
+is complete before a new generation is published.
 
-\paragraph{All affected blocks.}
-For any gate that may mix values, the runtime enumerates every block it may
-read or write.  It skips work only under Eq.~\ref{eq:orbit-zero}; otherwise the
-CUDA kernel computes all outputs and reclassifies exact zeros after the gate.
+Phase/permutation queues and affine tracking are prior art
+~\cite{jaques2022,qblaze2025,affinetracker2026,phasepoly2026}.  The relevant
+systems question here is their interaction with physically absent GPU blocks
+and exact output publication.  The artifact validates a block phase frame on
+the isolated external-\(R_z\) path and validates individual signed-unit
+operations.  The standalone multi-gate epoch builder is not connected to the
+evaluated runtime; consequently, this paper makes no fused-epoch performance
+claim.
 
-\subsection{Saving the next state}
-\label{sec:design-execution}
-
-The sparse CUDA path builds the next ID list and values in temporary storage,
-checks finiteness and exact zeros, and replaces the state only when both are
-complete.  A failure discards the temporary result and preserves the previous state.
-The two outcome boxes in Figure~\ref{fig:overview} show this all-or-nothing
-boundary for staying sparse and for switching to cuStateVec.
-
-\input{figures/architecture}
-
-\newcommand{\OrbitSparseEmulatorDesign}{The logical-rank emulator adds one deterministic owner per gate group solely to
-stress this boundary under repeated, stale, missing, or corrupt messages.  It
-does not change the local GPU algorithm and supplies no runtime or network
-result.}
-
-\subsection{Choosing sparse or dense}
-\label{sec:design-controller}
-
-Correctness first limits the legal paths.  Cost then chooses between exact
-sparse execution and cuStateVec over the same upcoming gates.  Both choices must
-preserve every nonzero amplitude.
-\newcommand{\OrbitSparseApproximationDesignFallback}{Approximation
-budget in Eq.~\ref{eq:error-ledger} cannot authorize either a skipped nonzero
-amplitude or an
-illegal conversion (Table~\ref{tab:density-strategy}).}
-
-\input{figures/accuracy-controller}
-
-The third numbered box and two outcomes in
-Figure~\ref{fig:accuracy-controller} show the decision.  The system first
-compares requested bytes,
-\[
-  \begin{aligned}
-    M_s &= A\,M_{\mathrm{block}}+M_{\mathrm{metadata}}(A),\\
-    M_d &= L\,M_{\mathrm{block}} .
-  \end{aligned}
-\]
-If \(M_s\ge M_d\), it switches once to dense and includes both
-representations in the memory total.  Otherwise it compares the same
-\(\min(h,\text{remaining gates})+1\) gate interval, where \(h\) is the fixed
-number of upcoming gates considered.  The comparison includes planning,
-conversion, and finalization, and switches only when the predicted saving
-exceeds the conversion cost.
-
-\input{tables/density-strategy}
-
-\paragraph{Safe automatic choice.}
-Each timing estimate is valid only for the same gate type, precision, block
-size, device, and build.  If an estimate is missing or does not match, the
-system stays on the sparse path.  When it selects the dense path, it clears,
-fills, and checks the new state before releasing the old one; a failed
-conversion therefore leaves the sparse state valid.  The final evaluation runs
-this automatic choice on separate circuits and reports accuracy, runtime, and
-throughput directly.
-}
-
-\section{Design}
-\label{sec:design}
-
-\subsection{Overview}
-
-Figure~\ref{fig:system-overview} shows the complete data path.  \system
-receives an ordered circuit, performs one host-side scan, applies a fixed
-rule, and initializes exactly one GPU representation.  The selected path then
-executes every gate and completes the final state.  State export and checking
-occur afterward.  There is no sparse-to-dense copy in the evaluated design:
-the selected representation exists from setup through completion.
-
-\input{figures/system-overview}
-
-This structure has two useful consequences.  First, the choice cannot observe
-the measured behavior of either path, because it precedes allocation and GPU
-execution.  Second, the Runtime boundary is simple: it includes every
-operation introduced by Automatic that lies on the execution path.
-
-\subsection{Input and gate classification}
-\label{sec:design-input}
-
-The input is a validated list of one- and two-qubit gates in execution order.
-Each gate record contains its kind, target qubit or qubits, optional controls,
-and numeric parameters.  Validation rejects an out-of-range qubit, repeated
-target, malformed control, non-finite parameter, or unsupported gate before a
-GPU state is created.
-
-For the pre-run rule, \system places each supported gate into one of two
-plain categories.
-
-\begin{itemize}
-  \item A \emph{rearrange-or-phase} gate maps every input amplitude to one
-        output position with a possible unit-magnitude phase.  Examples in
-        the evaluated circuits include \(X\), controlled-\(X\), swap, \(Z\),
-        and \(R_z\).  Such a gate can change addresses or phases but cannot
-        turn one nonzero amplitude into two.
-  \item A \emph{mixing} gate forms an output from multiple input amplitudes.
-        Hadamard and general one- or two-qubit matrices fall in this category
-        because they can broaden the set of nonzero values.
-\end{itemize}
-
-This classification is semantic rather than empirical.  It does not query
-the GPU, inspect intermediate state values, or predict a gate's nanosecond
-cost.  A linear scan produces two integers: \(m\), the number of
-rearrange-or-phase gates, and \(N\), the total number of gates.  Its memory
-cost is constant beyond the validated circuit.
-
-\subsection{One fixed choice}
+\subsection{Charged sparse/dense choice}
 \label{sec:design-choice}
 
-The evaluated rule is
-\begin{equation}
-  \operatorname{path}(C)=
-  \begin{cases}
-    \text{sparse path}, & m/N>1/2,\\
-    \text{cuStateVec}, & m/N\leq1/2.
-  \end{cases}
-  \label{eq:choice-rule}
-\end{equation}
-The strict inequality gives a deterministic tie rule.  A circuit and build
-therefore produce the same choice independent of GPU temperature, competing
-load, or run order.  The rule has no fitted coefficients and no hardware
-profile to invalidate when the software is rebuilt.
+Sparse execution is legal whenever the invariants hold, but it is not always
+the profitable representation.  A cost decision may use current active-block
+count, gate class, internal/external targets, candidate expansion, measured
+same-build kernel costs, and remaining gates.  Its action set is deliberately
+limited: continue sparse execution, materialize a frame, compact, or perform a
+one-way exact conversion to cuStateVec.  It cannot mark a block zero.
 
-\input{figures/selection-rule}
+The sparse cost includes orbit construction, inverse lookup, gate kernels,
+witness scans, compaction, and finalization.  The dense alternative includes
+conversion plus the same remaining gate interval.  Conversion allocates and
+zero-fills the full vector, copies every packed block to its logical address,
+synchronizes, validates the complete destination, and only then releases the
+sparse source.  Runtime charges all of this work, while transactional peak
+memory counts both representations and conversion workspace.  A failed copy,
+allocation, or validation leaves the sparse generation unchanged.
 
-Figure~\ref{fig:selection-rule} places the final workloads against the fixed
-boundary.  Reversible and Mixed lie well above 50\% and select sparse;
-QFT and Random lie well below it and select cuStateVec.  These points explain
-the observed choices, not a universal claim that 50\% is optimal.  A new
-circuit near the boundary could favor either direct path.  Section
-~\ref{sec:evaluation} therefore reports both the cost of choosing and the
-direct-path result.
-
-The choice is made before either representation is initialized.  If sparse is
-selected, the system creates a packed nonzero-block state.  If cuStateVec is
-selected, it directly allocates the full vector.  It does not first create a
-sparse state and then copy it.  This avoids an unreported setup advantage for
-either side and matches the measured zero representation-change count.
-
-\subsection{Sparse state representation}
-\label{sec:design-sparse-state}
-
-The sparse path uses two primary device arrays: sorted block IDs and packed
-block values.  IDs are strictly increasing, so a lookup either finds one
-packed position or establishes that the logical block is zero.  Values for a
-stored block remain contiguous; operations inside a block therefore retain
-coalesced access even though the set of logical blocks is sparse.
-
-The current state also owns reusable temporary storage for the next gate:
-candidate IDs, output values, per-block nonzero flags, and compaction
-indices.  Temporary capacity is established before a kernel may alter the
-current representation.  If growth fails, execution reports the allocation
-error and keeps the current state intact.  This is important for production
-correctness but does not add a second semantic state after a successful
-gate.
-
-\input{figures/sparse-path}
-
-The block size balances two costs.  Larger blocks reduce ID and lookup
-overhead but force a gate to process more zero values inside a stored block.
-Smaller blocks expose zero regions more precisely but increase metadata,
-searches, and compaction work.  The final-v7 build fixes the block size before
-the held-out circuits run; Automatic does not tune it per workload.
-
-\subsection{Applying a gate on the sparse path}
-\label{sec:design-sparse-gates}
-
-For each gate, the path processes independent groups of amplitudes.  A
-one-qubit gate on target \(t\) applies
-\begin{equation}
-  \begin{bmatrix}
-    \alpha_i'\\
-    \alpha_{i\oplus2^t}'
-  \end{bmatrix}
-  =
-  U
-  \begin{bmatrix}
-    \alpha_i\\
-    \alpha_{i\oplus2^t}
-  \end{bmatrix}
-  \label{eq:one-qubit-update}
-\end{equation}
-for each index \(i\) whose target bit is zero.  A two-qubit gate analogously
-updates a four-amplitude group.  Block boundaries determine whether the
-members reside together or in partner blocks, but they do not change which
-members are required.
-
-The implementation obtains all groups from stored inputs and canonicalizes a
-group key so that the same group is computed once even when several of its
-inputs are stored.  It derives every partner block number, looks each one up,
-and supplies a zero block only for a confirmed miss.  It then follows
-Eq.~\ref{eq:skip-rule}.  If all inputs are zero, linearity guarantees all
-outputs are zero and no output block is emitted.  Otherwise, a CUDA kernel
-computes the complete group.
-
-Output processing is also exact.  A kernel marks a block nonzero if any real
-or imaginary component compares unequal to zero; signed zero counts as zero,
-whereas a non-finite value makes the run fail rather than disappear.  A
-prefix sum assigns packed output positions, the IDs and values are copied,
-and the ID array is sorted or emitted in canonical order.  Only then does the
-next state replace the current state.
-
-Controlled gates use the same rule.  A group for which the control predicate
-is false copies the corresponding input values unchanged.  A true predicate
-applies the target operation.  The control does not permit the path to skip a
-stored value, and an absent partner is considered zero only after the ID
-lookup completes.
-
-\subsection{cuStateVec path}
-\label{sec:design-dense}
-
-The dense path allocates \(2^n\) complex values, initializes
-\(\lvert0\cdots0\rangle\), and applies the same validated gate order through
-cuStateVec.  Gate parameters and controls are translated directly to the
-library API.  A device synchronization completes the final gate before the
-timer stops.  No sparse metadata, gate-group lookup, or output compaction is
-performed on this path.
-
-The direct cuStateVec baseline invokes this same path without the preceding
-gate-count scan.  Automatic/cuStateVec comparisons therefore isolate the cost
-and benefit of choosing while sharing the dense implementation, gate list,
-precision, completion point, and host-side exclusions.
-
-\subsection{Completion and failure behavior}
-\label{sec:design-failure}
-
-After the last gate, the selected path completes outstanding GPU work and
-exposes a final-state export interface.  Export is outside Runtime because
-both paths use it only for experimental Accuracy checks.  The sparse export
-materializes zeros for absent blocks; the dense export copies the contiguous
-vector.  The same checker then compares either result with the dense CUDA
-reference.
-
-Unsupported input, allocation failure, kernel failure, cuStateVec failure,
-or a non-finite state returns a structured error.  No error is converted into
-a path change, because retrying another path would add an unmeasured trial and
-make failure behavior dependent on partial execution.  Accuracy checking can
-reject a completed record but cannot alter its choice or Runtime.
+The current evidence supports the crossover and this exact transition, but
+not a learned generalization claim.  We therefore evaluate direct sparse and
+direct cuStateVec paths, use the measured crossover to delimit profitability,
+and treat policy quality as future work.  This choice keeps the paper's main
+claim independent of whether a particular heuristic selects the faster path.

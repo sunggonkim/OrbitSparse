@@ -1,47 +1,32 @@
-\long\def\OrbitScaleLegacyConclusion{%
 \section{Conclusion}
 \label{sec:conclusion}
 
-\system tests a simple thesis: exact zero blocks are useful only while they
-reduce total circuit cost.  It executes every gate over all affected blocks
-completely, never lets a performance predictor authorize deletion, and
-provides a checked one-way switch to cuStateVec.  Final-state comparisons
-stay within their error limit; a separate single-gate scan finds no skipped
-nonzero amplitude.
-\ifOrbitSparseAutoPromoted
-Complete-circuit measurements compare automatic execution with cuStateVec-only
-execution, and automatic \system passes the fixed runtime requirement in
-all four families.  Gate throughput comes from those same runs.
-\else
-Automatic \system misses the fixed runtime requirement, so we make no
-automatic speedup claim.  Sparse-only and cuStateVec-only measurements show
-the performance boundary, and gate throughput comes from those same runs.
-\fi
+Sparse state-vector simulation has two inseparable systems challenges.  It
+must omit zero state without allowing a mixing gate to hide a future nonzero,
+and it must save enough work to repay GPU lookup, witnessing, compaction, and
+conversion.  Treating either challenge as a generic sparsity prediction makes
+the correctness boundary unsafe and the performance claim incomplete.
 
-The prototype therefore contributes an exact CUDA path over packed nonzero
-blocks, a checked dense switch that reports switch time and counts both states
-while both exist, and a direct Accuracy, Runtime, and Throughput evaluation
-across four \(q=18\) circuit families---not a universal sparse speedup or a
-distributed-system claim.
-Section~\ref{sec:implementation} defines the reproducible single-Jetson scope.
-The remaining experiments are physical memory high-water marks and,
-separately on Perlmutter, real multi-node execution.
-}
+\system separates the two authorities.  Complete gate-orbit certificates and
+exact post-gate payload witnesses alone permit work or blocks to be omitted.
+A cost model or policy may choose sparse execution, frame materialization, or
+cuStateVec, but a wrong choice can affect only performance.  Packed active
+blocks, deterministic compaction, generation-bound publication, and a checked
+dense transition implement that contract on one GPU.
 
-\section{Conclusion}
-\label{sec:conclusion}
+The evidence shows both its value and its limit.  On the qualified
+planner-off external-\(R_z\) path, 1.5625\% active-block density provides a
+4.22\(\times\) speedup with 98.41\% current and 96.85\% peak requested-memory
+reductions.  At full density, performance falls to 0.352\(\times\) cuStateVec
+and peak requested memory becomes 100.31\% higher.  Complete-circuit results
+further show that density alone is insufficient: gate semantics and support
+evolution determine whether the sparse substrate wins.  All qualified
+full-state differentials pass and no false zero is observed.
 
-\system makes one choice before execution between its nonzero-block sparse path and
-cuStateVec, allocates only that representation, and executes the whole circuit
-on it.  The exact sparse path skips only all-zero input groups.  Runtime
-includes the choice, selected-path setup, every gate, and completion; Accuracy
-checking is separate.
-
-On four held-out \(q=18\) workloads, all 600 complete-state replays pass, no
-nonzero block is missed, and Automatic chooses the lower-median direct path in
-each workload.  Reversible Runtime falls from 6.92 to 2.44 ms and Throughput
-rises from 37.0 to 105.0 thousand gates/s, while QFT and Random retain the
-performance of selected cuStateVec execution.  These results establish a
-clear single-GPU prototype and evaluation contract.  Qubit scaling, imported
-application suites, physical memory comparison, and multi-node performance
-require new experiments rather than extrapolation from the Jetson data.
+The broader implication is that future sparse quantum simulators should not
+ask only how many amplitudes appear to be zero.  They must state exactly what
+semantic evidence authorizes omission and must charge the complete lifetime of
+the representation used to exploit it.  Natural application coverage,
+block-size and mechanism sensitivity, held-out selector regret, physical
+memory telemetry, and multi-GPU execution remain experiments to perform, not
+claims inferred from the present single-GPU artifact.

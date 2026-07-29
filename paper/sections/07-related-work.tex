@@ -1,238 +1,92 @@
-\long\def\OrbitScaleLegacyRelatedWork{%
 \section{Related Work}
 \label{sec:related}
 
-\newcommand{\OrbitSparseRelatedWorkArchive}{%
-\subsection{Quantum and Distributed Simulation}
+Table~\ref{tab:prior-work} compares the closest systems along the axes that
+matter for our claim: the represented object, exactness, GPU execution, and
+the mechanism that authorizes omission.  A missing checkmark is not a claim
+of inferiority; several systems solve a different problem.
 
-Dense simulators optimize state-vector kernels~\cite{quest2019,qsim2020},
-provide vendor and distributed kernels~\cite{cuquantum2026}, or add exascale
-orchestration~\cite{scaleqsim2025}.  Physical multi-rank execution has also
-been demonstrated by gathering circuit regions across MPI ranks
-~\cite{hisvsim2022}.  Orthogonal work reduces the gates sent to those kernels
-through Pauli grouping~\cite{phase2_2026}, fusion
-~\cite{vqcsim2026,dagfusion2026}, regular gate structure~\cite{mera2024},
-compact diagonal gates~\cite{diaq2024}, backend selection~\cite{maestro2025},
-or delayed communication~\cite{lazyqubit2025}.  These dense and communication
-optimizations are complementary.  \system instead evaluates exact
-block-sparse CUDA execution and charges its switch to a dense vendor path.
-
-\subsection{Sparse Quantum Representations}
-
-Sparse simulators already represent fewer amplitudes using queued transforms
-~\cite{jaques2022}, CPU state maps~\cite{qplayer2023}, exact
-index--amplitude pairs in qblaze~\cite{qblaze2025}, branching schedules
-~\cite{grafeyn2024}, or nonzero register entries~\cite{sparqsim2025}.
-Some specialize in chemistry
-~\cite{sparqanalysis2025} or compile a circuit into a tensor network
-~\cite{phasepoly2026}.  Other systems reorder known-zero regions
-~\cite{qgpu2022}, as scoped in Table~\ref{tab:intro-prior}, retain selected
-states~\cite{qstvec2026}, use explicit approximation
-~\cite{sparsevqe2024,hyperion2026}, or switch representation
-~\cite{qrack2023}.  The recent affine-subspace tracker predicts support and
-selects between sparse and full-state execution
-~\cite{affinetracker2026}; other algebraic simulators use sound basis
-changes~\cite{amylunderville2025},
-Clifford or Pauli structure~\cite{clifft2026,pfsr2026}, stabilizer structure
-~\cite{aaronson2004}, or decision diagrams~\cite{limdd2023}.  These methods
-infer structure differently from \system's realized nonzero-block check.
-Thus, exact sparse simulation, GPU zero pruning, affine support tracking, and
-sparse/dense switching are not new individually.  Our bounded distinction is
-the evaluated combination of runtime-checked block-sparse CUDA and a checked
-cuStateVec dense switch that includes conversion time and temporary
-allocations.
-
-Graph-based representations share repeated state~\cite{quidd2003,qmdd2016},
-parallelize graph operations~\cite{mqtdd2022,flatdd2024}, or map them to GPU
-tasks~\cite{bqsim2025}.  Storage-oriented systems tier a full state
-~\cite{snuqs2022}, amortize compression and I/O~\cite{blkqsim2025}, or control
-lossy storage~\cite{bmqsim2025}.  Approximate methods rotate before truncation
-~\cite{bass2026}, trade capacity for error
-~\cite{aalc2018,fullstatecompression2019}, retain a bounded subset
-~\cite{trusts2026,qstvec2026}, or specialize the retained state
-~\cite{swcs2025}.  Top-\(k\) can optimize a different metric
-~\cite{randomtrunc2026}, and sparse-output guarantees do not necessarily cover
-full trajectories~\cite{schwarzvandenest2013}.  We benchmark none of these as
-if they shared our exact-state and timing scope.
-
-\subsection{Cost Ideas from Sparse AI}
-
-Sparse AI hardware shows how layouts can skip encoded zeros
-~\cite{cnvlutin2016}, compress operands~\cite{eie2016,scnn2017}, pack a
-bitmap with its values~\cite{nullhop2019}, or retain selected features
-~\cite{gist2018}.  Prediction is kept separate from correctness in some
-systems~\cite{snapea2018}; others predict useful work
-~\cite{sparsenn2018},~\cite{zap2020},~\cite{seernet2019}, couple prediction
-with placement~\cite{powerinfer2023}, measure recall~\cite{prosparse2025}, or
-include hardware cost~\cite{relu2wins2024}.  Further cost signals come from
-low-rank structure~\cite{rsparse2025}, block budgets~\cite{wisparse2026},
-compact context~\cite{svdcontext2026}, routing~\cite{daws2026}, allocation
-~\cite{was2025}, and scaling laws~\cite{sparsinglaw2025}.  Dynamic masks
-~\cite{dejavu2023,shadowllm2024} and ranked values
-~\cite{cats2024,teal2025,wina2025,larosa2026} are likewise cost hints, not a
-proof that a quantum-state block is zero.
-
-Sparse accelerators also switch layouts~\cite{cdma2017,spartan2021}, intersect
-sparse coordinates~\cite{extensor2019}, co-design format and hardware
-~\cite{sparsetensorcore2019}, expose routing
-~\cite{sigma2020,sparch2020,gamma2021}, or permute data~\cite{gmr2020}.
-Recent systems select among patterns~\cite{minference2024}, stage pruning
-~\cite{spatten2021}, combine reordering and stopping~\cite{s2o2026}, predict
-without retraining~\cite{sparseinfer2025,grasp2025}, or reorder statically
-~\cite{offn2026}.  Residual splitting~\cite{moderatespmm2026}, multi-layer
-reordering~\cite{multilayerreorder2025}, and regular sparsity
-~\cite{sparse24_2021,activation24_2025,
-flexactivationnm2026,realizablenm2026}~\cite{neuronactivationnm2026} refine
-that accounting.  \system borrows only the accounting principle: cost chooses
-between two correct paths, while exact skipping still requires every coupled
-input to be zero.  The paper reports final-state error, complete-circuit
-milliseconds, and gates/s on one GPU; physical multi-node scaling remains
-open.
-}
-
-\newcommand{\OrbitSparseRelatedWorkCondensedArchive}{%
-\paragraph{Dense and distributed simulation.}
-Prior work reduces full-state cost through faster CPU and GPU kernels, vendor
-libraries, and distributed execution
-~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025,hisvsim2022}.
-Circuit-level methods reduce or reorganize gate and communication work
-~\cite{phase2_2026,vqcsim2026,dagfusion2026,mera2024,diaq2024,
-maestro2025,lazyqubit2025}.  These advances complement \system: our measured
-question is when exact block-sparse CUDA beats cuStateVec after including
-conversion cost on one GPU.
-
-\paragraph{Sparse and alternative quantum representations.}
-Sparse and hybrid simulators avoid storing every amplitude, exploit known
-zeros, or change representation as a circuit evolves
-~\cite{jaques2022,qplayer2023,qblaze2025,grafeyn2024,sparqsim2025,
-sparqanalysis2025,phasepoly2026,qgpu2022,qstvec2026,sparsevqe2024,
-hyperion2026,qrack2023,affinetracker2026}.  Algebraic and graph methods expose
-other forms of state structure
-~\cite{amylunderville2025,clifft2026,pfsr2026,aaronson2004,limdd2023,
-quidd2003,qmdd2016,mqtdd2022,flatdd2024,bqsim2025}, while storage and
-approximation methods trade movement, capacity, or error
-~\cite{snuqs2022,blkqsim2025,bmqsim2025,bass2026,aalc2018,
-fullstatecompression2019,trusts2026,swcs2025,randomtrunc2026,
-schwarzvandenest2013}.  \system does not claim these ideas as new; it
-implements a runtime-checked exact sparse path and a checked dense switch,
-including conversion time and simultaneous source--destination requested
-bytes.
-
-\paragraph{Cost lessons from sparse computing.}
-Sparse accelerators show how compressed layouts and routing can avoid work
-~\cite{cnvlutin2016,eie2016,scnn2017,nullhop2019,gist2018,cdma2017,
-spartan2021,extensor2019,sparsetensorcore2019,sigma2020,sparch2020,
-gamma2021,gmr2020}.  Prediction and scheduling research supplies many useful
-cost signals
-~\cite{snapea2018,sparsenn2018,zap2020,seernet2019,powerinfer2023,
-prosparse2025,relu2wins2024,rsparse2025,wisparse2026,svdcontext2026,
-daws2026,was2025,sparsinglaw2025,dejavu2023,shadowllm2024,cats2024,
-teal2025,wina2025,larosa2026}, and recent work expands the available
-patterns and reordering choices
-~\cite{minference2024,spatten2021,s2o2026,sparseinfer2025,grasp2025,
-offn2026,moderatespmm2026,multilayerreorder2025,sparse24_2021,
-activation24_2025,flexactivationnm2026,realizablenm2026,
-neuronactivationnm2026}.  \system adopts one narrow lesson: cost may choose
-between two correct paths, but only the complete zero check may skip a quantum
-gate group.
-}
-
-\paragraph{Dense GPU simulation.}
-CPU, GPU, and distributed state-vector systems make full-state execution fast
-and scalable~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025}.  Their
-kernels remain the right choice once most of the state is nonzero.  \system
-therefore uses cuStateVec as its measured dense path rather than treating dense
-execution as obsolete.
-
-\paragraph{Sparse quantum simulation.}
-Jaques--H\"aner and qblaze provide exact sparse CPU execution; Q-GPU prunes
-known-zero GPU regions; Qrack changes representation; and the affine tracker
-selects sparse or full execution
-~\cite{jaques2022,qblaze2025,qgpu2022,qrack2023,affinetracker2026}.  QPlayer,
-GraFeyn, and SparQSim extend the exact sparse CPU line
-~\cite{qplayer2023,grafeyn2024,sparqsim2025}.  Hyperion provides
-symmetry-restricted exact sparse CUDA for chemistry and a separate approximate
-mode; qstvec retains or truncates states
-~\cite{hyperion2026,qstvec2026}.  BASS truncates after a basis
-change~\cite{bass2026}.  \system's narrower contribution is an exact CUDA path
-that packs only nonzero blocks and a cuStateVec switch that keeps the sparse
-state until the complete copy passes validation.  Timing includes the switch,
-and requested memory counts both states while both exist.
-
-\paragraph{General sparse execution.}
-Sparse processors trade skipped work for lookup and scheduling cost
-~\cite{extensor2019,sigma2020}.  \system applies that lesson only to runtime
-selection; exact-zero checks decide whether a gate may be skipped.
-}
-
-\section{Related Work}
-\label{sec:related}
+\input{tables/prior-work-positioning}
 
 \paragraph{Dense state-vector simulation.}
-QuEST and qsim provide optimized full-state CPU and GPU execution, cuQuantum
-supplies vendor GPU kernels, and ScaleQSIM distributes full-state simulation
-~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025}.  Other systems reduce
-communication through circuit partitioning, gate fusion, or hierarchical
-execution~\cite{hisvsim2022,lazyqubit2025,vqcsim2026,dagfusion2026}.
-\system does not replace this line of work.  It uses cuStateVec as the direct
-dense baseline and chooses it for the measured QFT and Random workloads.
+QuEST and qsim optimize full-state CPU and GPU execution, cuQuantum provides
+vendor GPU kernels, and ScaleQsim and hierarchical simulators aggregate
+devices and nodes
+~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025,hisvsim2022}.  Gate
+fusion, communication-aware scheduling, and storage tiering reduce other parts
+of the dense cost~\cite{vqcsim2026,dagfusion2026,lazyqubit2025,snuqs2022}.
+These systems remain the correct denominator when active support is broad.
+\system uses cuStateVec rather than a weakened in-house dense kernel and
+reports the full-density loss.
 
 \paragraph{Exact sparse quantum simulation.}
-Sparse quantum-state execution predates \system.  Jaques--H\"aner use queued
-transforms, QPlayer stores state values in CPU maps, qblaze uses exact
-index--value arrays, and GraFeyn and SparQSim provide further exact sparse CPU
-designs
-~\cite{jaques2022,qplayer2023,qblaze2025,grafeyn2024,sparqsim2025}.
-Q-GPU skips known-zero regions on a GPU, Qrack provides exact and approximate
-single-GPU representations, and Hyperion supplies an exact sparse CUDA core
-for chemistry together with a separate approximate mode
-~\cite{qgpu2022,qrack2023,hyperion2026}.  DiaQ exploits sparsity in gate
-matrices rather than storing only nonzero state blocks~\cite{diaq2024}.
-\system therefore claims neither sparse state storage nor CUDA zero skipping
-in isolation.
+Sparse state-vector execution predates this work.  Jaques and H{\"a}ner retain
+only nonzero amplitudes and queue transformations; QPlayer uses CPU maps;
+qblaze combines exact index--value state with prediction of profitable queue
+flushes; and GraFeyn exploits sparse branching in hybrid simulation
+~\cite{jaques2022,qplayer2023,qblaze2025,grafeyn2024}.  SparQSim stores only
+realized register entries and provides sparse arithmetic operations
+~\cite{sparqsim2025}.  Sparse VQE and SWCS exploit chemistry structure in exact
+and cutoff-based regimes~\cite{sparsevqe2024,swcs2025}.  These works directly
+rule out any claim that sparse quantum states, exact zero omission, or
+support-aware scheduling are new.
+
+Q-GPU suppresses work on known-zero GPU regions and reorders qubits according
+to circuit involvement~\cite{qgpu2022}.  Hyperion contains an exact sparse
+CUDA chemistry core and a separate approximate SV--MPS mode
+~\cite{hyperion2026}.  Qrack also supports exact and approximate
+representations~\cite{qrack2023}.  GPU sparsity and GPU zero pruning are
+therefore established.  The narrower distinction is an
+exact packed block payload whose runtime omission boundary is a complete gate
+orbit and whose output publication is tied to a scan of the produced payload,
+combined with a charged cuStateVec crossover.  The literature audit treats
+this conjunction as a bounded candidate position, not proof of first-of-kind
+novelty.
+
+\paragraph{Deferred phase and permutation structure.}
+Queued phase/permutation execution appears in the exact sparse line, notably
+Jaques--H{\"a}ner and qblaze~\cite{jaques2022,qblaze2025}.  Phase-polynomial and
+affine representations provide established algebra for composing such
+operations~\cite{phasepoly2026,affinetracker2026}.  The affine tracker also
+uses symbolic support analysis to choose sparse or dense execution.  Our frame
+is not novel as algebra or as a queue.  Its role is to keep a physically
+absent GPU block payload stationary only while logical coordinate mapping,
+complete-orbit lookup, and generation-bound publication remain consistent.
+Because multi-gate frame execution lacks end-to-end evidence, it is not a
+standalone contribution headline.
 
 \paragraph{Approximate and alternative representations.}
-Decision diagrams, tensor networks, retained-state methods, and compressed
-storage reduce state-vector cost through a different representation or an
-explicit accuracy tradeoff
-~\cite{quidd2003,qmdd2016,mqtdd2022,flatdd2024,qstvec2026,
-bass2026,snuqs2022,bmqsim2025}.  BASS changes basis before truncation;
-qstvec retains a bounded set of states; and Qrack exposes both exact and
-approximate modes~\cite{bass2026,qstvec2026,qrack2023}.  These systems answer
-important capacity and fidelity questions.  Our evaluated sparse path instead
-deletes no nonzero amplitude and reports complete-state relative error.
+BASS changes basis and then truncates, BMQSim and amplitude-aware compression
+trade error for memory, and retained-state simulators keep a bounded subset
+~\cite{bass2026,bmqsim2025,aalc2018,fullstatecompression2019,qstvec2026,
+trusts2026}.  Decision diagrams and related graph structures share repeated
+state or operator structure
+~\cite{quidd2003,qmdd2016,mqtdd2022,flatdd2024,bqsim2025}; DiaQ and Mera
+compress gate/operator structure rather than realized state support
+~\cite{diaq2024,mera2024}.  These approaches can be superior when their
+accuracy or structural contract matches the workload.  We do not mix their
+fidelity/runtime points with exact-zero results, and our title and abstract
+exclude the repository's unqualified approximate frontier.
 
-\paragraph{Automatic simulator choice.}
-Automatic selection is also prior art.  Jin et al.\ use pre-simulation affine
-analysis to select sparse or full-state execution; Maestro predicts among
-simulator backends from circuit and hardware features; and Kumaresan et al.\
-benchmark CPU and GPU software backends at runtime
-~\cite{affinetracker2026,maestro2025,kumaresan2026}.  These approaches expose
-different tradeoffs among analysis strength, calibration, and online cost.
-\system's scope is narrower: one fixed gate-count rule chooses before setup
-between an exact nonzero-block CUDA path and cuStateVec, requires neither a
-timing table nor a trial execution, and includes the choice and all
-selected-path setup in Runtime.  The contribution is this integrated contract
-and its held-out measurement, not the general idea of choosing a backend.
-
-\paragraph{General sparse execution.}
-Sparse processors show that compressed layouts save work only while lookup,
-routing, and packing remain cheaper than regular execution
-~\cite{cnvlutin2016,eie2016,scnn2017,extensor2019,sigma2020}.  Sparse
-accelerators also demonstrate that a format optimized for few nonzeros can
-lose when occupancy increases or routing becomes irregular
-~\cite{sparch2020,gamma2021}.  \system applies only that broad systems lesson:
-performance may decide which correct representation runs, but it cannot
-change the rule for retaining a nonzero quantum amplitude.
+\paragraph{Profitability prediction and sparse systems.}
+Automatic backend choice is also established.  Maestro and empirical
+selection systems use circuit and hardware features; affine analysis selects
+representations before execution
+~\cite{maestro2025,kumaresan2026,affinetracker2026}.  In sparse machine
+learning, compressed layouts and coordinate intersection avoid known zeros
+~\cite{cnvlutin2016,eie2016,scnn2017,extensor2019,sigma2020}, while predictors
+and schedulers estimate useful work
+~\cite{snapea2018,zap2020,seernet2019,powerinfer2023,sparseinfer2025,
+grasp2025}.  These systems supply the general lesson that irregular metadata,
+routing, and packing must be charged.  They do not supply exact quantum-zero
+authority: unitary mixing can create support, and prediction error cannot be
+allowed to delete an amplitude.
 
 \paragraph{Positioning.}
-The closest conceptual overlap is the combination of exact sparse execution
-with a pre-run sparse/full decision.  Affine tracking uses stronger symbolic
-analysis to expose compact structure~\cite{affinetracker2026}; Q-GPU and
-Hyperion demonstrate GPU-side sparsity~\cite{qgpu2022,hyperion2026}; and
-cuStateVec supplies the optimized full-state path~\cite{cuquantum2026}.
-\system contributes a different point in this space: a minimal static rule,
-one selected allocation, a complete affected-block CUDA implementation, and a
-final-v7 evaluation whose reader-facing outputs are only Accuracy, Runtime,
-and Throughput.  Multi-node scaling and broad application-suite coverage
-remain outside the present comparison.
+Prior work covers every component in isolation: sparse states, GPU zero
+suppression, queued transforms, affine support analysis, vendor dense kernels,
+and backend selection.  \system's contribution is the measured systems
+contract that composes them without sharing authority.  Complete-orbit and
+payload certificates alone determine logical absence; profitability logic can
+only choose among exact actions; and the evaluation charges the representation
+costs needed to expose both the low-density gain and full-density loss.

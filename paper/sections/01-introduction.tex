@@ -1,198 +1,108 @@
-\long\def\OrbitScaleLegacyIntroduction{%
 \section{Introduction}
 \label{sec:introduction}
 
-Classical simulation is essential for debugging quantum programs, validating
-compiler transformations, and checking NISQ hardware~\cite{preskill2018}.
-Yet an \(n\)-qubit state contains \(2^n\) amplitudes: complex64 requires
-8\,TiB at 40 qubits and 8\,PiB at 50.  Vectorized, GPU, and distributed
-simulators reduce execution time and aggregate memory
-~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025}, but a conventional
-state vector still allocates every amplitude.
+State-vector simulation remains a basic tool for debugging quantum programs,
+validating compiler transformations, and checking hardware results
+~\cite{preskill2018}.  Its scaling law is unforgiving: an \(n\)-qubit state
+contains \(2^n\) complex amplitudes.  Optimized CPU, GPU, and distributed
+simulators make dense execution highly efficient
+~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025}, but they do not change
+the requirement to reserve and process the full state.
 
-Exact sparsity changes the allocation law only while two conditions hold.
-First, the simulator may omit a block only after proving that every amplitude
-the next gate could read is zero.  A missing lookup entry alone is not such a
-proof: a mixing gate can populate an absent block and cancellation can remove
-a present one.  Second, sparse execution must include its own bookkeeping
-and switching cost.  A sparse kernel that
-wins in isolation can still lose over a complete circuit.
+Many circuits do not occupy that full space at every instant.  Basis-state
+initialization begins with one nonzero amplitude; reversible and diagonal
+segments preserve support cardinality; and structured mixing can expand
+support gradually.  Exact sparse simulators exploit these intervals with
+maps, index--value arrays, or known-zero regions
+~\cite{jaques2022,qplayer2023,qblaze2025,qgpu2022}.  On a GPU, physically
+omitting zero blocks can reduce both payload traffic and allocation.  We do
+not assume that useful circuits remain sparse: the opportunity exists only
+while the realized support is small and structured.
 
-\system addresses these two conditions on one GPU.  It stores only nonzero
-blocks, processes every block that a gate can couple, and switches to
-cuStateVec when sparse storage or predicted work no longer pays.  The switch
-copies and checks the full state before replacing the sparse source.
+The first obstacle is correctness.  A block absent before a gate need not be
+absent afterward.  A Hadamard or another mixing operation combines all
+amplitudes in a gate orbit; one present input can create several nonzero
+outputs.  Figure~\ref{fig:correctness-counterexample} gives the smallest
+counterexample.  Checking one block, sampling a few values, or trusting a
+cost predictor can therefore suppress a real amplitude.  A safe system must
+enumerate the complete set of mutually coupled inputs and must classify
+outputs from the values actually produced.
 
-We organize evaluation around ordinary system metrics.
-\textbf{Accuracy} asks whether the final state matches an independent dense
-reference and whether any nonzero amplitude was skipped.
-\textbf{Runtime} measures complete circuits, including every gate, and reports
-both wins and losses against cuStateVec.
-\textbf{Throughput} is the number of applied quantum gates per second in those
-same timed runs.
+\input{figures/correctness-counterexample}
 
-\newcommand{\OrbitSparseRuntimeTeaser}{\input{figures/crossover}}
+The second obstacle is profitability.  Sparse execution replaces regular
+full-vector kernels with active-block discovery, indirect lookup, candidate
+generation, payload witnesses, compaction, and possibly conversion to a dense
+representation.  These costs can dominate even at modest density, and they
+become pure overhead at full density.  Kernel-only timing or memory accounting
+that omits simultaneous source and destination states hides precisely the
+boundary a systems paper must explain.
 
-\newcommand{\OrbitSparseRuntimeTeaserReference}{Figure~\ref{fig:crossover}}
-The complete-circuit result is direct.
-\ifOrbitSparseAutoPromoted
-Across 25 executions per family and path, automatic \system passes the
-fixed runtime requirement in all four families.
-Figure~\ref{fig:performance} reports its runtime and throughput against
-cuStateVec-only execution in direct units.
-\else
-Automatic \system misses the fixed runtime requirement, so we make no
-automatic speedup claim.  Figure~\ref{fig:performance} instead reports the
-sparse-only and cuStateVec-only runtime and throughput measurements.
-\fi
-All \OrbitSparseAccuracyRunCount{} complete-circuit final-state checks pass;
-their maximum relative-\(L_2\) error is
-\(\pgfmathprintnumber[sci,precision=2]
-  {\OrbitSparseAccuracyMaxRelativeLTwo}\), below the declared
-\(\pgfmathprintnumber[sci,precision=0]{\OrbitSparseAccuracyLimit}\) limit.
-The separate \(q=22\) scan for skipped nonzeros has maximum error
-\(\pgfmathprintnumber[sci,precision=2]{\CExactMaxRelativeLTwo}\).
+\system addresses both obstacles by separating two kinds of authority:
 
-\input{tables/intro-comparison}
+\begin{quote}
+\emph{Exact semantic certificates authorize omission; prediction is used
+only to choose an efficient execution path.}
+\end{quote}
 
-Exact sparse simulation, GPU zero pruning, and changing representations are
-prior art.  Table~\ref{tab:intro-prior} compares named systems.
-qblaze is exact sparse CPU software~\cite{qblaze2025}; Q-GPU prunes zero GPU
-regions; Hyperion already runs exact sparse CUDA.  \system combines a CUDA path
-that packs only nonzero blocks with a switch to cuStateVec that keeps the sparse
-state until the copy passes validation.  Timing includes the switch, and
-requested memory counts both states while both exist.
-Table~\ref{tab:intro-prior} states this scope.
+This separation is stronger than treating a predictor as ``usually
+accurate.''  A wrong cost estimate may select a slower exact backend, but it
+cannot change the quantum state.  Conversely, an exact zero certificate says
+nothing about whether exploiting that zero is worthwhile.  We refer to these
+roles as \emph{correctness authority} and \emph{profitability choice}; the
+paper never uses one as evidence for the other.
 
-\noindent\textbf{Contributions.} This paper makes three contributions:
+Figure~\ref{fig:authority-overview} summarizes the resulting system.  For a
+one- or two-target gate, \system constructs every complete block orbit, loads
+each present member from a generation-stable support snapshot, and supplies a
+certified zero only for a logically absent member.  An all-zero orbit may be
+skipped by linearity.  Otherwise, the GPU computes every output, scans the
+actual candidate payload, and publishes a new packed block list only after
+all nonzero witnesses and compaction results are complete.  Support-preserving
+phase and permutation operations can remain in a bounded logical frame; a
+mixing gate, export, or representation change reconciles that frame before
+the next certificate is evaluated.  Separately, a charged cost path accounts
+for metadata, witnessing, compaction, frame materialization, and dense
+conversion when deciding whether sparse execution remains useful.
 
-\begin{itemize}
-  \item A CUDA path that applies the established rule---skip only when every
-        affected input is zero---and packs only nonzero block IDs and values.
-  \item A switch to cuStateVec that keeps the sparse state until the complete
-        copy passes validation.  Timing includes the switch, and requested
-        memory counts both states while both exist.
-  \item A reproducible Jetson evaluation centered on final-state accuracy,
-        complete-circuit runtime, and gate throughput.  It tests automatic
-        execution across four circuit families and includes a single-gate
-        density microbenchmark that shows where sparse becomes slower.
-\end{itemize}
+\input{figures/authority-overview}
 
-Section~\ref{sec:background} separates correctness from cost;
-Section~\ref{sec:design} presents the sparse path and dense switch.  The
-remaining sections describe implementation, evaluation, limitations, and
-related work.  The evaluated prototype uses one Jetson GPU; multi-node scaling
-awaits Perlmutter.
-}
+The measurements expose both sides of the design.  In a qualified
+\(q=22\), FP32, planner-off external-\(R_z\) path isolation, 1.5625\%
+active-block density yields a \(4.2208\times\) speedup over cuStateVec and
+98.4079\%/96.8454\% current/peak requested-memory reductions.  At 100\%
+density, the speedup reverses to \(0.3522\times\), current memory is 0.3060\%
+higher, and peak memory is 100.3060\% higher.  Across 40 full-state
+differentials, the maximum relative \(L_2\) error is
+\(3.5278\times10^{-8}\) and the false-zero count is zero.  A separate
+complete-circuit experiment supplies the complementary result: a mixed-gate
+family wins at 24.63\% mean block density, while a reversible family loses at
+0.39\%.  Density is therefore necessary but not sufficient; gate semantics,
+support lifetime, and implementation overhead determine the crossover.
 
-\section{Introduction}
-\label{sec:introduction}
-
-State-vector simulation is a basic tool for testing quantum programs and
-compiler transformations~\cite{preskill2018}.  Its cost is severe: an
-\(n\)-qubit state contains \(2^n\) complex amplitudes.  Optimized CPU, GPU,
-and distributed simulators reduce execution time
-~\cite{quest2019,qsim2020,cuquantum2026,scaleqsim2025}, but conventional
-execution still reserves and processes the full state.
-
-That full allocation is wasteful when most amplitudes are exactly zero.
-Sparse simulators exploit such states with maps, index--value arrays, or
-known-zero regions~\cite{jaques2022,qplayer2023,qblaze2025,qgpu2022}.  On a
-GPU, however, sparsity is not a free optimization.  Every stored block needs
-an identifier; a gate must find the blocks it couples; output blocks must be
-packed; and irregular accesses give up some of the efficiency of a
-contiguous state vector.  Sparse execution is attractive while it avoids
-enough work to pay those costs.  Once the state is broadly populated,
-cuStateVec can be faster.
-
-This creates a systems problem that a faster kernel alone does not solve.
-Users should not have to guess which representation a circuit needs, and a
-simulator should not hide a trial execution from its reported Runtime.
-Moreover, a performance rule must never weaken Accuracy: choosing a sparse
-path cannot authorize dropping a small but nonzero amplitude.  The result
-should be understandable in the units a user ultimately observes---complete
-final-state error, complete-circuit milliseconds, and applied gates per
-second.
-
-\input{figures/teaser}
-
-\system addresses that problem with a deliberately small contract.  Before
-either GPU path is initialized, it scans the scheduled gate list and counts
-gates that only rearrange amplitude values or change their phase.  If those
-gates are a strict majority, it selects the sparse path; otherwise, including
-a tie, it selects cuStateVec.  The selected path allocates its state and runs
-the complete circuit.  There is no between-gate reconsideration, no device
-calibration table, and no trial of both paths.
-
-The count is useful because gates that only rearrange values or change phase
-do not by themselves require a broader set of nonzero amplitudes.  Mixing
-gates can create additional nonzero values and make sparse lookup and packing
-less attractive.  Gate mix is not a universal performance model, and we do
-not present it as one.  It is a deterministic, inexpensive rule whose
-measured behavior can be tested on held-out circuits.  Recent systems already
-select among quantum-simulation representations or software backends
-~\cite{affinetracker2026,maestro2025}.  \system therefore does not claim that
-automatic choice, sparse state storage, or CUDA zero skipping is new in
-isolation.  Its contribution is the measured integration of an exact
-nonzero-block CUDA path and cuStateVec behind a pre-run rule with a
-complete-circuit timing boundary.
-
-Three design questions shape the system.
-
-\paragraph{How can sparse execution remain exact?}
-The sparse representation omits a block only when every amplitude in that
-block is exactly zero.  For each independent group coupled by a one- or
-two-qubit gate, the implementation finds every possible input block before
-deciding whether work can be skipped.  An all-zero group produces no output;
-any other group is computed completely.  The next state replaces the current
-state only after its nonzero blocks have been packed successfully.  This rule
-separates Accuracy from performance.
-
-\paragraph{When is the choice made and what does Runtime include?}
-The rule runs once, before setup.  Runtime starts before that scan, includes
-allocation and initialization for the selected path, includes every gate and
-GPU completion, and ends before result export and Accuracy checking.  Direct
-cuStateVec uses the same boundary.  Throughput is gate count divided by this
-same Runtime; it is not a separate benchmark with a different timer.
-
-\paragraph{How is a fixed rule evaluated without selecting on the answer?}
-The rule was fixed before the five final test seeds were created.  For each
-of four workload families, we run five circuit instances in five
-time-separated batches and rotate Automatic, sparse-only, and cuStateVec
-through all six execution orders.  Thus each path receives 25 complete
-executions per workload.  We report absolute Runtime and Throughput, the
-5th--95th percentile range, complete-state Accuracy, and the time taken by
-the choice itself.
-
-The evaluation on Jetson AGX Thor produces three main findings.  First, all
-300 standard replays and 300 nonzero-block recording reruns pass, with a
-maximum relative \(L_2\) error of
-\(\pgfmathprintnumber[sci,precision=2]
-  {\OrbitScaleAccuracyMaxRelativeLTwo}\) under a
-\(\pgfmathprintnumber[sci,precision=0]{\OrbitScaleAccuracyLimit}\) limit; all
-100 three-path comparisons agree on the nonzero blocks.  Second, direct
-sparse/cuStateVec medians confirm both sides of the crossover:
-\(2.47/6.92\) ms on Reversible and \(6.61/6.99\) ms on Mixed, but
-\(13.92/5.59\) ms on QFT and \(152.09/26.24\) ms on Random.  Automatic chooses
-the lower-median direct path for all four workloads.  Third, the choice takes
-only \(4.33\)--\(27.63\,\mu\)s in median, or \(0.08\%\)--\(0.27\%\) of
-Automatic Runtime.
-
-This paper makes the following contributions:
+This paper makes three contributions:
 
 \begin{itemize}
-  \item It integrates an exact nonzero-block CUDA path and cuStateVec behind
-        one pre-run choice while keeping Accuracy independent of that choice.
-  \item It defines a deterministic gate-mix rule that chooses before either
-        path is set up, without a timing table or trial execution, and exposes
-        the full choice and setup cost in Runtime.
-  \item It presents a reproducible, held-out single-GPU evaluation organized
-        around Accuracy, Runtime, and Throughput, including direct execution
-        of both fixed paths and distributional checks of choice cost.
+  \item \textbf{Exact omission authority.}  We formulate complete gate-orbit
+        certificates and a sound publication invariant: an orbit is skipped
+        only when every input is certified zero, and an output block is
+        omitted only after an exact witness scans the produced payload.
+  \item \textbf{A GPU block-sparse substrate.}  We connect that authority to
+        packed active blocks, sparse inverse lookup, deterministic compaction,
+        generation-bound publication, a bounded phase/permutation frame, and
+        a source-preserving cuStateVec transition.  Unevaluated multi-gate
+        frame fusion is explicitly outside the performance claim.
+  \item \textbf{A charged crossover evaluation.}  We report complete-state
+        error, direct sparse/cuStateVec runtime, current and transactional
+        peak requested memory, and exploratory mechanism ablations.  The
+        evaluation identifies both a low-density gain and a full-density loss
+        instead of claiming universal speedup.
 \end{itemize}
 
-The evaluated scope is intentionally narrow.  The four workloads are
-generated to exercise both paths; they are not a claim about the frequency of
-future circuits.  All performance numbers use one Jetson AGX Thor, \(q=18\),
-and FP32.  Multi-GPU and multi-node scaling await a separate experiment and
-are not inferred here.
+The evaluated system is one Jetson AGX Thor.  The strongest performance
+result isolates a diagonal GPU path with the planner disabled; the complete
+circuit families are generated mechanism workloads, not a natural-application
+suite.  We make no learned-controller, approximate-frontier, multi-GPU, or
+multi-node performance claim.  This narrower boundary lets the paper state
+one falsifiable thesis: \textbf{safe sparse acceleration requires exact
+omission authority and charged profitability decisions to remain separate.}

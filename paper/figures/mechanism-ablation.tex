@@ -1,0 +1,71 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=2 by 1,horizontal sep=17mm},
+      orbit axis,
+      width=0.39\textwidth,
+      height=4.45cm,
+      clip=false
+    ]
+      \nextgroupplot[
+        title={(a) Direct publication},
+        xmode=log,
+        xmin=1.1,
+        xmax=140,
+        xtick={1.5625,6.25,25,100},
+        xticklabels={1.56\%,6.25\%,25\%,100\%},
+        xlabel={Active-block density},
+        ymin=0.90,
+        ymax=1.22,
+        ytick={0.9,1.0,1.1,1.2},
+        ylabel={Runtime ratio (off/on)}
+      ]
+        \draw[OrbitGray,densely dashed,line width=0.9pt]
+          (axis cs:1.1,1) -- (axis cs:140,1);
+        \addplot[orbit automatic] coordinates {
+          (1.5625,\DirectPublicationOneSixtyFourthPairedMedian)
+          (6.25,\DirectPublicationOneSixteenthPairedMedian)
+          (25,\DirectPublicationOneFourthPairedMedian)
+          (100,\DirectPublicationFullPairedMedian)
+        };
+        \node[anchor=south,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:1.5625,1.164) {1.16\(\times\)};
+        \node[anchor=north,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:100,0.966) {0.97\(\times\)};
+
+      \nextgroupplot[
+        title={(b) Support-only evidence},
+        xmin=0.35,
+        xmax=2.65,
+        xtick={1,2},
+        xticklabels={Mass scan,Support scan},
+        ymin=0,
+        ymax=27,
+        ytick={0,5,10,15,20,25},
+        ylabel={Median runtime (ms)},
+        ybar,
+        bar width=15pt
+      ]
+        \addplot[draw=OrbitGray,fill=OrbitLightGray,line width=0.8pt]
+          coordinates {(1,\SupportAbOffMedianMs)};
+        \addplot[draw=OrbitBlue,fill=OrbitBlue!72,line width=0.8pt]
+          coordinates {(2,\SupportAbOnMedianMs)};
+        \node[anchor=south,font=\footnotesize,text=OrbitGray]
+          at (axis cs:1,\SupportAbOffMedianMs) {21.85};
+        \node[anchor=south,font=\footnotesize,text=OrbitBlue]
+          at (axis cs:2,\SupportAbOnMedianMs) {18.59};
+        \node[anchor=north,font=\footnotesize,align=center,text=OrbitGray]
+          at (axis cs:1,16.5) {128 mass\\scans};
+        \node[anchor=north,font=\footnotesize,align=center,text=OrbitGray,
+          fill=white,inner sep=0.7pt]
+          at (axis cs:2,13.5) {16 mass\\112 support};
+    \end{groupplot}
+  \end{tikzpicture}
+  \caption{\textbf{Exploratory mechanism ablations expose publication and
+  scan cost.}  Panel (a) reports same-binary paired medians but used
+  uncontrolled clocks.  Panel (b) covers one workload and retains all 1,048
+  independent payload-witness decisions.  Neither result is used as a
+  qualified headline.}
+  \label{fig:mechanism-ablation}
+\end{figure*}

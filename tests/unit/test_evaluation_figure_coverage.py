@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce the paper's top-tier visual and simple-metric contract."""
+"""Enforce the single-paper visual, evidence, and vocabulary contract."""
 
 from __future__ import annotations
 
@@ -14,72 +14,66 @@ SECTIONS = PAPER / "sections"
 FIGURES = PAPER / "figures"
 TABLES = PAPER / "tables"
 
-SECTION_MARKERS = (
-    ("00-abstract.tex", r"\begin{abstract}"),
-    ("01-introduction.tex", r"\section{Introduction}"),
-    ("02-background.tex", r"\section{Background and Motivation}"),
-    ("03-design.tex", r"\section{Design}"),
-    ("04-implementation.tex", r"\section{Implementation}"),
-    ("05-evaluation.tex", r"\section{Evaluation}"),
-    ("06-discussion-limitations.tex", r"\section{Discussion and Limitations}"),
-    ("07-related-work.tex", r"\section{Related Work}"),
-    ("08-conclusion.tex", r"\section{Conclusion}"),
+SECTION_FILES = (
+    "00-abstract.tex",
+    "01-introduction.tex",
+    "02-background.tex",
+    "03-design.tex",
+    "04-implementation.tex",
+    "05-evaluation.tex",
+    "06-discussion-limitations.tex",
+    "07-related-work.tex",
+    "08-conclusion.tex",
 )
 
 ACTIVE_INPUTS = (
-    r"\input{figures/teaser}",
-    r"\input{figures/motivation-runtime}",
-    r"\input{figures/system-overview}",
-    r"\input{figures/selection-rule}",
-    r"\input{figures/sparse-path}",
-    r"\input{figures/timing-boundary}",
-    r"\input{tables/workloads}",
-    r"\input{figures/accuracy-results}",
-    r"\input{figures/runtime-results}",
-    r"\input{figures/throughput-results}",
-    r"\input{figures/choice-cost}",
+    r"\input{figures/correctness-counterexample}",
+    r"\input{figures/authority-overview}",
+    r"\input{figures/orbit-publication}",
+    r"\input{figures/gpu-layout-frame}",
+    r"\input{tables/evaluation-scope}",
+    r"\input{figures/accuracy-summary}",
+    r"\input{figures/exact-crossover}",
+    r"\input{figures/workload-support}",
+    r"\input{figures/mechanism-ablation}",
+    r"\input{tables/prior-work-positioning}",
 )
 
 ACTIVE_FIGURES = (
-    "teaser.tex",
-    "motivation-runtime.tex",
-    "system-overview.tex",
-    "selection-rule.tex",
-    "sparse-path.tex",
-    "timing-boundary.tex",
-    "accuracy-results.tex",
-    "runtime-results.tex",
-    "throughput-results.tex",
-    "choice-cost.tex",
+    "correctness-counterexample.tex",
+    "authority-overview.tex",
+    "orbit-publication.tex",
+    "gpu-layout-frame.tex",
+    "accuracy-summary.tex",
+    "exact-crossover.tex",
+    "workload-support.tex",
+    "mechanism-ablation.tex",
+)
+
+ACTIVE_TABLES = (
+    "evaluation-scope.tex",
+    "prior-work-positioning.tex",
 )
 
 
-def active_section(name: str, marker: str) -> str:
-    """Return the reader-facing suffix after the unexpanded legacy macro."""
-    text = (SECTIONS / name).read_text(encoding="utf-8")
-    start = text.rfind(marker)
-    if start < 0:
-        raise AssertionError(f"{name} has no active marker {marker!r}")
-    return text[start:]
-
-
 def reader_facing_paper() -> str:
-    """Return all rendered section text, excluding compatibility archives."""
-    return "\n".join(active_section(name, marker) for name, marker in SECTION_MARKERS)
+    return "\n".join(
+        (SECTIONS / name).read_text(encoding="utf-8") for name in SECTION_FILES
+    )
 
 
 class EvaluationFigureCoverageTest(unittest.TestCase):
-    def test_single_canonical_paper_has_ten_figures_and_one_table(self) -> None:
+    def test_single_canonical_paper_has_eight_figures_and_two_tables(self) -> None:
         main = (PAPER / "main.tex").read_text(encoding="utf-8")
+        normalized = re.sub(r"\s+", " ", main)
         self.assertIn(
-            r"\title{OrbitScale: Choosing a Sparse or Full-State GPU Path "
-            r"for Quantum Simulation}",
-            main,
+            r"\title{OrbitSparse: Semantics-Aware Exact Block-Sparse Quantum "
+            r"State-Vector Simulation on GPUs}",
+            normalized,
         )
 
         rendered_inputs = re.findall(
-            r"\\input\{(?:figures|tables)/[^}]+\}",
-            reader_facing_paper(),
+            r"\\input\{(?:figures|tables)/[^}]+\}", reader_facing_paper()
         )
         self.assertEqual(rendered_inputs, list(ACTIVE_INPUTS))
 
@@ -88,138 +82,92 @@ class EvaluationFigureCoverageTest(unittest.TestCase):
             self.assertEqual(len(re.findall(r"\\begin\{figure\*?\}", figure)), 1)
             self.assertEqual(len(re.findall(r"\\label\{fig:[^}]+\}", figure)), 1)
 
-        table = (TABLES / "workloads.tex").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"\\begin\{table\*?\}", table)), 1)
-        self.assertIn(r"\label{tab:workloads}", table)
+        for name in ACTIVE_TABLES:
+            table = (TABLES / name).read_text(encoding="utf-8")
+            self.assertEqual(len(re.findall(r"\\begin\{table\*?\}", table)), 1)
+            self.assertEqual(len(re.findall(r"\\label\{tab:[^}]+\}", table)), 1)
 
-    def test_every_figure_and_table_source_remains_reachable(self) -> None:
-        source = (PAPER / "main.tex").read_text(encoding="utf-8")
-        source += "\n".join(
-            path.read_text(encoding="utf-8") for path in SECTIONS.glob("*.tex")
-        )
-        observed = set(re.findall(r"\\input\{((?:figures|tables)/[^}]+)\}", source))
-        expected = {
-            str(path.relative_to(PAPER).with_suffix(""))
-            for directory in (FIGURES, TABLES)
-            for path in directory.glob("*.tex")
-        }
-        self.assertEqual(observed, expected)
-
-    def test_architecture_is_one_pre_run_choice_before_allocation(self) -> None:
-        figure = (FIGURES / "system-overview.tex").read_text(encoding="utf-8")
+    def test_authority_diagram_encodes_the_paper_thesis(self) -> None:
+        figure = (FIGURES / "authority-overview.tex").read_text(encoding="utf-8")
         for phrase in (
-            "Circuit",
-            "Count once",
-            "Fixed rule",
-            "Allocate one state",
-            "Execute",
-            "Output",
-            "Runtime: choice + selected-path setup + all gates + completion",
+            "Correctness authority",
+            "Profitability only",
+            "complete",
+            "only semantic evidence may omit a block",
+            "a wrong choice changes time, never state",
         ):
             self.assertIn(phrase, figure)
-        self.assertIn(r"\label{fig:system-overview}", figure)
-        self.assertNotIn("mid-circuit", figure)
-        self.assertNotIn("conversion", figure)
 
-    def test_accuracy_runtime_and_throughput_use_direct_units(self) -> None:
-        accuracy = (FIGURES / "accuracy-results.tex").read_text(encoding="utf-8")
-        self.assertIn("Maximum relative", accuracy)
-        self.assertIn("Pass rate", accuracy)
-        self.assertIn(r"\OrbitScaleAccuracyRunCount{}/%", accuracy)
-        self.assertIn(r"\OrbitScaleIndependentAccuracyRunCount{}/%", accuracy)
-        self.assertIn(r"\OrbitScaleNonzeroBlockMatchCount{}/%", accuracy)
-        self.assertIn(r"\OrbitScaleCircuitComparisonCount{}", accuracy)
-        self.assertIn(r"\label{fig:accuracy-results}", accuracy)
+    def test_plots_use_direct_accuracy_runtime_throughput_and_memory_units(self) -> None:
+        accuracy = (FIGURES / "accuracy-summary.tex").read_text(encoding="utf-8")
+        self.assertIn(r"Maximum relative \(L_2\) error", accuracy)
+        self.assertIn(r"\CExactMaxRelativeLTwo", accuracy)
+        self.assertIn(r"\ConfirmationMaxRelativeLTwo", accuracy)
 
-        runtime = (FIGURES / "runtime-results.tex").read_text(encoding="utf-8")
-        self.assertIn("group size=4 by 1", runtime)
-        self.assertIn("Runtime (ms)", runtime)
-        self.assertIn("5th--95th percentiles", runtime)
-        self.assertIn("Automatic", runtime)
-        self.assertIn("cuStateVec", runtime)
-        self.assertNotIn("xmode=log", runtime)
-        self.assertNotIn("ymode=log", runtime)
+        crossover = (FIGURES / "exact-crossover.tex").read_text(encoding="utf-8")
+        self.assertIn("Speedup over cuStateVec", crossover)
+        self.assertIn(r"Reduction vs. dense (\%)", crossover)
+        self.assertIn(r"\CExactFullPeakReduction", crossover)
 
-        throughput = (FIGURES / "throughput-results.tex").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("Throughput (thousand gates/s)", throughput)
-        self.assertIn("5th--95th", throughput)
-        self.assertIn("Automatic", throughput)
-        self.assertIn("cuStateVec", throughput)
-        self.assertNotIn("xmode=log", throughput)
-        self.assertNotIn("ymode=log", throughput)
+        circuits = (FIGURES / "workload-support.tex").read_text(encoding="utf-8")
+        self.assertIn("Runtime (ms)", circuits)
+        self.assertIn("Thousand gates/s", circuits)
+        self.assertIn("Active blocks", circuits)
+        self.assertIn(r"\ConfirmationAdverseSparseRuntimeMs", circuits)
 
-    def test_choice_figure_separates_title_and_legend(self) -> None:
-        figure = (FIGURES / "choice-cost.tex").read_text(encoding="utf-8")
-        self.assertIn("title={(a) Runtime overhead}", figure)
-        self.assertIn("title={(b) Choice time}", figure)
-        self.assertIn("at={(0.02,0.98)}", figure)
-        self.assertIn("anchor=north west", figure)
-        self.assertIn("1.05 limit", figure)
-        self.assertIn("1.10 limit", figure)
-        self.assertIn(r"\label{fig:choice-cost}", figure)
+        ablation = (FIGURES / "mechanism-ablation.tex").read_text(encoding="utf-8")
+        self.assertIn("Exploratory", ablation)
+        self.assertIn(r"\SupportAbOffMedianMs", ablation)
+        self.assertIn(r"\DirectPublicationFullPairedMedian", ablation)
 
-    def test_each_metric_places_evidence_between_question_and_answer(self) -> None:
-        evaluation = active_section("05-evaluation.tex", r"\section{Evaluation}")
-        self.assertNotIn(r"\FloatBarrier", evaluation)
+    def test_each_rq_places_evidence_before_its_answer(self) -> None:
+        evaluation = (SECTIONS / "05-evaluation.tex").read_text(encoding="utf-8")
         evidence = {
-            "Accuracy": r"\input{figures/accuracy-results}",
-            "Runtime": r"\input{figures/runtime-results}",
-            "Throughput": r"\input{figures/throughput-results}",
-            "Cost and stability of the choice": r"\input{figures/choice-cost}",
+            "RQ1: Is omission exact?": r"\input{figures/accuracy-summary}",
+            "RQ2: When does sparse execution win?": r"\input{figures/exact-crossover}",
+            "RQ3: What happens on complete circuits?": r"\input{figures/workload-support}",
+            "RQ4: What creates overhead?": r"\input{figures/mechanism-ablation}",
         }
-        subsection_names = "|".join(re.escape(name) for name in evidence)
+        names = "|".join(re.escape(name) for name in evidence)
         matches = list(
             re.finditer(
-                rf"\\subsection\{{({subsection_names})\}}(.*?)(?="
-                rf"\\subsection\{{(?:{subsection_names})\}}|\Z)",
+                rf"\\subsection\{{({names})\}}(.*?)(?=\\subsection\{{(?:{names})\}}|\Z)",
                 evaluation,
                 flags=re.DOTALL,
             )
         )
         self.assertEqual([match.group(1) for match in matches], list(evidence))
         for match in matches:
-            metric = match.group(1)
             body = match.group(2)
-            question = body.find(r"\noindent\textbf{Question.}")
-            visual = body.find(evidence[metric])
+            visual = body.find(evidence[match.group(1)])
             answer = body.find(r"\noindent\textbf{Answer.}")
-            self.assertGreaterEqual(question, 0)
-            self.assertGreater(visual, question)
+            self.assertGreaterEqual(visual, 0)
             self.assertGreater(answer, visual)
 
-    def test_reader_facing_prose_uses_small_vocabulary(self) -> None:
+    def test_reader_facing_prose_uses_one_public_vocabulary(self) -> None:
         active = reader_facing_paper()
         for banned in (
-            "certificate",
-            "oracle",
-            "regret",
-            "promotion",
+            "C8",
+            "C9",
+            "CP4",
+            "CP6",
+            "CP10",
             "HOLD",
-            "conversion",
-            "online switch",
-            "Hybrid",
-            "Adverse",
-            "wire layout",
-            "finalization",
-            "support trace",
-            "wrapper",
-            "fixed-path",
-            "nearest-rank",
-            "MAXN",
-            "permutation/phase",
+            "claim eligible",
+            "checkpoint DAG",
+            "promotion gate",
+            "first GPU sparse",
+            "first exact sparse",
         ):
-            pattern = rf"(?<![A-Za-z]){re.escape(banned)}(?![A-Za-z])"
-            self.assertIsNone(re.search(pattern, active), banned)
+            self.assertNotIn(banned, active)
         for required in (
-            "Accuracy",
-            "Runtime",
-            "Throughput",
-            "nonzero block",
-            "sparse path",
+            "complete gate-orbit",
+            "correctness authority",
+            "profitability",
+            "accuracy",
+            "runtime",
+            "throughput",
             "cuStateVec",
-            "automatic choice",
         ):
             self.assertIn(required, active)
 

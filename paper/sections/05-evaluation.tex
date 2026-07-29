@@ -1,416 +1,188 @@
-\long\def\OrbitScaleLegacyEvaluation{%
 \section{Evaluation}
 \label{sec:evaluation}
 
-We answer three questions using direct units: final-state error, complete
-circuit time, and applied gates per second.  Runtime and throughput come from
-the same timed executions.
+We answer four questions:
 
-\input{figures/rq2-crossover}
+\begin{itemize}
+  \item \textbf{RQ1:} Does exact omission preserve the complete state?
+  \item \textbf{RQ2:} Where do runtime and memory cross over with density?
+  \item \textbf{RQ3:} Do complete circuits confirm that density alone is
+        insufficient?
+  \item \textbf{RQ4:} What costs are exposed by the publication mechanisms?
+\end{itemize}
 
 \subsection{Methodology}
 
-\noindent\textbf{Accuracy.}
-Dense CPU references check 3,217 gates across eight imported circuits under
-six execution settings.  Each setting covers the same circuit gates, so we
-report circuits, gates, and settings separately.  The complete-circuit GPU
-experiment checks all
-\OrbitSparseAccuracyRunCount{} timed executions; each passes the declared
-\(\pgfmathprintnumber[sci,precision=0]{\OrbitSparseAccuracyLimit}\)
-relative-\(L_2\) limit, and every paired OrbitSparse--cuStateVec output ends
-with the same nonzero blocks.  Forty separate \(q=22\) comparisons scan every
-amplitude to ensure that no nonzero value is skipped.
-\newcommand{\OrbitSparseEmulatorMethodology}{An in-process emulator
-checks update invariants over five seeds, 2/4/8 logical ranks, two topologies,
-and six policies.  Because that emulator never reads amplitudes, its result is
-reported separately from numerical accuracy.}
+All GPU results use one Jetson AGX Thor.  The qualified density-path artifact is built
+from clean commit \code{3ee7720df4b5}, uses CUDA~13, compute capability~11.0,
+FP32, \(q=22\), and \(b=12\).  It compares a block-sparse external-\(R_z\)
+path with cuStateVec at four active-block densities.  The target qubit is 18,
+so it is external to the 12-bit block.  The active-ID orbit planner,
+multi-gate affine compiler, and representation conversion are disabled;
+the block phase frame, sorted inverse fast path, reusable scratch, and runtime
+finiteness scan are enabled.  Five time-separated blocks each perform ten
+warmups and 100 measurements.  We report the geometric-mean cuStateVec/sparse
+runtime ratio and its 95\% bootstrap interval.
 
-\noindent\textbf{Runtime and throughput.}
-We use three execution names throughout: automatic mode may switch to
-cuStateVec, sparse-only mode disables that switch, and cuStateVec-only mode
-uses cuStateVec from the first gate.
-Before the runs, we required automatic mode to stay within 5\% of the faster
-measured mode at the median and within 10\% at P95, both overall and in every
-family; every accuracy and coverage check must also pass.
-Four complete \(q=18\), FP32 families---Mixed gates, Reversible, QFT, and
-Random---use five circuit instances crossed with five randomized,
-time-separated repetitions, giving 25 executions per family and path.
-\ifOrbitSparseAutoPromoted
-The comparison is automatic \system versus cuStateVec-only execution.
-\else
-Automatic \system misses the fixed runtime requirement, so the performance
-panels compare sparse-only and cuStateVec-only execution.
-\fi
-The timer covers every gate and finalization but excludes parsing, tracing,
-export, and final-state checking.  Runtime is elapsed milliseconds; throughput
-is applied gates divided by that time.
-Reversible uses one-amplitude blocks (\(b=0\)); the other three families use
-1,024-amplitude blocks (\(b=10\)).  These family-specific layouts were fixed
-in the experiment configuration before timing.  Comparisons are paired within
-each circuit family, not across families.
+The complete-circuit artifact uses four generated \(q=18\), FP32 families:
+Mixed, Reversible, QFT, and Random.  Five circuit seeds crossed with five
+time-separated repetitions produce 25 direct sparse and 25 direct cuStateVec
+runs per family, or \ConfirmationRecordCount{} timed records.  The timer
+contains the gate loop and backend finalization; parsing, state export, and
+accuracy checks are outside both modes.  These are mechanism workloads chosen
+to exercise different support trajectories, not a sample of deployed quantum
+applications.
 
-\noindent\textbf{Single-gate density microbenchmark.}
-A secondary \(q=22\), FP32 external-\(R_z\) experiment varies the percentage
-of nonzero blocks with planning disabled.  Five runs each use 10 warmups and 100
-measurements.  This result explains a boundary; it is not complete-circuit
-performance.
+Table~\ref{tab:evaluation-scope} separates each artifact's allowed claim from
+what it cannot establish.  Current memory is the backend's live requested
+allocation after the gate.  Transactional peak is the maximum requested bytes
+while current state, candidate state, metadata, and workspace coexist.  It is
+not process RSS, CUDA-pool reservation, or a physical-memory high-water mark.
 
-\newcommand{\OrbitSparseQblazeMethodology}{We freeze qblaze v0.1.0 and its QASMBench revision on this Jetson CPU:
-four circuits, 14 threads, five warmups, 20 samples, and 80/80 verified final
-states.  It is a runnable sparse CPU baseline, not a denominator for a
-cross-device GPU speedup.  Q-GPU has no paper-matched aarch64 package in this
-artifact~\cite{qblaze2025,qgpu2022}.  qstvec uses approximate retained-state
-semantics~\cite{qstvec2026}; BASS and codec paths likewise do not share the
-exact-state scope~\cite{bass2026,aalc2018}.}
+\input{tables/evaluation-scope}
 
-\Needspace{0.30\textheight}
-\subsection{Accuracy}
+\subsection{RQ1: Is omission exact?}
+\label{sec:eval-exactness}
 
-\noindent\textbf{Question.} Does \system preserve the final
-state without dropping a nonzero amplitude?
+\paragraph{Complete circuits.}
+Every one of the \ConfirmationReplayRecordCount{} independent q=18
+complete-state replays passes the \(10^{-5}\) relative-\(L_2\) limit.  The
+maximum observed error is
+\(\pgfmathprintnumber[sci,precision=2]{\ConfirmationMaxRelativeLTwo}\).
+All \ConfirmationPairedSupportDigestMatches{} paired sparse/cuStateVec runs
+agree on the final block support.  These circuits exercise support-preserving
+and support-changing gates, block creation, exact-zero removal, and
+finalization.
 
-\input{figures/rq1-correctness}
+\paragraph{Qualified density path.}
+The independent density-path replay exports the complete sparse and dense states for
+every density in each of five measurement blocks, producing
+\CExactDifferentials{} full-state comparisons.  The maximum relative
+\(L_2\) error is
+\(\pgfmathprintnumber[sci,precision=2]{\CExactMaxRelativeLTwo}\), the minimum
+squared fidelity is
+\(\pgfmathprintnumber[fixed,precision=15]{\CExactMinSquaredFidelity}\), and
+the false-zero count is \CExactFalseZeros{}.  The fast-path-on and
+fast-path-off sparse runs also produce matching final-state digests for every
+case.  The evidence binds those non-cryptographic digests and the numerical
+differentials with SHA-256; it does not relabel FNV equality as a cryptographic
+proof of state identity.
 
-\newcommand{\OrbitSparseAccuracyNarrative}{Table~\ref{tab:correctness} summarizes the numerical accuracy evidence.
-All \pgfmathprintnumber[1000 sep={,}]
-{\OrbitScaleCoverageEvidenceRows} imported-circuit rows match exactly.
-The \OrbitSparseAccuracyRunCount{} complete-circuit GPU final-state checks have maximum
-relative-\(L_2\) error
-\(\pgfmathprintnumber[sci,precision=2]
-  {\OrbitSparseAccuracyMaxRelativeLTwo}\), below
-their \(\pgfmathprintnumber[sci,precision=0]
-{\OrbitSparseAccuracyLimit}\) limit.  The separate \(q=22\) scan
-finds \CExactFalseZeros{} skipped nonzero amplitudes.}
+\input{figures/accuracy-summary}
 
-\newcommand{\OrbitSparseEmulatorEvaluation}{The safety emulator contains \OrbitScaleSemanticTasks{} traces,
-\OrbitScaleReplayCells{} runs, and \OrbitScalePolicyRows{} per-step checks.
-It finds no lost, duplicate, stale, or conflicting update.  Fault injection
-delays, duplicates, reorders, drops, stales, and corrupts messages; each test
-either publishes once or leaves the old state intact.  The sparse-to-dense checks
-in Table~\ref{fig:confirmation} likewise record no state or publication
-failure.}
+\paragraph{Adversarial authority tests.}
+Unit and differential tests cover one- and two-target arbitrary matrices,
+controlled gates, cancellation-created zeros, missing orbit members, stale
+generations, and a deliberately false zero proposal.  The independent payload
+witness vetoes every injected false proposal.  These tests validate the
+implementation boundary of Lemmas~1--2.  They complement rather than replace
+the proof: finite tests cannot establish every future kernel.
 
-\newcommand{\OrbitSparseApproximationEvaluation}{Table~\ref{tab:accuracy-contracts} applies the exact-error boundary in
-Eq.~\ref{eq:error-ledger}.  The legacy record associated with
-Table~\ref{tab:fidelity-smoke} is not a separate result; we make no
-approximation claim.}
+\noindent\textbf{Answer.}  Within the supported gates, builds, and measured
+circuits, all complete-state and support checks pass.  Omission is authorized
+by exact orbit and payload evidence, never by a predictor.
 
-\noindent\textbf{Answer.} Every evaluated accuracy check passes.
+\subsection{RQ2: When does sparse execution win?}
+\label{sec:eval-crossover}
 
-\newcommand{\OrbitSparseAccuracyBarrier}{\FloatBarrier}
-
-\Needspace{0.28\textheight}
-\subsection{Runtime}
-
-\noindent\textbf{Question.} What complete-circuit runtime does \system achieve
-against cuStateVec?
-
-Figure~\ref{fig:performance}(b) shows the measured runs in absolute
-units.
-\ifOrbitSparseAutoPromoted
-The \system values are automatic execution and the cuStateVec values are
-cuStateVec-only execution.
-\else
-Because automatic execution misses the fixed runtime requirement, the
-\system values are sparse-only execution and the cuStateVec values are
-cuStateVec-only execution.
-\fi
-The four rows report paired medians in milliseconds.  Lower points are faster,
-and each row compares the same circuit family on the same device.
-
-\input{tables/exact-qubit-scaling}
-
-The single-gate density microbenchmark in
-Table~\ref{tab:exact-qubit-scaling} explains the boundary.  On one
-external-\(R_z\) call, the sparse kernel reaches
-\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthSpeedup}\(\times\)
-at 1.56\% nonzero blocks (95\% CI
+Figure~\ref{fig:exact-crossover} reports the qualified density sweep.  At
+1.5625\% active-block density, the sparse path is
+\(\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthSpeedup}\times\)
+faster than cuStateVec (95\% CI
 \([\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthCiLow},
-\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthCiHigh}]\)),
-remains
-\pgfmathprintnumber[fixed,precision=2]{\CExactOneFourthSpeedup}\(\times\)
-faster at 25\%, and is 2.84\(\times\) slower at full density.  Density alone is
-not a universal switch point: sparse cost also depends on how many blocks a
-gate couples and on conversion.
-\newcommand{\OrbitSparseDecisionTableReference}{Table~\ref{tab:density-strategy}
-also accounts for the gate groups a gate couples and for conversion.}
-\newcommand{\OrbitSparseLegacyCrossoverReference}{Figure~\ref{fig:crossover}}
-\newcommand{\OrbitSparseLegacyPerformanceReferences}{%
-Figure~\ref{tab:performance}(a);
-Figure~\ref{tab:performance}(a)}
+\pgfmathprintnumber[fixed,precision=2]{\CExactOneSixtyFourthCiHigh}]\)).
+Current and transactional peak requested memory fall by
+\(\CExactOneSixtyFourthCurrentReduction\%\) and
+\(\CExactOneSixtyFourthPeakReduction\%\).
 
-\newcommand{\OrbitSparseFallbackDecisionEvidence}{%
-\input{figures/confirmation}
-Table~\ref{fig:confirmation} is a deterministic decision check, not an
-automatic-switch speedup result.  It reproduces all
-\OrbitScaleCoefficientBoundaryComparisons{} declared switch boundaries;
-\OrbitScaleFalsePositiveCells{} sustained-sparse cells avoid an unnecessary
-conversion.  If conversion fails, the previous sparse state remains valid,
-following Figure~\ref{fig:overview}.}
+\input{figures/exact-crossover}
 
-\ifOrbitSparseAutoPromoted
-\noindent\textbf{Answer.} On Mixed gates, automatic \system takes
-\OrbitSparsePrintRuntime{\OrbitSparseHybridRuntimeMs}\,ms versus
-\OrbitSparsePrintRuntime{\OrbitSparseHybridDenseRuntimeMs}\,ms for
-cuStateVec-only execution.  It passes the fixed runtime requirement in all
-four circuit families; Figure~\ref{fig:performance}(b) reports every family.
-\else
-\noindent\textbf{Answer.} Automatic \system misses the fixed runtime
-requirement, so we make no automatic speedup claim.  The sparse-only and
-cuStateVec-only medians on Mixed gates are
-\OrbitSparsePrintRuntime{\OrbitSparseHybridRuntimeMs}\,ms and
-\OrbitSparsePrintRuntime{\OrbitSparseHybridDenseRuntimeMs}\,ms;
-Figure~\ref{fig:performance}(b) reports every family.
-\fi
-The single-gate density microbenchmark shows why sparse bookkeeping is valuable
-when few blocks are nonzero and harmful once most blocks participate.
+The benefit declines monotonically across the measured cells.  At 6.25\%,
+the speedup is \(\CExactOneSixteenthSpeedup\times\); at 25\%, it is still
+\(\CExactOneFourthSpeedup\times\).  At full density, it reverses to
+\(\CExactFullSpeedup\times\), or a 2.84\(\times\) slowdown.  Current requested
+memory is 0.306\% higher than dense, and transactional peak is 100.306\%
+higher because the sparse path performs dense-scale payload work while
+retaining candidates, metadata, and workspace.  The sampled crossover lies
+between 25\% and 100\% for this gate and geometry; the experiment does not
+claim a universal density threshold.
 
-\Needspace{0.24\textheight}
-\subsection{Throughput}
+This result isolates the qualified external-\(R_z\) fast path.  It includes
+the runtime finiteness scan but no planner, conversion, or multi-gate setup.
+It therefore establishes a local substrate crossover, not end-to-end
+application speedup.
 
-\noindent\textbf{Question.} How many circuit gates per second do the two GPU
-paths complete?
+\noindent\textbf{Answer.}  Exact block sparsity provides large time and
+memory gains at low density, but those gains disappear and reverse when
+active blocks approach the full state.
 
-\input{figures/rq4-transfer}
+\subsection{RQ3: What happens on complete circuits?}
+\label{sec:eval-circuits}
 
-Figure~\ref{fig:rq4-transfer}(c) reports the same timed runs as applied gates
-per second.  Higher points are better; because throughput is derived from
-runtime, it preserves the same within-row ordering.
+Figure~\ref{fig:workload-support} places complete-circuit runtime and
+throughput beside measured support.  Mixed is the only sparse winner:
+its 24.63\% mean and 25\% final block density yield a
+\(\ConfirmationHybridSpeedup\times\) speedup.  Its sparse transactional peak
+is 0.510\(\times\) the dense requested allocation.
 
-\input{figures/rq5-controller}
+\input{figures/workload-support}
 
-\newcommand{\OrbitSparseMetricScopeNarrative}{%
-Table~\ref{tab:controller-ab} fixes the metric scopes.  Accuracy comes from
-state comparison, runtime and throughput share one complete-circuit GPU timer,
-and the retained same-host calibration has
-\OrbitScaleMPIVaderSampleCount{} VADER samples, but contributes no headline
-rate.}
+The other families expose why density is not a sufficient policy.  Reversible
+remains at 0.39\% mean and final density and uses only 0.033\(\times\) the
+dense peak, yet this build reaches \(\ConfirmationReversibleSpeedup\times\)
+cuStateVec performance.  Its numerous support-preserving operations still pay
+lookup and payload-path overhead that the qualified single-gate fast path does
+not eliminate.  QFT averages 7.47\% density but reaches 100\%; its sparse path
+is \(\ConfirmationQftSpeedup\times\) as fast and peaks at 2.020\(\times\)
+dense requested memory.  Random averages 89.19\%, ends at 100\%, reaches only
+\(\ConfirmationAdverseSpeedup\times\), and peaks at 3.542\(\times\) dense.
 
-\begin{samepage}
-\ifOrbitSparseAutoPromoted
-\noindent\textbf{Answer.} On Mixed gates, automatic \system sustains
-\OrbitSparsePrintThroughput{\OrbitSparseHybridThroughput} versus
-\OrbitSparsePrintThroughput{\OrbitSparseHybridDenseThroughput} million
-gates/s for cuStateVec-only execution.  The same timed runs determine runtime.
-\else
-\noindent\textbf{Answer.} On Mixed gates, sparse-only \system sustains
-\OrbitSparsePrintThroughput{\OrbitSparseHybridThroughput} versus
-\OrbitSparsePrintThroughput{\OrbitSparseHybridDenseThroughput} million
-gates/s for cuStateVec-only execution.  The same timed runs determine runtime;
-automatic mode did not meet the fixed requirement.
-\fi
+These are direct fixed-path comparisons.  They contain no hidden trial and do
+not support selector-regret or natural-workload claims.  Instead, they provide
+the paper's causal result: profitability depends jointly on density trajectory,
+gate semantics, candidate expansion, and the maturity of each fast path.
 
-\newcommand{\OrbitSparseDeferredClusterNarrative}{%
-This Jetson prototype has no integrated CUDA-aware MPI path or multi-node
-baseline.  Table~\ref{tab:controller-ab} keeps that boundary explicit.  Those
-measurements are deferred to Perlmutter and are not inferred from the emulator
-or same-host calibration.}
-\end{samepage}
+\noindent\textbf{Answer.}  Complete circuits confirm both sparse gains and
+losses, and they falsify a density-only explanation.  A planner-on natural
+application evaluation remains missing.
 
-\FloatBarrier
-}
+\subsection{RQ4: What creates overhead?}
+\label{sec:eval-ablation}
 
-\section{Evaluation}
-\label{sec:evaluation}
+Figure~\ref{fig:mechanism-ablation} reports two same-binary exploratory
+microbenchmarks.  They are useful causal evidence but are excluded from the
+headline because the direct-publication run used uncontrolled clocks and the
+support-only experiment covers one workload.
 
-We organize the evaluation around three reader-facing questions: Accuracy,
-Runtime, and Throughput.  We then ask whether Automatic adds little enough
-Runtime to justify making the choice.
+\input{figures/mechanism-ablation}
 
-\subsection{Methodology}
-\label{sec:evaluation-method}
+\paragraph{Direct publication.}
+When an exact candidate witness establishes that every candidate output is
+active, direct publication can avoid rebuilding a sorted validation index.
+Across \DirectPublicationMeasuredPairs{} pairs per density, the off/on median
+ratio is \DirectPublicationOneSixtyFourthPairedMedian\(\times\) at 1.5625\%,
+\DirectPublicationOneSixteenthPairedMedian\(\times\) at 6.25\%, and
+\DirectPublicationOneFourthPairedMedian\(\times\) at 25\%.  It reverses to
+\DirectPublicationFullPairedMedian\(\times\) at full density.  Peak requested
+memory improves by 1.50--1.68\(\times\), but the timing result remains
+exploratory.  All compared final-state digests match and structural false-zero
+events are zero.
 
-All experiments run on a Jetson AGX Thor with compute capability 11.0,
-CUDA~13, cuStateVec~1.14, and 131.9\,GB of device-visible global memory.  We
-use the maximum-power profile and the final-v7 source commit
-\code{037679b620fd}.  States contain 18 qubits and FP32 complex amplitudes.
-The experiment contains no MPI traffic, multi-GPU execution, or inferred
-cluster result.
+\paragraph{Support-only decisions.}
+A second experiment replaces 112 of 128 per-run mass scans with exact support
+scans while keeping all \SupportAbWitnessDecisions{} witnessed decisions.
+Median runtime falls from \SupportAbOffMedianMs\,ms to
+\SupportAbOnMedianMs\,ms; the paired median ratio is
+\SupportAbPairedMedianSpeedup\(\times\) across
+\SupportAbMeasuredPairs{} measured pairs.  This result shows that the
+certificate representation itself has a measurable cost: proving support
+without repeatedly reading amplitude mass can help, provided the independent
+payload witness remains authoritative.
 
-\input{tables/workloads}
+Neither ablation measures fused affine epochs, block-size sensitivity,
+conversion frequency, or selector regret.  Those missing experiments prevent
+the corresponding mechanisms from becoming headline contributions.
 
-\paragraph{Workloads.}
-Table~\ref{tab:workloads} summarizes the generated workloads.  Reversible
-contains only gates that rearrange values or change phase.  Mixed retains a
-strict majority of those gates but adds mixing operations.  QFT follows the
-standard Fourier-transform structure.  Random draws a longer stream of
-one- and two-qubit gates dominated by mixing.  These names describe the
-generators; they are not borrowed benchmark-suite names and are not intended
-to estimate the prevalence of circuit classes in practice.
-
-The choice rule was frozen before the five final instance seeds were created.
-Those seeds differ from the circuits used while developing the rule.  Each
-workload uses five instances and five time-separated measurement batches,
-yielding 25 samples for each of Automatic, sparse-only, and cuStateVec-only.
-Within every batch, the three paths are rotated through all six possible
-orders.  This crossed schedule reduces systematic bias from path order and
-device temperature.
-
-\paragraph{Timing and run acceptance.}
-Runtime follows Figure~\ref{fig:timing-boundary}.  Parsing, state export, and
-comparison are excluded equally.  Automatic includes its pre-run gate scan
-and only the setup of the path it selects.  Sparse-only and cuStateVec-only
-begin at their corresponding setup.  Every timed interval ends after GPU
-completion.  The schedule, timer scope, and path are written into each record.
-
-Before a batch, the campaign checks the power profile, GPU clocks, CUDA
-version, cuStateVec version, executable hash, and available memory.  Thermal
-telemetry is collected alongside the run.  A record is rejected if clocks or
-temperature leave the fixed campaign bounds, if the process returns an error,
-if the state is non-finite, or if its source and schedule hashes do not match
-the manifest.  The final campaign contains 300 accepted timed records:
-four workloads, five instances, five batches, and three paths.
-
-\paragraph{Statistics.}
-For each workload and path, we report the median of 25 samples.  Capped ranges
-show the 5th--95th percentiles by nearest rank; they are distribution
-summaries, not confidence intervals.  Runtime remains in milliseconds.
-Throughput is computed from the same gate count and Runtime and is reported in
-thousand gates/s.  We do not average workload medians into a single headline
-speedup because gate counts and path behavior differ substantially.
-
-\paragraph{Predeclared choice checks.}
-Before final-v7, we required Automatic's median Runtime to be at most
-\(1.05\times\) the median of its selected direct path and its
-95th-percentile Runtime to be at most \(1.10\times\) that path's 95th
-percentile.  These bounds test the cost of Automatic after the choice is
-known.  Separately, we run both fixed paths to determine whether the rule
-selected the lower observed median on these four held-out workloads.  The
-first question is an overhead check; the second is a measured outcome, not a
-universal guarantee.
-
-\subsection{Accuracy}
-\label{sec:evaluation-accuracy}
-
-\noindent\textbf{Question.} Do Automatic and both direct paths preserve the
-complete final state and its nonzero blocks?
-
-\input{figures/accuracy-results}
-
-\noindent\textbf{Answer.} Yes.  All
-\OrbitScaleAccuracyRunCount{} standard replays and
-\OrbitScaleIndependentAccuracyRunCount{} nonzero-block recording reruns pass.
-The worst relative \(L_2\) error is
-\(\pgfmathprintnumber[sci,precision=2]
-  {\OrbitScaleAccuracyMaxRelativeLTwo}\), below
-\(\pgfmathprintnumber[sci,precision=0]{\OrbitScaleAccuracyLimit}\).
-Figure~\ref{fig:accuracy-results}(a) shows a \(5.54\times\) margin to that
-limit.  The maximum is taken over all workloads and all three paths rather
-than over Automatic alone.
-
-The second replay records the block set in addition to comparing the complete
-state.  This instrumentation makes it unsuitable for performance timing but
-provides a direct check that a packed representation has not hidden a
-reachable output.  All \OrbitScaleNonzeroBlockMatchCount{} comparisons among
-Automatic, sparse-only, and cuStateVec-only produce the same nonzero-block
-set, and \OrbitScaleMissedNonzeroBlockCount{} blocks are missed.  Reversible
-has exact-zero reported error; the nonzero maximum comes from the other
-families and remains within the FP32 contract.
-
-\subsection{Runtime}
-\label{sec:evaluation-runtime}
-
-\noindent\textbf{Question.} How long do complete circuits take under Automatic
-and cuStateVec?
-
-\input{figures/runtime-results}
-
-\noindent\textbf{Answer.}
-Figure~\ref{fig:runtime-results} reports absolute milliseconds and
-5th--95th percentile ranges.  Automatic selects sparse for Reversible and
-Mixed.  Their median Runtimes are
-\(\pgfmathprintnumber[fixed,precision=2]
-  {\OrbitScaleReversibleRuntimeMs}\) versus
-\(\pgfmathprintnumber[fixed,precision=2]
-  {\OrbitScaleReversibleCuStateVecRuntimeMs}\) ms and
-\(\pgfmathprintnumber[fixed,precision=2]{\OrbitScaleMixedRuntimeMs}\) versus
-\(\pgfmathprintnumber[fixed,precision=2]
-  {\OrbitScaleMixedCuStateVecRuntimeMs}\) ms, respectively.  The corresponding
-reductions against cuStateVec are \(64.8\%\) and \(4.6\%\).  The Reversible
-range remains separated across all reported percentiles; Mixed is a
-near-equal case whose ranges overlap.
-
-Automatic selects cuStateVec for QFT and Random.  Their Automatic/cuStateVec
-medians are \(5.52/5.59\) ms and \(26.28/26.24\) ms.  The small sign change in
-the Random median is expected when the choice adds host work to the same
-dense execution, and it is only \(0.16\%\).  The figure uses a separate
-zero-based scale for each workload so the \(2\)--\(7\) ms comparisons are not
-compressed by Random's 26 ms Runtime.  Numerical labels make the different
-panel maxima explicit.
-
-The direct-path measurements explain those results.  Direct
-sparse/cuStateVec medians are \(2.47/6.92\) ms on Reversible,
-\(6.61/6.99\) ms on Mixed, \(13.92/5.59\) ms on QFT, and
-\(152.09/26.24\) ms on Random.  Thus the rule chooses the lower direct median
-in all four tested workloads.  This is evidence for the held-out set; it does
-not establish that gate mix orders the paths for every possible circuit.
-
-\subsection{Throughput}
-\label{sec:evaluation-throughput}
-
-\noindent\textbf{Question.} How many gates per second do the same runs
-complete?
-
-\input{figures/throughput-results}
-
-\noindent\textbf{Answer.}
-Figure~\ref{fig:throughput-results} reports thousand gates/s with the two
-systems vertically offset within each workload.  The offset prevents the
-near-identical QFT and Random markers from covering each other; it does not
-change their numeric value.
-
-On Reversible, Automatic reaches
-\(\pgfmathprintnumber[fixed,precision=1]
-  {\OrbitScaleReversibleThroughput}\) thousand gates/s versus
-\(\pgfmathprintnumber[fixed,precision=1]
-  {\OrbitScaleReversibleCuStateVecThroughput}\) thousand gates/s for cuStateVec,
-a \(2.84\times\) increase.  Mixed reaches \(40.5\) versus \(38.6\) thousand
-gates/s, a \(4.8\%\) increase.  QFT reaches \(34.1\) versus \(33.7\), while
-Random reaches \(55.7\) versus \(55.8\) thousand gates/s.  These last two
-comparisons show that Automatic retains the Throughput of its selected dense
-path within normal run variation.
-
-Runtime and Throughput are intentionally not treated as independent evidence.
-For a fixed workload they use the same gate count and timer, so a lower
-Runtime implies proportionally higher Throughput.  We report both because
-milliseconds answer how long a circuit takes, whereas gates/s permits
-comparison across workloads with different gate counts.
-
-\subsection{Cost and stability of the choice}
-\label{sec:evaluation-choice}
-
-\noindent\textbf{Question.} Does Automatic remain close to running its chosen
-path directly?
-
-\input{figures/choice-cost}
-
-\noindent\textbf{Answer.} Yes.  The median Automatic/selected-path Runtime
-ratios are
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperReversibleMedianRuntimeRatio}\),
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperMixedMedianRuntimeRatio}\),
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperQftMedianRuntimeRatio}\), and
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperRandomMedianRuntimeRatio}\).
-All are below the predeclared \(1.05\) limit.  The corresponding
-95th-percentile ratios are
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperReversiblePninetyfiveRuntimeRatio}\),
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperMixedPninetyfiveRuntimeRatio}\),
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperQftPninetyfiveRuntimeRatio}\), and
-\(\pgfmathprintnumber[fixed,precision=3]
-  {\AutoPaperRandomPninetyfiveRuntimeRatio}\), all below \(1.10\).
-
-Median choice times are
-\FinalVSevenReversibleSelectorMedianUs,
-\FinalVSevenMixedSelectorMedianUs,
-\FinalVSevenQFTSelectorMedianUs, and
-\FinalVSevenRandomSelectorMedianUs\,\(\mu\)s.  Random has the longest scan
-because it has roughly 1,466 gates, yet the scan remains only \(0.11\%\) of
-its complete Runtime.  Reversible has fewer gates and a \(6.58\,\mu\)s scan;
-its share is larger, \(0.27\%\), because the selected sparse execution is only
- 2.44 ms.  No run initializes both paths or executes a trial gate.
+\noindent\textbf{Answer.}  Exact publication and support evidence can reduce
+metadata and scan cost, but their benefit is density-dependent and currently
+supported only by scoped exploratory experiments.

@@ -1,0 +1,105 @@
+\begin{figure*}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{groupplot}[
+      group style={group size=3 by 1,horizontal sep=9.5mm},
+      orbit axis,
+      width=0.267\textwidth,
+      height=4.55cm,
+      xmin=0.45,
+      xmax=4.55,
+      xtick={1,2,3,4},
+      xticklabels={Mixed,Reversible,QFT,Random},
+      x tick label style={font=\footnotesize,rotate=22,anchor=east},
+      xmajorgrids=false,
+      clip=false
+    ]
+      \nextgroupplot[
+        title={(a) Realized support},
+        ybar,
+        bar width=4.6pt,
+        ymin=0,
+        ymax=112,
+        ytick={0,25,50,75,100},
+        ylabel={Active blocks (\%)}
+      ]
+        \addplot[draw=OrbitBlue,fill=OrbitBlue!72,line width=0.7pt]
+          coordinates {
+            (1,\ConfirmationHybridMeanBlockDensityPercent)
+            (2,\ConfirmationReversibleMeanBlockDensityPercent)
+            (3,\ConfirmationQftMeanBlockDensityPercent)
+            (4,\ConfirmationAdverseMeanBlockDensityPercent)
+          };
+        \addlegendentry{Mean}
+        \addplot[draw=OrbitOrange,fill=OrbitOrange!55,line width=0.7pt]
+          coordinates {
+            (1,\ConfirmationHybridFinalBlockDensityPercent)
+            (2,\ConfirmationReversibleFinalBlockDensityPercent)
+            (3,\ConfirmationQftFinalBlockDensityPercent)
+            (4,\ConfirmationAdverseFinalBlockDensityPercent)
+          };
+        \addlegendentry{Final}
+        \legend{Mean,Final}
+
+      \nextgroupplot[
+        title={(b) End-to-end runtime},
+        ybar,
+        bar width=4.6pt,
+        ymin=0,
+        ymax=122,
+        ytick={0,30,60,90,120},
+        ylabel={Runtime (ms)}
+      ]
+        \addplot[draw=OrbitBlue,fill=OrbitBlue!72,line width=0.7pt]
+          coordinates {
+            (1,\ConfirmationHybridSparseRuntimeMs)
+            (2,\ConfirmationReversibleSparseRuntimeMs)
+            (3,\ConfirmationQftSparseRuntimeMs)
+            (4,\ConfirmationAdverseSparseRuntimeMs)
+          };
+        \addlegendentry{Sparse}
+        \addplot[draw=OrbitGray,fill=OrbitLightGray,line width=0.7pt]
+          coordinates {
+            (1,\ConfirmationHybridDenseRuntimeMs)
+            (2,\ConfirmationReversibleDenseRuntimeMs)
+            (3,\ConfirmationQftDenseRuntimeMs)
+            (4,\ConfirmationAdverseDenseRuntimeMs)
+          };
+        \addlegendentry{cuStateVec}
+        \legend{Sparse,cuStateVec}
+
+      \nextgroupplot[
+        title={(c) Gate throughput},
+        ybar,
+        bar width=4.6pt,
+        ymin=0,
+        ymax=88,
+        ytick={0,20,40,60,80},
+        ylabel={Thousand gates/s}
+      ]
+        \addplot[draw=OrbitBlue,fill=OrbitBlue!72,line width=0.7pt]
+          coordinates {
+            (1,\ConfirmationHybridSparseKiloGatesPerSecond)
+            (2,\ConfirmationReversibleSparseKiloGatesPerSecond)
+            (3,\ConfirmationQftSparseKiloGatesPerSecond)
+            (4,\ConfirmationAdverseSparseKiloGatesPerSecond)
+          };
+        \addlegendentry{Sparse}
+        \addplot[draw=OrbitGray,fill=OrbitLightGray,line width=0.7pt]
+          coordinates {
+            (1,\ConfirmationHybridDenseKiloGatesPerSecond)
+            (2,\ConfirmationReversibleDenseKiloGatesPerSecond)
+            (3,\ConfirmationQftDenseKiloGatesPerSecond)
+            (4,\ConfirmationAdverseDenseKiloGatesPerSecond)
+          };
+        \addlegendentry{cuStateVec}
+        \legend{Sparse,cuStateVec}
+    \end{groupplot}
+  \end{tikzpicture}
+  \caption{\textbf{Complete circuits show that low density alone does not
+  guarantee a runtime or throughput win.}  Bars are medians of 25 complete
+  executions per family and path.  Mixed benefits from its sparse trajectory;
+  Reversible remains much sparser but loses because its gate path carries
+  higher per-operation overhead.}
+  \label{fig:workload-support}
+\end{figure*}

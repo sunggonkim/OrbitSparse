@@ -1,0 +1,59 @@
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}[
+    font=\footnotesize,
+    amp/.style={
+      draw=OrbitGray,
+      rounded corners=1pt,
+      minimum width=11mm,
+      minimum height=7mm,
+      align=center
+    },
+    gate/.style={
+      draw=OrbitBlue,
+      fill=OrbitPaleBlue,
+      line width=0.9pt,
+      rounded corners=1pt,
+      minimum width=12mm,
+      minimum height=17mm,
+      align=center
+    },
+    flow/.style={-{Latex[length=1.8mm,width=1.3mm]},line width=0.85pt}
+  ]
+    \node[amp,fill=OrbitBlue!12] (in0) at (0,0.48) {
+      \(\alpha_0=a\)};
+    \node[amp,fill=white] (in1) at (0,-0.48) {
+      \(\alpha_1=0\)};
+    \node[gate] (h) at (1.72,0) {mixing\\gate \(H\)};
+    \node[amp,fill=OrbitBlue!12] (out0) at (3.48,0.48) {
+      \(a/\sqrt{2}\)};
+    \node[amp,fill=OrbitBlue!12] (out1) at (3.48,-0.48) {
+      \(a/\sqrt{2}\)};
+
+    \draw[flow,draw=OrbitGray] (in0.east) -- (h.west |- in0.east);
+    \draw[flow,draw=OrbitGray] (in1.east) -- (h.west |- in1.east);
+    \draw[flow,draw=OrbitGray] (h.east |- out0.west) -- (out0.west);
+    \draw[flow,draw=OrbitGray] (h.east |- out1.west) -- (out1.west);
+
+    \draw[OrbitBlue,line width=0.9pt,rounded corners=1.5pt]
+      ($(in0.north west)+(-1.2mm,1.5mm)$) rectangle
+      ($(in1.south east)+(1.2mm,-1.5mm)$);
+    \node[anchor=south west,font=\footnotesize\bfseries,text=OrbitBlue]
+      at ($(in0.north west)+(-1.2mm,1.8mm)$) {complete input orbit};
+
+    \draw[OrbitOrange,line width=1.1pt]
+      ($(out1.south east)+(0.8mm,-0.7mm)$) --
+      ($(out1.north west)+(-0.8mm,0.7mm)$);
+    \draw[OrbitOrange,line width=1.1pt]
+      ($(out1.north east)+(0.8mm,0.7mm)$) --
+      ($(out1.south west)+(-0.8mm,-0.7mm)$);
+    \node[anchor=north,font=\footnotesize,text=OrbitOrange,align=center]
+      at ($(out1.south)+(0,-1.5mm)$)
+      {wrong: skip output because\\its input block was absent};
+  \end{tikzpicture}
+  \caption{\textbf{Physical absence before a mixing gate is not an output
+  zero certificate.}  The Hadamard couples both amplitudes in one complete
+  orbit.  A single present input creates two outputs, so the runtime must
+  compute and witness the whole orbit.}
+  \label{fig:correctness-counterexample}
+\end{figure}

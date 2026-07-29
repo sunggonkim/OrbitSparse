@@ -1,189 +1,98 @@
-\long\def\OrbitScaleLegacyImplementation{%
 \section{Implementation}
 \label{sec:implementation}
 
-\system is a C++20/CUDA library with a single-GPU execution path evaluated for
-performance and dense CPU and cuStateVec references used for state comparison.
-All local backends share one FP32/FP64 gate API
-for import, execution, finalization, sampling, and export.
+\system is implemented in C++20 and CUDA.  The evaluated Jetson build uses
+CUDA~13 and cuStateVec~1.14, and compiles with
+\code{-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror}.  RAII wrappers
+own CUDA streams, device allocations, cuStateVec handles, descriptors, and
+workspace so exceptions and library errors release resources without
+continuing from a partial state.
 
-\paragraph{Packed GPU state.}
-Sparse mode stores a sorted array of nonzero block IDs and a contiguous array of
-their amplitudes.  Compact lookup data maps a block ID to its values; there
-is no \(O(2^{n-b})\) dense directory.  For a mixing gate, CUDA kernels gather
-all one to four affected blocks, compute every output, classify exact
-zeros, and replace the old state with the compacted result.  Sorting is
-deterministic.
-\newcommand{\OrbitSparseExceptionalValueImplementation}{NaN, infinity, and
-signed zero are handled explicitly so an unusual floating-point value cannot
-be mistaken for an exact absent block.}
+\subsection{State and inverse lookup}
 
-\paragraph{Avoiding unnecessary movement.}
-X, Y, Z, S, controlled phase, and SWAP-like operations can often update block
-IDs or phases without moving values.  Compatible changes are accumulated
-until an incompatible gate, a fixed metadata limit, export, finalization, or a
-representation change.  All other operations take the full computation
-path; the optimization never authorizes skipping a potentially nonzero input.
+The sparse backend stores 64-bit logical block IDs and FP32 or FP64 complex
+payloads.  IDs are strictly increasing at every public boundary.  The default
+inverse is itself sparse: it copies IDs and packed slots into temporary arrays,
+radix-sorts when the producer did not already emit canonical order, validates
+uniqueness and range, and then atomically replaces the previous inverse.  A
+binary search returns the packed slot for a logical ID.  This avoids a dense
+\(2^{n-b}\)-entry directory, which would erase the low-density memory gain.
 
-\paragraph{Switching to dense.}
-The system estimates sparse and dense work over the same current gate and a
-fixed lookahead window using only the current nonzero blocks and known future
-gate types.  It also compares current requested bytes.  A selected switch
-allocates and zero-fills the cuStateVec destination, copies every nonzero block,
-validates the result, and only then releases the sparse source.  Conversion
-failure leaves the original state usable.  Timing includes planning,
-conversion, and finalization.
-\newcommand{\OrbitSparseMemoryAccountingImplementation}{Backend-requested
-memory includes payload, lookup, workspace, and simultaneous
-source--destination allocations.  It does not include the CUDA context,
-allocator-pool reservation, or process RSS, so we do not call it physical peak
-GPU memory.}
+The current state preallocates reusable gate scratch: canonical orbit keys,
+candidate IDs, candidate payload, exact-nonzero flags, scan output, and CUB
+workspace.  Sort and scan use one byte-addressed region at disjoint times.
+Capacity growth happens before a launch that could publish a new generation.
+Stream-ordered allocation is used when available, with a checked fallback for
+platforms that do not support it.
 
-\paragraph{Accuracy checks.}
-\newcommand{\OrbitSparseDetailedAccuracyImplementation}{The OpenQASM~2 importer accepts a measurement-free unitary prefix followed by
-terminal measurements and rejects unsupported control flow or operations.
-Six QASMBench and two SuperMarQ circuits contribute 19,302 checked gate rows.
-For \(q\leq24\), verification exports the full state and compares it with the
-dense CPU path using relative-\(L_2\), probability, and observable error.
-Separate paired GPU checks compare sparse output with cuStateVec and scan every
-amplitude independently for a false zero.  Verification is outside all
-performance timers.}
-Imported circuits use a dense CPU reference; paired GPU runs use cuStateVec.
-All final-state checking is outside the performance timer.
+\subsection{Gate execution and witnessing}
 
-\newcommand{\OrbitSparseEmulatorImplementation}{%
-\paragraph{Emulator update checks.}
-The deterministic emulator assigns blocks to \(2\), \(4\), or \(8\) logical
-ranks in one process.  It checks single-writer and all-or-nothing update rules
-under delayed, duplicated, lost, reordered, stale, corrupt, and partially
-delivered messages.  It never executes CUDA gates or reads amplitudes.
-Consequently its millions of checks are emulator update evidence, not
-numerical accuracy, runtime, or throughput.
-}
+A central gate description validates target and control ranges, repeated
+targets, matrix dimensions, and finite parameters.  One- and two-target
+kernels share the complete-orbit enumeration contract.  Internal targets
+operate mainly within one contiguous payload block.  External targets use the
+sparse inverse to gather partner blocks.  Controlled gates copy the identity
+branch and apply the matrix only when the control predicate is true.
 
-\paragraph{Reproducible experiments.}
-Each experiment records the executable hash, configuration, circuit hash,
-hardware and software versions, repetition, seed, per-sample elapsed time,
-gate count, final-state check, and whether all checks passed.  Complete-circuit Jetson
-runs use five circuit instances in each of five time-separated repetitions.
+Every candidate output is fully written before its nonzero predicate runs.
+The predicate compares both FP components with exact zero; it treats signed
+zero as zero and rejects non-finite values.  An exclusive scan converts flags
+into packed output slots.  The packing kernel writes only witnessed blocks,
+and publication swaps the candidate IDs, payload, inverse, and generation
+counter together.  Fault-injection tests force allocation, lookup, checksum,
+and partial-publication failures and verify that the old generation remains
+unchanged.
 
-\newcommand{\OrbitSparseTransportArtifactImplementation}{The same-host Open MPI VADER/TCP experiment remains in the artifact as a
-transport calibration.  It runs neither CUDA gates nor \system and therefore
-does not supply the paper's throughput result.  The evaluated Jetson build uses
-CUDA~13 and cuStateVec~1.14 and has no integrated multi-GPU or physical-network
-data path.}
-}
+The exact-orbit test backend additionally supports an adversarial proposal
+hook.  A proposal may incorrectly label a nonzero candidate as zero; an
+independent payload witness must veto it.  This hook does not appear in normal
+execution.  It exists to test the authority boundary: a deliberately wrong
+predictor changes counters and cost, never the published state.
 
-\section{Implementation}
-\label{sec:implementation}
+\subsection{Phase frame and fast paths}
 
-\subsection{Software structure}
+The local CUDA substrate classifies gates as signed monomial, general
+diagonal, or mixing.  Signed monomial tests cover \(X\), \(Y\), controlled
+permutations, and swap-like mappings.  A block phase frame records eligible
+diagonal updates without rebuilding the block support.  The qualified
+density path specializes an external \(R_z\): it leaves support and sorted inverse
+unchanged, applies the phase to the packed payload, reuses scratch, and
+includes a runtime finiteness scan.
 
-\system is implemented in C++20 and CUDA.  The evaluated code uses CUDA~13
-and cuStateVec~1.14.  A command-line runner parses a circuit, validates its
-gates, constructs the ordered schedule, performs the choice in
-Eq.~\ref{eq:choice-rule}, initializes one path, applies the complete circuit,
-and emits a JSON record.  The build enables
-\code{-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror}; GPU and host
-resources are owned by RAII wrappers so every error path releases them.
+The repository also contains a typed affine-phase representation and a
+standalone epoch builder.  They are unit-tested, but the epoch builder is not
+invoked by the runner or the evaluated campaign.  General diagonal gates may
+therefore still use a payload kernel, and an incompatible gate materializes
+the block frame.  Keeping this boundary explicit prevents unit tests for an
+unused planner from becoming a paper performance claim.
 
-The execution interface is shared by Automatic and direct runs.  It accepts
-the validated gate list and an explicit mode: Automatic, sparse-only, or
-cuStateVec-only.  Direct modes bypass only the gate-count choice; they do not
-use separate kernels, allocation policies, or result formats.  This common
-path prevents a baseline from accidentally receiving less setup or weaker
-completion semantics.
+\subsection{Dense conversion and timing}
 
-\subsection{Packed sparse CUDA path}
+The cuStateVec backend allocates a contiguous \(2^n\)-amplitude vector and
+uses the same validated gate order and target/control convention as the sparse
+backend.  A sparse-to-dense transition first allocates and zero-fills the
+destination, scatters every packed block to its logical offset, synchronizes,
+and validates the complete state.  Only then does it release sparse payload
+and metadata.  A failure destroys the candidate dense state and preserves the
+sparse source.
 
-The sparse state holds device arrays for logical block IDs and block payloads.
-The implementation maintains IDs in increasing order and builds a device
-lookup structure for partner-block queries.  Gate kernels enumerate canonical
-one- or two-target groups, gather all present inputs, and write candidate
-outputs into temporary arrays.  Each candidate receives an exact nonzero flag
-after all of its amplitudes have been written.
+Performance records distinguish two timer scopes.  The qualified density experiment
+times one gate invocation and explicitly includes the configured runtime scan;
+it disables the active-ID orbit planner and performs no representation
+conversion.  Complete-circuit records time the backend gate-application loop
+and explicit finalization.  Parsing, JSON serialization, full-state export,
+and correctness comparison occur outside both path timers.  When conversion
+is evaluated, its allocation, copy, validation, and synchronization are inside
+the backend interval.  Requested peak bytes include overlapping source,
+destination, candidate, metadata, and workspace allocations; they are not
+reported as process RSS or physical allocator high-water marks.
 
-Packing uses CUB radix sort and exclusive scan.  Sorting places candidate
-logical IDs in canonical order; the scan maps nonzero flags to compact output
-positions.  The final packing kernel writes only flagged blocks and their
-IDs.  Sort and scan reuse one byte-addressed temporary region because their
-lifetimes do not overlap.  Frequently used control and target buffers are
-also reserved once, avoiding a \code{cudaMalloc}/\code{cudaFree} pair on each
-gate.
+\subsection{Evidence records}
 
-Device allocation first uses stream-ordered CUDA allocation when available
-and retains a checked fallback for platforms without it.  Capacity grows
-before a gate publishes output.  All CUDA calls, CUB calls, and kernel
-launches are checked; after a failure, the runner records the original error
-instead of continuing with a partial state.  The current packed arrays are
-moved out only after the candidate arrays, IDs, and counts have passed their
-checks.
-
-The implementation specializes common one-target and two-target cases while
-retaining the same complete-input rule.  Internal targets operate largely
-within each contiguous block.  External targets use the sorted lookup to find
-partner blocks.  Controlled operations share the lookup and compaction
-machinery.  No kernel receives an approximation threshold, and the evaluated
-configuration contains no pruning option.
-
-\subsection{Direct cuStateVec path}
-
-The cuStateVec path allocates a contiguous FP32 complex vector and initializes
-the computational-basis zero state directly.  Each validated gate is mapped
-to the corresponding cuStateVec matrix or permutation operation, using the
-same target and control order as the sparse path.  Workspace queries are
-checked before allocation, and library status codes propagate to the caller.
-A final device synchronization establishes completion before Runtime ends.
-
-When Automatic selects cuStateVec, this path is created immediately; no
-sparse block array is allocated and no representation copy occurs.  The
-final-v7 records confirm zero representation changes in all 100 Automatic
-comparisons.  This detail matters because allocating two states would inflate
-both time and memory and would turn a pre-run choice into a different system.
-
-\subsection{Choice and timer}
-
-The choice scan is an \(O(N)\) host loop over the already validated gate
-records.  Gate categories are encoded in the same central gate description
-used by execution, avoiding a second parser that could disagree about gate
-semantics.  The selected path, gate counts, and elapsed choice time are stored
-in every Automatic record.
-
-\input{figures/timing-boundary}
-
-Figure~\ref{fig:timing-boundary} gives the exact timer boundary.  A monotonic
-host clock starts before the choice.  Setup includes path construction,
-device allocation, state initialization, and required workspace.  All gate
-launches and final synchronization follow.  The clock stops only after the
-selected path reports completion.  Circuit parsing occurs before the start;
-state export, hashing, and comparison occur after the stop for all modes.
-
-Throughput is derived after the run as
-\begin{equation}
-  \text{Throughput} =
-  \frac{\text{number of applied gates}}{\text{Runtime in seconds}} .
-  \label{eq:throughput}
-\end{equation}
-The runner does not maintain a second device-event interval for the headline
-result.  Consequently, every difference in Throughput is the same execution
-difference reported in Runtime, scaled by the workload's gate count.
-
-\subsection{Accuracy and experiment records}
-
-Performance execution and Accuracy observation are separated to keep
-instrumentation out of the timer.  For each of the 300 timed path records, a
-standard replay runs the same circuit and compares its complete final state
-with a dense CUDA reference.  A second replay records the nonzero blocks while
-performing the same complete-state comparison.  Recording introduces export
-and synchronization work, so its time is never used for Runtime or
-Throughput.  Finally, each of the 100 circuit-instance/batch combinations
-compares the nonzero-block result of Automatic, sparse-only, and
-cuStateVec-only.
-
-Every record binds the executable version, full source commit, compiled
-commit prefix, build flags, CUDA and cuStateVec versions, GPU identity, power
-profile, circuit seed, gate count, schedule digest, selected path, timer
-scope, and Accuracy result.  The campaign manifest binds the five instance
-seeds, five measurement batches, run-order schedule, rejection limits, and
-source hashes before summarization.  The paper's LaTeX values are generated
-from the frozen summary rather than copied from terminal output.
+Every campaign record binds the source SHA, executable and configuration
+digests, compiler flags, CUDA and cuStateVec versions, GPU identity, precision,
+qubit and block geometry, seed, warmup and measurement counts, timer scope,
+feature flags, final-state digest, and accuracy result.  Timed runs and
+independent correctness replays are separate so state export does not
+contaminate runtime.  Generated LaTeX macros are derived from hash-bound JSON
+summaries; the paper does not transcribe measured values from terminal output.
