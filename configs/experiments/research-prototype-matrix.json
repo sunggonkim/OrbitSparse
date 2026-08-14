@@ -1,0 +1,61 @@
+{
+  "record_type": "orbitsparse_research_prototype_matrix_v1",
+  "schema_version": 1,
+  "description": "Single-allocation q20/block-bits=8 crossover matrix; all rows are research-only and claim-ineligible.",
+  "qubits": 20,
+  "block_bits": 8,
+  "logical_blocks": 4096,
+  "precision": "fp64",
+  "repeats": 5,
+  "timer_metric": "gate_steady_state_ms",
+  "occupancy_class": "small-discovery",
+  "topology_sequence": [
+    {"topology": "N1", "node_count": 1, "rank_count": 4},
+    {"topology": "N2", "node_count": 2, "rank_count": 8},
+    {"topology": "N4", "node_count": 4, "rank_count": 16}
+  ],
+  "circuits": {
+    "local_support": {
+      "fixture": "research_prototype_local_support.00",
+      "seed": 7100,
+      "recipe": {
+        "kind": "repeated_internal_h_x_z",
+        "internal_qubits": [0, 1, 2, 3, 4, 5, 6, 7],
+        "cycles": 4
+      },
+      "gate_count": 96,
+      "expected_final_active_blocks": 1,
+      "expected_support_density": 0.000244140625,
+      "requires_positive_inter_node_payload_bytes": false
+    },
+    "real_remote": {
+      "fixture": "research_prototype_real_remote.00",
+      "seed": 7200,
+      "recipe": {
+        "kind": "external_h_round_trips",
+        "base_targets": [19, 19, 18, 18],
+        "cycles": 24
+      },
+      "gate_count": 96,
+      "expected_final_active_blocks": 1,
+      "requires_positive_inter_node_payload_bytes": true,
+      "forced_remote_executor": false
+    },
+    "dense_adverse": {
+      "fixture": "research_prototype_dense_adverse.00",
+      "seed": 7300,
+      "recipe": {
+        "kind": "external_h_density_saturation",
+        "external_targets": [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+        "padding_internal_qubits": [0, 1, 2, 3, 4, 5, 6],
+        "padding_cycles": 4
+      },
+      "gate_count": 96,
+      "expected_final_active_blocks": 4096,
+      "expected_support_density": 1.0,
+      "requires_positive_inter_node_payload_bytes": false
+    }
+  },
+  "prototype_mode": true,
+  "claim_eligible": false
+}

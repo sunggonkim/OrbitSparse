@@ -2266,6 +2266,12 @@ int RunAffineReversibleBenchmark() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  int device_count = 0;
+  const cudaError_t status = cudaGetDeviceCount(&device_count);
+  if (status != cudaSuccess || device_count == 0) {
+    std::cout << "SKIP: no CUDA device is available\n";
+    return 0;
+  }
   if (argc == 2 &&
       std::string_view(argv[1]) == "--benchmark-affine") {
     try {
