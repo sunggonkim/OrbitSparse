@@ -1,10 +1,8 @@
 /build/
 /build-*/
+/.pytest_cache/
+/.zip
 /.cache/
-/data/raw/**
-/data/processed/**
-!/data/raw/.gitkeep
-!/data/processed/.gitkeep
 *.log
 *.out
 *.err

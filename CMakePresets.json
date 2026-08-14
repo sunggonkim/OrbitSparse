@@ -7,62 +7,83 @@
   },
   "configurePresets": [
     {
-      "name": "cuda-release-base",
-      "hidden": true,
+      "name": "perlmutter-host-tests",
+      "displayName": "Perlmutter login-node core tests",
       "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/perlmutter-host-tests",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/opt/cray/pe/gcc-native/14/bin/g++",
+        "ORBITSPARSE_ENABLE_CUDA": "OFF",
+        "ORBITSPARSE_ENABLE_MPI": "OFF",
+        "ORBITSPARSE_ENABLE_CUSTATEVEC_EX": "OFF",
+        "ORBITSPARSE_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "perlmutter-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "environment": {
+        "LD_LIBRARY_PATH": "/opt/cray/libfabric/1.22.0/lib64:/opt/cray/pe/mpich/9.0.1/gtl/lib:$penv{LD_LIBRARY_PATH}"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CUDA_ARCHITECTURES": "80",
+        "CMAKE_CXX_COMPILER": "/opt/cray/pe/mpich/9.0.1/ofi/gnu/12.3/bin/mpicxx",
+        "CMAKE_CUDA_HOST_COMPILER": "/opt/cray/pe/gcc-native/14/bin/g++",
         "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "OFF",
-        "CMAKE_CXX_COMPILER_LAUNCHER": "",
-        "CMAKE_CUDA_COMPILER_LAUNCHER": "",
-        "SPARSEQ_ENABLE_CUDA": "ON",
-        "SPARSEQ_ENABLE_CUQUANTUM": "ON",
-        "SPARSEQ_BUILD_TESTS": "ON",
-        "SPARSEQ_BUILD_BENCHMARKS": "ON"
+        "ORBITSPARSE_ENABLE_CUDA": "ON",
+        "ORBITSPARSE_ENABLE_MPI": "ON",
+        "ORBITSPARSE_BUILD_TESTS": "OFF"
       }
     },
     {
-      "name": "jetson-thor",
-      "displayName": "Jetson AGX Thor (CUDA release)",
-      "description": "ARM64/SBSA single-GPU build with sm_110. The environment must provide the validated CUDA 13 and cuQuantum 26.06/cuStateVec 1.14 installation; MPI is unavailable.",
-      "inherits": "cuda-release-base",
-      "binaryDir": "${sourceDir}/build/jetson-thor",
+      "name": "perlmutter-physical-mvp",
+      "displayName": "Perlmutter sparse + dense research prototype",
+      "inherits": "perlmutter-base",
+      "binaryDir": "${sourceDir}/build/perlmutter-physical-mvp",
       "cacheVariables": {
-        "CMAKE_CUDA_ARCHITECTURES": "110"
+        "ORBITSPARSE_ENABLE_CUSTATEVEC_EX": "OFF"
       }
     },
     {
-      "name": "perlmutter-a100",
-      "displayName": "Perlmutter A100 (single-GPU substrate)",
-      "description": "x86_64 A100 build with sm_80. This preset does not claim MPI or cuStateVec Ex support; both remain capability-gated until the Perlmutter adapter and site ABI checks exist.",
-      "inherits": "cuda-release-base",
-      "binaryDir": "${sourceDir}/build/perlmutter-a100",
+      "name": "perlmutter-custatevec-ex",
+      "displayName": "Perlmutter cuStateVec Ex comparison",
+      "inherits": "perlmutter-base",
+      "binaryDir": "${sourceDir}/build/perlmutter-custatevec-ex-audit",
       "cacheVariables": {
-        "CMAKE_CUDA_ARCHITECTURES": "80"
+        "ORBITSPARSE_ENABLE_CUSTATEVEC_EX": "ON",
+        "CUSTATEVEC_ROOT": "/pscratch/sd/s/sgkim/kis_cuquantum/00_env/cutn_conda/lib/python3.11/site-packages/cuquantum"
       }
     }
   ],
   "buildPresets": [
     {
-      "name": "jetson-thor",
-      "configurePreset": "jetson-thor"
+      "name": "perlmutter-host-tests",
+      "configurePreset": "perlmutter-host-tests"
     },
     {
-      "name": "perlmutter-a100",
-      "configurePreset": "perlmutter-a100"
+      "name": "perlmutter-physical-mvp",
+      "configurePreset": "perlmutter-physical-mvp",
+      "targets": [
+        "orbitsparse-mpi-sharded-mvp",
+        "orbitsparse-mpi-dense-baseline"
+      ]
+    },
+    {
+      "name": "perlmutter-custatevec-ex",
+      "configurePreset": "perlmutter-custatevec-ex",
+      "targets": [
+        "orbitsparse-custatevec-ex-probe",
+        "orbitsparse-custatevec-ex-common-ir"
+      ]
     }
   ],
   "testPresets": [
     {
-      "name": "jetson-thor",
-      "configurePreset": "jetson-thor",
-      "output": {
-        "outputOnFailure": true
-      }
-    },
-    {
-      "name": "perlmutter-a100",
-      "configurePreset": "perlmutter-a100",
+      "name": "perlmutter-host-tests",
+      "configurePreset": "perlmutter-host-tests",
       "output": {
         "outputOnFailure": true
       }

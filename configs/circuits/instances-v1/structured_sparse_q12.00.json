@@ -1,0 +1,19 @@
+{
+  "catalog_id": "circuit-catalog-v1",
+  "family": "structured_sparse_q12",
+  "gates": [
+    {"index": 0, "matrix": [0, 1, 1, 0], "name": "x", "op": "x", "targets": [0]},
+    {"index": 1, "matrix": [1, 0, 0, -1], "name": "z", "op": "z", "targets": [1]},
+    {"index": 2, "matrix": [[0.9987502603949663, -0.04997916927067833], 0, 0, [0.9987502603949663, 0.04997916927067833]], "name": "rz", "op": "rz", "targets": [2]},
+    {"index": 3, "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0], "name": "cx", "op": "cx", "targets": [0, 1]},
+    {"index": 4, "matrix": [[0.9950041652780258, -0.09983341664682815], 0, 0, [0.9950041652780258, 0.09983341664682815]], "name": "rz", "op": "rz", "targets": [1]}
+  ],
+  "instance_id": "structured_sparse_q12.00",
+  "num_qubits": 12,
+  "output_contract": {"full_state": true, "kind": "canonical_statevector", "tolerance_fp32": 1e-5, "tolerance_fp64": 1e-12},
+  "precision": "fp32",
+  "record_type": "orbitsparse_circuit_v1",
+  "schema_id": "orbitsparse-circuit-ir-v1",
+  "schema_version": 1,
+  "seed": 4100
+}
